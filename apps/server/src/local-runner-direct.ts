@@ -235,9 +235,11 @@ export class LocalOsmatRunnerDirectClient {
   private async fetchLocalSnapshotLight(
     bypassCache = false,
     verifiedStatus?: VerifiedLocalRunnerStatus,
+    signal?: AbortSignal,
   ): Promise<LocalRunnerLightSnapshot | null> {
+    if (signal?.aborted) return null;
     const status = verifiedStatus ?? await this.getVerifiedLocalRunnerStatus();
-    if (!status) return null;
+    if (!status || signal?.aborted) return null;
     const identity = buildLocalRunnerIdentity(status);
     if (!bypassCache) {
       const cached = this.getFreshCachedLight(Date.now(), status);
@@ -247,9 +249,10 @@ export class LocalOsmatRunnerDirectClient {
       }
       if (this.inFlightLightSnap) this.snapGeneration += 1;
     }
+    const requestSignal = bypassCache ? signal : undefined;
     let cacheGen = this.snapGeneration;
     const run = (async (): Promise<LocalRunnerLightSnapshot | null> => {
-      const snapRes = await this.requestLocalApi(status.port, 'GET', '/api/snapshot', undefined, 4_000);
+      const snapRes = await this.requestLocalApi(status.port, 'GET', '/api/snapshot', undefined, 4_000, requestSignal);
       if (!snapRes.ok) return null;
       let payload = extractLocalSnapshotPayload(snapRes.json);
       if (!payload) return null;
@@ -264,7 +267,7 @@ export class LocalOsmatRunnerDirectClient {
           currentStatus: status,
           payload,
           getVerifiedStatus: () => this.getVerifiedLocalRunnerStatus(!isCurrent),
-          fetchSnapshot: (p) => this.requestLocalApi(p, 'GET', '/api/snapshot', undefined, 4_000),
+          fetchSnapshot: (p) => this.requestLocalApi(p, 'GET', '/api/snapshot', undefined, 4_000, requestSignal),
         });
         resolvedStatus = reconciled.status;
         payload = reconciled.payload;
@@ -733,15 +736,26 @@ export class LocalOsmatRunnerDirectClient {
   public async fetchLocalSessionDetailFallback(
     runnerId: string,
     hubSessionId: string,
+    signal?: AbortSignal,
   ): Promise<LocalDirectHttpResult> {
+    if (signal?.aborted) return clientAbortedHttpResult(true);
     if (!(await this.matchesLocalRunnerId(runnerId))) {
       return { handled: false, status: 404, body: {} };
     }
-    const light = await this.fetchLocalSnapshotLight(true);
+    if (signal?.aborted) return clientAbortedHttpResult(true);
+    const light = await this.fetchLocalSnapshotLight(true, undefined, signal);
+    if (signal?.aborted) return clientAbortedHttpResult(true);
     if (!light) return { handled: false, status: 503, body: {} };
     const rawBinding = light.sessions.find((s) => String(s.hub_session_id ?? '') === hubSessionId) ?? null;
     if (!rawBinding) return { handled: false, status: 404, body: {} };
-    const binding = normalizeLocalSessionBinding(rawBinding, light.hostGeneration);
+    const localCatalog = matchesLocalRunnerIdentity(this.cachedLiveSnap?.snap, light)
+      ? this.cachedLiveSnap!.snap
+      : undefined;
+    const pathToWsId = new Map([
+      ...buildWorkspacePathToIdMap(localCatalog?.workspaceLabels),
+      ...this.cachedPathToWsId,
+    ]);
+    const binding = normalizeLocalSessionBinding(rawBinding, light.hostGeneration, pathToWsId);
     if (this.receiptBuffer.hasPendingIndeterminate(light.runnerId, hubSessionId)) {
       const cursorGen = this.snapGeneration;
       await reconcilePendingLocalReceipts({
@@ -751,8 +765,10 @@ export class LocalOsmatRunnerDirectClient {
         runnerId: light.runnerId,
         hubSessionId,
         lightCursor: light.cursor,
+        signal,
         onObservedCursor: (cursor) => this.noteLocalCursor(cursor, cursorGen, light),
       });
+      if (signal?.aborted) return clientAbortedHttpResult(true);
     }
     return {
       handled: true,

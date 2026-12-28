@@ -431,7 +431,7 @@ function resolveMergedDesktopActive(
 }
 
 const IDLE_OR_TERMINAL_EXECUTION_STATE_RE =
-  /^(?:idle|completed|done|failed|error|interrupted|stopped|cancelled|canceled|exited|terminated)$/i;
+  /^(?:idle|releasing_control|completed|done|failed|error|interrupted|stopped|cancelled|canceled|exited|terminated)$/i;
 
 function isIdleOrTerminalExecutionState(value: unknown): boolean {
   return typeof value === 'string' && IDLE_OR_TERMINAL_EXECUTION_STATE_RE.test(value.trim());
