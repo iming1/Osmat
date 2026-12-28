@@ -408,29 +408,13 @@ internal class AndroidCrossDevicePcClient(
         if (!res.ok && !isIndeterminateStatus(res.status)) {
             return PcToolExecutionResult(false, res.bodyJson.take(12_000), res.status, res.retryAfter)
         }
-        val ack = if (res.ok) json.parseObjectOrNull(res.bodyJson) else null
-        val reportedStatus = ack?.get("status").asStringOrNull()?.trim().orEmpty()
-        val returnedCmdId = ack?.get("client_cmd_id").asStringOrNull()?.trim().orEmpty()
-        val validQueued = res.ok && reportedStatus == "queued" && returnedCmdId == cmdId
-        val validAccepted = res.ok && reportedStatus == "accepted" && (returnedCmdId.isEmpty() || returnedCmdId == cmdId)
-        val acceptedOrQueued = validQueued || validAccepted
-        val payload = buildJsonObject {
-            put("ok", acceptedOrQueued)
-            put("status", if (acceptedOrQueued) reportedStatus else "indeterminate")
-            if (!acceptedOrQueued) {
-                put("code", "COMMAND_OUTCOME_UNKNOWN")
-                put("message", "Use read_session with this commandId before retrying.")
-            }
-            put("runnerId", runnerId)
-            put("hubSessionId", hubId)
-            put("commandId", cmdId)
-            put("cursor", cursor)
-        }.toString()
-        return PcToolExecutionResult(
-            ok = acceptedOrQueued,
-            bodyJson = payload,
-            httpStatus = if (acceptedOrQueued) 200 else res.status.takeIf { it in 400..599 },
-            retryAfter = if (acceptedOrQueued) null else res.retryAfter,
+        return AndroidCrossDeviceReceiptParser.parseCommandReceipt(
+            res = res,
+            json = json,
+            runnerId = runnerId,
+            hubId = hubId,
+            cmdId = cmdId,
+            cursor = cursor,
         )
     }
 
@@ -567,7 +551,9 @@ internal class AndroidCrossDevicePcClient(
         var tailnetRelay = ""
         var publicCoord = ""
         var publicRelay = ""
-        var hostRunning = false
+        var hostRunning: Boolean? = null
+        fun JsonObject.runningFlag(key: String): Boolean? =
+            (this[key] as? JsonPrimitive)?.takeUnless { it.isString }.asBooleanOrNull()
         var source = "manual"
         var errorStatus: Int? = null
         var errorCode: String? = null
@@ -613,7 +599,7 @@ internal class AndroidCrossDevicePcClient(
                     ingestUrl(obj["public_relay_url"].asStringOrNull(), isRelay = true, expectedTailnet = false)
                     ingestUrl(obj["coord_url"].asStringOrNull() ?: obj["coordUrl"].asStringOrNull(), isRelay = false)
                     ingestUrl(obj["relay_url"].asStringOrNull() ?: obj["relayUrl"].asStringOrNull(), isRelay = true)
-                    hostRunning = obj["host_running"].asBooleanOrNull() != false
+                    hostRunning = obj.runningFlag("host_running")
                 }
             } else if (rcRes.status in REMOTE_CONTROL_FALLBACK_STATUSES) {
                 val sysRes = agentHubClient.proxyJson(
@@ -630,7 +616,7 @@ internal class AndroidCrossDevicePcClient(
                         val openuu = snap["remoteDesktop"].asJsonObjectOrNull()?.get("openuu").asJsonObjectOrNull()
                         if (openuu != null) {
                             source = "osmat-runner"
-                            hostRunning = openuu["running"].asBooleanOrNull() == true
+                            hostRunning = openuu.runningFlag("running")
                             deviceCode = openuu["deviceCode"].asStringOrNull().orEmpty().filter { it.isDigit() }.take(9)
                             ingestUrl(openuu["coordUrl"].asStringOrNull(), isRelay = false)
                             ingestUrl(openuu["relayUrl"].asStringOrNull(), isRelay = true)
@@ -682,17 +668,9 @@ internal class AndroidCrossDevicePcClient(
     fun buildPeersResponseJson(): AgentHubGatewayClient.GatewayCallResult {
         val warnings = mutableListOf<String>()
         val sessRes = agentHubClient.proxyJson("GET", "/v3/remote/sessions", null)
-        if (sessRes.status == 429) {
-            return AgentHubGatewayClient.GatewayCallResult(
-                ok = false,
-                status = sessRes.status,
-                bodyJson = normalizeGatewayError(
-                    res = sessRes,
-                    defaultMessage = "Failed to fetch cross-device peers (HTTP ${sessRes.status}).",
-                ),
-                retryAfter = sessRes.retryAfter,
-            )
-        }
+        AndroidCrossDeviceWorkspaceResolver.buildPropagatedPeerError(sessRes) { res, msg ->
+            normalizeGatewayError(res = res, defaultMessage = msg)
+        }?.let { return it }
         if (!sessRes.ok) warnings += extractGatewayWarning(sessRes)
         val pcs = runCatching {
             if (!sessRes.ok) return@runCatching buildJsonArray {}
@@ -722,6 +700,9 @@ internal class AndroidCrossDevicePcClient(
         }.getOrDefault(buildJsonArray {})
 
         val mobileRes = agentHubClient.proxyJson("GET", "/v3/remote/mobile-nodes", null)
+        AndroidCrossDeviceWorkspaceResolver.buildPropagatedPeerError(mobileRes) { res, msg ->
+            normalizeGatewayError(res = res, defaultMessage = msg)
+        }?.let { return it }
         if (!mobileRes.ok) warnings += extractGatewayWarning(mobileRes)
         val phones = runCatching {
             if (!mobileRes.ok) return@runCatching buildJsonArray {}

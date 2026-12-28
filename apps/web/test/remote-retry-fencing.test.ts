@@ -2,8 +2,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
-import { executeUnknownOutcomeRetry } from '../src/lib/remoteCommandRetry';
-import type { OptimisticRemotePrompt } from '../src/state/agentHubFsm';
+import { createUnknownOutcomeRetryCallbacks, executeUnknownOutcomeRetry } from '../src/lib/remoteCommandRetry';
+import { applyBindingUpdatesToSessions, transitionControlFsm, type AgentHubControlPhase, type OptimisticRemotePrompt } from '../src/state/agentHubFsm';
 import { createTimerBag } from '../src/state/ephemeralStores';
 import { useAgentHubActions, type ActiveRemoteTarget, type UseAgentHubActionsParams } from '../src/state/useAgentHubActions';
 import { createIdempotencyGuard } from '../src/utils/experienceContinuity';
@@ -172,7 +172,7 @@ describe('Unknown-outcome retry fencing, offline interception, and onReconciled'
         },
       }),
     })).toBe('reconciled');
-    expect(onReconciledCurrent).toHaveBeenCalledWith('t_late_ok', expect.objectContaining({ hub_session_id: 'hub_a' }));
+    expect(onReconciledCurrent).toHaveBeenCalledWith('t_late_ok', expect.objectContaining({ hub_session_id: 'hub_a' }), 'accepted', 2);
 
     const onReconciledInFlight = vi.fn();
     expect(await executeUnknownOutcomeRetry({
@@ -190,7 +190,7 @@ describe('Unknown-outcome retry fencing, offline interception, and onReconciled'
         },
       }),
     })).toBe('reconciled');
-    expect(onReconciledInFlight).toHaveBeenCalledWith(undefined, expect.objectContaining({ hub_session_id: 'hub_a' }));
+    expect(onReconciledInFlight).toHaveBeenCalledWith(undefined, expect.objectContaining({ hub_session_id: 'hub_a' }), 'running', 3);
 
     let connEpoch = 1;
     const setPromptsReconcile = vi.fn();
@@ -300,5 +300,102 @@ describe('Unknown-outcome retry fencing, offline interception, and onReconciled'
     expect(setControlPhase).not.toHaveBeenCalled();
     expect(refreshActiveHistory).not.toHaveBeenCalled();
     expect(onToast).not.toHaveBeenCalled();
+  });
+
+  const runReconcileWithCursor = async (incomingCursor: number | undefined) => {
+    const command = { action: 'send_prompt', text: '完成后对账', acquire_control: true };
+    const idSuffix = incomingCursor ?? 'missing';
+    let sessions: RemoteSessionInfo[] = [{
+      runnerId: 'pc',
+      hubSessionId: 'hub_a',
+      title: 'Session A',
+      online: true,
+      hostGeneration: 'g1',
+      workspacePath: '/repo',
+      agent: 'codex',
+      controlConnected: true,
+      executionState: 'running',
+      currentTurnId: 'turn-1',
+      bindingCursor: 500,
+    }];
+    let prompts: OptimisticRemotePrompt[] = [{
+      id: `opt_cursor_${idSuffix}`,
+      runnerId: 'pc',
+      hubSessionId: 'hub_a',
+      text: '完成后对账',
+      clientCmdId: `cmd_cursor_${idSuffix}`,
+      createdAt: 1,
+      status: 'failed',
+      errorCode: 'command_outcome_unknown',
+      acquireControl: true,
+      retryCommand: { hostGeneration: 'g1', command },
+    }];
+    let controlPhase: AgentHubControlPhase = 'controlled';
+
+    const { onReconciled } = createUnknownOutcomeRetryCallbacks({
+      prompt: prompts[0]!,
+      draftScopeKey: 'pc:hub_a',
+      hostGen: 'g1',
+      startedAt: 100,
+      runners: [],
+      isConnectionCurrent: () => true,
+      canRefreshActiveHistory: () => true,
+      setSessions: (updater) => { sessions = updater(sessions); },
+      setControlPhase: (updater) => { controlPhase = updater(controlPhase); },
+      applyBindingUpdates: applyBindingUpdatesToSessions,
+      transitionControl: transitionControlFsm,
+      scheduleSnapshot: vi.fn(),
+    });
+
+    const outcome = await executeUnknownOutcomeRetry({
+      prompt: prompts[0]!,
+      inFlightIds: new Set(),
+      setOptimisticPrompts: (updater) => { prompts = updater(prompts); },
+      refreshActiveHistory: async () => {},
+      onReconciled,
+      fetchDetail: async () => ({
+        ok: true,
+        status: 200,
+        data: {
+          ...(incomingCursor !== undefined ? { cursor: incomingCursor } : {}),
+          binding: {
+            hub_session_id: 'hub_a',
+            workspace_path: '/repo',
+            execution_state: 'idle',
+            control_connected: true,
+            current_turn_id: null,
+          },
+          commands: [{
+            command: { client_cmd_id: prompts[0]!.clientCmdId!, hub_session_id: 'hub_a', host_generation: 'g1', command },
+            receipt: { status: 'succeeded', result: { turn: { id: 'turn-1' } } },
+          }],
+        },
+      }),
+    });
+    return { outcome, prompt: prompts[0], session: sessions[0] };
+  };
+
+  it('propagates newer detail.cursor on reconcile so completed running->idle binding clears running state', async () => {
+    const { outcome, prompt, session } = await runReconcileWithCursor(510);
+    expect(outcome).toBe('reconciled');
+    expect(prompt?.status).toBe('sent');
+    expect(session).toMatchObject({
+      executionState: 'idle',
+      currentTurnId: null,
+      bindingCursor: 510,
+    });
+  });
+
+  it('keeps rejecting passive running->idle downgrade on reconcile when cursor is older or missing', async () => {
+    for (const incomingCursor of [490, undefined] as const) {
+      const { outcome, prompt, session } = await runReconcileWithCursor(incomingCursor);
+      expect(outcome).toBe('reconciled');
+      expect(prompt?.status).toBe('sent');
+      expect(session).toMatchObject({
+        executionState: 'running',
+        currentTurnId: 'turn-1',
+        bindingCursor: 500,
+      });
+    }
   });
 });
