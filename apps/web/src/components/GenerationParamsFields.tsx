@@ -4,7 +4,7 @@
  * Disabled toggles omit the field from payloads so providers use their native defaults.
  * Author: Tanner
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   GENERATION_TEMPERATURE_MAX,
   GENERATION_TEMPERATURE_MIN,
@@ -49,7 +49,8 @@ export function GenerationParamsFields({
 }: GenerationParamsFieldsProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
-  const prefix = idPrefix ?? `gen-params-${variant}`;
+  const reactId = useId();
+  const prefix = idPrefix ?? `gen-params-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const tempEnabled = value?.temperature !== undefined;
   const topPEnabled = value?.topP !== undefined;

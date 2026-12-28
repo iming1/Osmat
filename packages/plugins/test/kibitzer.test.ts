@@ -169,7 +169,14 @@ describe('@osmat/plugins Kibitzer memory grammar & immutability gate', () => {
     expect(customPin.injectedLinesCount).toBe(84);
   });
 
-  it('enforces combined 200-line cap when injectedLinesCount is omitted or non-finite', () => {
+  it('counts line breaks consistently across text sources', () => {
+    for (const separator of ['\r\n', '\r', '\u2028', '\u2029']) {
+      const result = evaluateKibitzerMemoryNudge({ nudgeText: `first${separator}second`, injectedLinesCount: 199 });
+      expect(result.rejectionReason).toBe('exceeds_200_line_cap');
+    }
+  });
+
+  it('enforces combined 200-line cap when injectedLinesCount is omitted or invalid', () => {
     const omittedAtLimit = evaluateKibitzerMemoryNudge({
       nudgeText: Array.from({ length: 80 }, (_, i) => `事实记录 ${i}`).join('\n'),
     });
@@ -185,7 +192,7 @@ describe('@osmat/plugins Kibitzer memory grammar & immutability gate', () => {
     expect(omittedOverLimit.within200LineCap).toBe(false);
     expect(omittedOverLimit.injectedLinesCount).toBe(120);
 
-    for (const badCount of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+    for (const badCount of [-1, 0.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
       const res = evaluateKibitzerMemoryNudge({
         nudgeText: '历史笔记记录：端口 4390 监听本地回环。',
         injectedLinesCount: badCount,

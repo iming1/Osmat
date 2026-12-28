@@ -29,7 +29,6 @@ const captured = vi.hoisted(() => ({
   formOnSubmit: null as ((e: FormEvent<HTMLFormElement>) => void) | null,
 }));
 
-vi.mock('../src/components/GenerationParamsFields', () => ({ GenerationParamsFields: () => null }));
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   return {

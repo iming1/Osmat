@@ -93,17 +93,10 @@ export function evaluateKibitzerMemoryNudge(params: {
 }): KibitzerMemoryEvaluation {
   const pinnedCommitSha = params.pinnedCommitSha?.trim() || DEFAULT_PINNED_MEMORY_COMMIT;
   const trimmedNudge = (params.nudgeText ?? '').trim();
-  const nudgeOwnLines = trimmedNudge ? trimmedNudge.split(/\r?\n/).length : 0;
-  const hasInvalidInjectedLines =
-    params.injectedLinesCount !== undefined && !Number.isFinite(params.injectedLinesCount);
-  const injectedLinesCount =
-    params.injectedLinesCount === undefined
-      ? DEFAULT_INJECTED_MEMORY_LINES
-      : hasInvalidInjectedLines
-        ? MAX_KIBITZER_MEMORY_LINES + 1
-        : Math.max(0, Math.trunc(params.injectedLinesCount));
-  const within200LineCap =
-    !hasInvalidInjectedLines && injectedLinesCount + nudgeOwnLines <= MAX_KIBITZER_MEMORY_LINES;
+  const nudgeOwnLines = trimmedNudge ? trimmedNudge.split(/\r\n|[\r\n\u2028\u2029]/).length : 0;
+  const count = params.injectedLinesCount === undefined ? DEFAULT_INJECTED_MEMORY_LINES : params.injectedLinesCount;
+  const injectedLinesCount = Number.isSafeInteger(count) && count >= 0 ? count : MAX_KIBITZER_MEMORY_LINES + 1;
+  const within200LineCap = injectedLinesCount + nudgeOwnLines <= MAX_KIBITZER_MEMORY_LINES;
 
   if (params.mutatesHumanRule === true) {
     return {
