@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { isTauriDesktopHost, notifyDesktopNative } from '../utils/tauriHostBridge';
-import { playDesktopAlertSound } from './desktopAlertSound';
+import { isWithinQuietHours, playDesktopAlertSound } from './desktopAlertSound';
 import { validateNtfyServerUrl } from './notificationValidation';
 import { sendFcmPushNotification } from './productConfigActions';
 
@@ -209,6 +209,15 @@ export async function dispatchOsmatNotification(
   const sessionId = meta?.sessionId?.trim() || undefined;
   const focused = bridge?.isAppInForeground?.() ?? (typeof document !== 'undefined' && !document.hidden && document.hasFocus());
   const suppressLocal = nativeAlreadyHandlesAlert || Boolean(meta?.skipLocalAlerts);
+  const shouldPlayChime = notifPrefs.soundEnabled !== false && !isWithinQuietHours(notifPrefs);
+  const webChimePlayed =
+    !hasAndroidBridge &&
+    !suppressLocal &&
+    typeof window !== 'undefined' &&
+    shouldPlayChime
+      ? playDesktopAlertSound(meta?.type ?? 'alert', notifPrefs)
+      : false;
+  const osSilent = !shouldPlayChime || webChimePlayed;
   const delegateSessionAlertToAndroid = hasAndroidBridge && Boolean(sessionId);
   if (
     !suppressLocal &&
@@ -230,18 +239,23 @@ export async function dispatchOsmatNotification(
         localShown = Boolean(bridge.postAlertNotification(title, body));
       }
     } else if (inTauri) {
-      localShown = await notifyDesktopNative(title, body, {
-        sessionId: meta?.sessionId,
-        runnerId: meta?.runnerId,
-        hubSessionId: meta?.hubSessionId,
-        questionId: meta?.questionId,
-      });
+      localShown = await notifyDesktopNative(
+        title,
+        body,
+        {
+          sessionId: meta?.sessionId,
+          runnerId: meta?.runnerId,
+          hubSessionId: meta?.hubSessionId,
+          questionId: meta?.questionId,
+        },
+        osSilent,
+      );
     } else if ('Notification' in window && Notification.permission === 'granted') {
       try {
         const notif = new Notification(title, {
           body,
           requireInteraction: false,
-          silent: false,
+          silent: osSilent,
         });
         const autoCloseTimer = window.setTimeout(() => {
           try {
@@ -262,15 +276,6 @@ export async function dispatchOsmatNotification(
     }
   } else if (!suppressLocal && focused) {
     bridge?.playAlertSound?.();
-  }
-
-  if (
-    !hasAndroidBridge &&
-    !suppressLocal &&
-    typeof window !== 'undefined' &&
-    notifPrefs.soundEnabled !== false
-  ) {
-    playDesktopAlertSound(meta?.type ?? 'alert', notifPrefs);
   }
 
   if (notifPrefs.ntfyEnabled && notifPrefs.ntfyTopic.trim()) {

@@ -34,6 +34,7 @@ export async function notifyDesktopNative(
   title: string,
   body: string,
   target?: DesktopNotificationTarget,
+  silent?: boolean,
 ): Promise<boolean> {
   if (!isTauriDesktopHost()) return false;
   const cleanTarget = normalizeDesktopNotificationTarget(target);
@@ -43,6 +44,7 @@ export async function notifyDesktopNative(
         title,
         body,
         ...(cleanTarget ? { target: cleanTarget } : {}),
+        ...(silent === true ? { silent: true } : {}),
       }),
     );
   } catch {
