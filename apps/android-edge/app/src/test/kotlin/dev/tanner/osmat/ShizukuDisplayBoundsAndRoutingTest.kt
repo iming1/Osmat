@@ -159,18 +159,21 @@ class ShizukuDisplayBoundsAndRoutingTest {
             listOf(
                 "tap \"横屏切换\"",
                 "tap \"右侧确认\"",
-                "tap 0.8 0.5",
                 "scroll down",
                 "scroll left",
             ),
         )
         assertEquals(true, res["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(5, inputCalls.size)
+        assertEquals(4, inputCalls.size)
         assertEquals(listOf("input", "tap", "200", "240"), inputCalls[0])
         assertEquals("Right-half element (x1 >= 1080) must survive mid-batch rotation", listOf("input", "tap", "1800", "260"), inputCalls[1])
-        assertEquals("Normalized tap must scale against rotated 2400x1080 bounds", listOf("input", "tap", "1920", "540"), inputCalls[2])
-        assertEquals("scroll down must use rotated 2400x1080 geometry", listOf("input", "swipe", "1200", "810", "1200", "270", "340"), inputCalls[3])
-        assertEquals("scroll left must use rotated 2400x1080 geometry", listOf("input", "swipe", "1920", "540", "480", "540", "340"), inputCalls[4])
+        assertEquals("scroll down must use rotated 2400x1080 geometry", listOf("input", "swipe", "1200", "810", "1200", "270", "340"), inputCalls[2])
+        assertEquals("scroll left must use rotated 2400x1080 geometry", listOf("input", "swipe", "1920", "540", "480", "540", "340"), inputCalls[3])
+
+        // Post-batch observation has refreshed the rotated 2400x1080 baseline, so normalized tap scales against it.
+        val normalizedRes = executor.executeActions(listOf("tap 0.8 0.5"))
+        assertEquals(true, normalizedRes["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("Normalized tap must scale against rotated 2400x1080 bounds", listOf("input", "tap", "1920", "540"), inputCalls[4])
     }
 
     @Test
