@@ -4,6 +4,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -35,6 +36,7 @@ internal class MagpieFanoutCoordinator(
         private data class InFlightEntry(
             val future: CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>,
             val handle: FanoutHandle,
+            var superseded: Boolean = false,
         )
 
         private val lock = Any()
@@ -44,9 +46,12 @@ internal class MagpieFanoutCoordinator(
         fun clear() {
             val toCancel = synchronized(lock) {
                 cache.clear()
-                inFlight.values.map { it.handle }.also { inFlight.clear() }
+                inFlight.values.toList().also { inFlight.clear() }
             }
-            toCancel.forEach { it.cancel() }
+            toCancel.forEach {
+                it.handle.cancel()
+                it.future.cancel(false)
+            }
         }
 
         fun getOrFetch(
@@ -55,13 +60,12 @@ internal class MagpieFanoutCoordinator(
             fetch: (FanoutHandle) -> Pair<MagpieCloudGatewayClient.GatewayCallResult, Boolean>,
         ): MagpieCloudGatewayClient.GatewayCallResult {
             var existingFuture: CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>? = null
-            var ownedFuture: CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>? = null
-            var ownedHandle: FanoutHandle? = null
-            var supersededHandle: FanoutHandle? = null
+            var ownedEntry: InFlightEntry? = null
+            var supersededEntry: InFlightEntry? = null
             synchronized(lock) {
                 if (forceRefresh) {
                     cache.remove(cacheKey)
-                    supersededHandle = inFlight.remove(cacheKey)?.handle
+                    supersededEntry = inFlight.remove(cacheKey)?.also { it.superseded = true }
                 } else {
                     val now = System.currentTimeMillis()
                     val hit = cache[cacheKey]
@@ -72,13 +76,18 @@ internal class MagpieFanoutCoordinator(
                 }
                 if (existingFuture == null) {
                     val created = CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>()
-                    val handle = FanoutHandle()
-                    inFlight[cacheKey] = InFlightEntry(created, handle)
-                    ownedFuture = created
-                    ownedHandle = handle
+                    val entry = InFlightEntry(created, FanoutHandle())
+                    inFlight[cacheKey] = entry
+                    ownedEntry = entry
+                    supersededEntry?.let { prev ->
+                        created.whenComplete { res, err ->
+                            if (err != null) prev.future.completeExceptionally(err)
+                            else prev.future.complete(res)
+                        }
+                    }
                 }
             }
-            supersededHandle?.cancel()
+            supersededEntry?.handle?.cancel()
             existingFuture?.let { pending ->
                 return try {
                     pending.get(coalescedWaitTimeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
@@ -89,16 +98,31 @@ internal class MagpieFanoutCoordinator(
                         bodyJson = """{"ok":false,"error":"MAGPIE_DASHBOARD_TIMEOUT","code":"TIMEOUT","message":"Dashboard request timed out waiting for in-flight refresh."}""",
                         errorCode = "TIMEOUT",
                     )
-                } catch (_: Exception) {
-                    fetch(FanoutHandle()).first
+                } catch (_: CancellationException) {
+                    abortedResult()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    abortedResult()
+                } catch (e: ExecutionException) {
+                    if (e.cause is CancellationException) {
+                        abortedResult()
+                    } else {
+                        MagpieCloudGatewayClient.GatewayCallResult(
+                            ok = false,
+                            status = 502,
+                            bodyJson = """{"ok":false,"error":"MAGPIE_DASHBOARD_FAILED","code":"MAGPIE_DASHBOARD_FAILED","message":"In-flight dashboard refresh failed."}""",
+                            errorCode = "MAGPIE_DASHBOARD_FAILED",
+                        )
+                    }
                 }
             }
-            val future = ownedFuture!!
-            val handle = ownedHandle!!
+            val entry = ownedEntry!!
+            val future = entry.future
+            val handle = entry.handle
             return try {
                 val (result, anyOk) = fetch(handle)
-                synchronized(lock) {
-                    val isCurrentOwner = inFlight[cacheKey]?.future === future
+                val shouldCompleteFuture = synchronized(lock) {
+                    val isCurrentOwner = inFlight[cacheKey] === entry
                     if (isCurrentOwner) {
                         inFlight.remove(cacheKey)
                         if (anyOk && !handle.isCancelled()) {
@@ -108,14 +132,20 @@ internal class MagpieFanoutCoordinator(
                             }
                         }
                     }
+                    !entry.superseded
                 }
-                future.complete(result)
+                if (shouldCompleteFuture) {
+                    future.complete(result)
+                }
                 result
             } catch (t: Throwable) {
-                synchronized(lock) {
-                    if (inFlight[cacheKey]?.future === future) inFlight.remove(cacheKey)
+                val shouldCompleteFuture = synchronized(lock) {
+                    if (inFlight[cacheKey] === entry) inFlight.remove(cacheKey)
+                    !entry.superseded
                 }
-                future.completeExceptionally(t)
+                if (shouldCompleteFuture) {
+                    future.completeExceptionally(t)
+                }
                 throw t
             }
         }
