@@ -163,7 +163,10 @@ export {
 
 function matchesSkillFileId(filePath: string, fallbackId: string, slug: string): boolean {
   try {
-    return extractFrontmatterSkillId(readFileSync(filePath, 'utf8'), fallbackId) === slug;
+    const stat = statSync(filePath);
+    if (!stat.isFile() || stat.size === 0 || stat.size > 256 * 1024) return false;
+    const { meta, body } = parseSkillFrontmatter(readFileSync(filePath, 'utf8'));
+    return Boolean(body) && sanitizeSkillSlug(meta.id || fallbackId) === slug;
   } catch {
     return false;
   }
@@ -184,15 +187,8 @@ function resolveExistingSkillFilePath(skillsDir: string, skillId: string): strin
   if (!collected) return null;
   const slug = sanitizeSkillSlug(skillId);
   for (const cand of collected.candidates) {
-    try {
-      const safePath = resolveWithinSkillsRoot(collected.rootReal, cand.filePath);
-      if (!safePath) continue;
-      const st = statSync(safePath);
-      if (!st.isFile() || st.size === 0 || st.size > 256 * 1024) continue;
-      if (matchesSkillFileId(safePath, cand.fallbackId, slug)) {
-        return safePath;
-      }
-    } catch { /* ignore unreadable skill file */ }
+    const safePath = resolveWithinSkillsRoot(collected.rootReal, cand.filePath);
+    if (safePath && matchesSkillFileId(safePath, cand.fallbackId, slug)) return safePath;
   }
   return null;
 }

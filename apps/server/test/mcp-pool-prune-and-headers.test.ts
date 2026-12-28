@@ -140,8 +140,8 @@ async function startStrictHttpMcpServer(): Promise<{
   };
 }
 
-afterEach(() => {
-  disposeLocalMcpPool();
+afterEach(async () => {
+  await disposeLocalMcpPool();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });

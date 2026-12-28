@@ -32,6 +32,19 @@ afterEach(() => {
 });
 
 describe('Skill frontmatter ID verification and empty PATCH rejection', () => {
+  it('leaves an earlier duplicate without a body untouched when editing the loaded skill', () => {
+    const skillsDir = makeTempDir('osmat-skill-empty-');
+    const empty = join(skillsDir, 'a.md');
+    const loaded = join(skillsDir, 'b.md');
+    const header = '---\nid: example\nname: Example\n---\n';
+    writeFileSync(empty, header);
+    writeFileSync(loaded, header + 'Original');
+    const [skill] = loadDiskSkillsFromOsmatHome(skillsDir);
+    writeCustomSkillToOsmatHome(skillsDir, { ...skill!, content: 'Updated' });
+    expect(readFileSync(empty, 'utf8')).toBe(header);
+    expect(readFileSync(loaded, 'utf8')).toContain('Updated');
+  });
+
   it('verifies skill frontmatter IDs on disk, isolates unreadable sibling files on delete, and rejects empty PATCH /v1/skills/:id bodies', async () => {
     const homeA = makeTempDir('osmat-skill-integrity-a-');
     const homeB = makeTempDir('osmat-skill-integrity-b-');
