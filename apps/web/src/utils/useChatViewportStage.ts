@@ -19,6 +19,7 @@ import {
 } from './chatViewportStage';
 import { getActiveCssZoom } from './tauriHostBridge';
 import { readMessageAnchor, readScrollPosition, saveScrollPosition } from './experienceContinuity';
+import { isProgrammaticInnerScroll } from './toolOutputWindow';
 import { handoffJumpToLatestFocus } from './readingControlFocus';
 
 export interface AnchorCaptureSpec {
@@ -162,6 +163,7 @@ export function useOsmatChatViewportStage({
     const readDetailsScroll = (event: Event) => {
       const target = event.target;
       if (target === host || !(target instanceof Element) || !target.closest(DETAIL_SCROLL_SELECTOR)) return;
+      if (isProgrammaticInnerScroll(target)) return;
       // Scrolling vertically overflowing output pauses follow even at the live edge;
       // ignore pure horizontal scrolls on non-vertically-overflowing blocks.
       if (!shouldPauseFollowForInnerScroll(target)) return;
