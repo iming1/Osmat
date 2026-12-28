@@ -221,6 +221,7 @@ class ShizukuStepExecutor(
                 is LiveScreenVerification.Blocked -> return@withLock verified.error
                 is LiveScreenVerification.Verified -> verified.screen
             }
+            val batchBaselineScreen = cachedScreen ?: currentScreen
 
             var needsLiveVerification = false
             var pendingSettle = false
@@ -258,6 +259,7 @@ class ShizukuStepExecutor(
                     stepIndex = idx + 1,
                     displayId = displayId,
                     modeLabel = modeLabel,
+                    batchBaselineScreen = batchBaselineScreen,
                     currentScreen = currentScreen,
                     stepLogs = stepLogs,
                     onWaited = { waited ->
@@ -287,6 +289,7 @@ class ShizukuStepExecutor(
         stepIndex: Int,
         displayId: Int,
         modeLabel: String,
+        batchBaselineScreen: ShizukuUiTreeParser.ParsedUiScreen,
         currentScreen: ShizukuUiTreeParser.ParsedUiScreen,
         stepLogs: MutableList<JsonObject>,
         onWaited: (Long) -> Unit,
@@ -339,7 +342,7 @@ class ShizukuStepExecutor(
                             is ShizukuActionGuards.ParseResult.Invalid -> return errorJson("INVALID_ACTION", parsed.detail, recoverable = true)
                             is ShizukuActionGuards.ParseResult.Valid -> parsed.value
                         }
-                        rejectIfObservedScreenDrifted(currentScreen, displayId, actionLine)?.let { return it }
+                        rejectIfObservedScreenDrifted(batchBaselineScreen, currentScreen, displayId, actionLine)?.let { return it }
                         dispatchInput(displayId, listOf("tap", coords.x.toString(), coords.y.toString()), stepIndex, actionLine, stepLogs, onMutated, coords.x, coords.y)
                     }
                 }
@@ -350,7 +353,7 @@ class ShizukuStepExecutor(
                     is ShizukuActionGuards.ParseResult.Invalid -> return errorJson("INVALID_ACTION", parsed.detail, recoverable = true)
                     is ShizukuActionGuards.ParseResult.Valid -> parsed.value
                 }
-                rejectIfObservedScreenDrifted(currentScreen, displayId, actionLine)?.let { return it }
+                rejectIfObservedScreenDrifted(batchBaselineScreen, currentScreen, displayId, actionLine)?.let { return it }
                 dispatchInput(displayId, listOf("swipe", swipe.x1.toString(), swipe.y1.toString(), swipe.x2.toString(), swipe.y2.toString(), swipe.durationMs.toString()), stepIndex, actionLine, stepLogs, onMutated)
             }
 
@@ -395,12 +398,12 @@ class ShizukuStepExecutor(
     }
 
     private fun rejectIfObservedScreenDrifted(
+        baselineScreen: ShizukuUiTreeParser.ParsedUiScreen,
         currentScreen: ShizukuUiTreeParser.ParsedUiScreen,
         displayId: Int,
         actionLine: String,
     ): JsonObject? {
-        val observed = cachedScreen ?: return null
-        if (!ShizukuActionGuards.hasScreenDrifted(observed, currentScreen, displayId)) return null
+        if (!ShizukuActionGuards.hasScreenDrifted(baselineScreen, currentScreen, displayId)) return null
         cachedScreen = null
         return errorJson("STALE_ELEMENT", "Call observeScreen again before `$actionLine`.", recoverable = true)
     }
