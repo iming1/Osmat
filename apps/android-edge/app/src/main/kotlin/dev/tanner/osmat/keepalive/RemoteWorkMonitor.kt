@@ -2,6 +2,7 @@ package dev.tanner.osmat.keepalive
 
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.MobileNodeRelayWorker
+import dev.tanner.osmat.agenthub.NativeAgentHubStreamPolicy
 import dev.tanner.osmat.push.AgentHubFcmPayloadHandler
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -74,8 +75,14 @@ internal class RemoteWorkMonitor(
     private val onRetractNotification: (Int) -> Unit = {},
     scope: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val pollGateway: (AgentHubGatewayClient, Map<String, RemoteWork>) -> Pair<Int, List<RemoteWork>> = ::defaultPollGateway,
+    private val pollGateway: (AgentHubGatewayClient, Map<String, RemoteWork>) -> GatewayPollResult = ::defaultPollGateway,
 ) {
+    internal data class GatewayPollResult(
+        val status: Int,
+        val updates: List<RemoteWork>,
+        val retryAfter: String? = null,
+    )
+
     private val monitorScope: CoroutineScope by lazy { scope ?: defaultScope() }
     private val watching = linkedMapOf<String, RemoteWork>()
     private val notifiedApprovalIds = linkedSetOf<String>()
@@ -333,15 +340,16 @@ internal class RemoteWorkMonitor(
         if (refreshJob?.isActive == true) return
         refreshJob = monitorScope.launch {
             val requested = watching.toMap()
-            val (status, updates) = withContext(ioDispatcher) {
+            val pollResult = withContext(ioDispatcher) {
                 pollGateway(gateway, requested)
             }
-            if (status == 401 || status == 403) {
+            if (pollResult.status == 401 || pollResult.status == 403) {
                 watching.replaceAll { _, work -> work.copy(state = "auth", start = false) }
                 publish()
                 return@launch
             }
-            applyPollUpdates(requested, updates)
+            if (pollResult.status == 429) return@launch
+            applyPollUpdates(requested, pollResult.updates)
         }
     }
 
@@ -483,7 +491,7 @@ internal class RemoteWorkMonitor(
                     slowCheck = true
                     publish()
                 }
-                val (status, updates) = try {
+                val pollResult = try {
                     withContext(ioDispatcher) {
                         pollGateway(gateway, requested)
                     }
@@ -492,15 +500,18 @@ internal class RemoteWorkMonitor(
                 }
                 val slow = slowCheck
                 slowCheck = false
-                if (status == 401 || status == 403) {
+                if (pollResult.status == 401 || pollResult.status == 403) {
                     watching.replaceAll { _, work -> work.copy(state = "auth", start = false) }
                     publish()
                     break
                 }
-                applyPollUpdates(requested, updates)
+                if (pollResult.status != 429) {
+                    applyPollUpdates(requested, pollResult.updates)
+                }
                 if (watching.isEmpty()) break
                 if (slow) publish()
-                delay(advancePollInterval())
+                val fallbackDelayMs = advancePollInterval()
+                delay(resolvePollDelayMs(pollResult.status, pollResult.retryAfter, fallbackDelayMs))
             }
         }
     }
@@ -523,16 +534,44 @@ internal class RemoteWorkMonitor(
             },
         )
 
-        private fun defaultPollGateway(
+        internal fun defaultPollGateway(
             gateway: AgentHubGatewayClient,
             requested: Map<String, RemoteWork>,
-        ): Pair<Int, List<RemoteWork>> {
+        ): GatewayPollResult {
             val response = gateway.proxyJson("GET", "/v3/remote/sessions", null, STATUS_CHECK_MS.toInt())
+            if (response.status == 429) {
+                return GatewayPollResult(
+                    status = response.status,
+                    updates = emptyList(),
+                    retryAfter = response.retryAfter,
+                )
+            }
             val updates = reconcile(requested, if (response.ok) response.bodyJson else null) { runner ->
                 val path = "/v3/remote/runners/${MobileNodeRelayWorker.encodeSegment(runner)}/hello"
                 gateway.proxyJson("GET", path, null, STATUS_CHECK_MS.toInt()).takeIf { it.ok }?.bodyJson
             }
-            return response.status to updates
+            return GatewayPollResult(
+                status = response.status,
+                updates = updates,
+                retryAfter = response.retryAfter,
+            )
+        }
+
+        internal fun resolvePollDelayMs(
+            status: Int,
+            retryAfter: String?,
+            fallbackIntervalMs: Long,
+            nowEpochMs: Long = System.currentTimeMillis(),
+        ): Long {
+            if (status == 429 || status == 503) {
+                NativeAgentHubStreamPolicy.parseRetryAfterMs(
+                    retryAfterHeader = retryAfter,
+                    minMs = NativeAgentHubStreamPolicy.MIN_RETRY_AFTER_MS,
+                    maxMs = NativeAgentHubStreamPolicy.MAX_RETRY_AFTER_MS,
+                    nowEpochMs = nowEpochMs,
+                )?.let { return it }
+            }
+            return fallbackIntervalMs
         }
 
         internal fun nextPollIntervalMs(
