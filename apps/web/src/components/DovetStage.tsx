@@ -695,8 +695,8 @@ export const DovetStage = memo(function DovetStage({
         }
         confirmLabel={isEn ? 'Remove' : '确认移除'}
         onCancel={() => setConfirmDeleteRoom(null)}
-        onConfirm={async () => {
-          if (confirmDeleteRoom) await dovetPlugin.deleteChannel(confirmDeleteRoom);
+        onConfirm={() => {
+          if (confirmDeleteRoom) return dovetPlugin.deleteChannel(confirmDeleteRoom);
         }}
       />
       <DovetConfirmDialog
@@ -709,8 +709,8 @@ export const DovetStage = memo(function DovetStage({
         }
         confirmLabel={isEn ? 'Revoke' : '确认撤回'}
         onCancel={() => setConfirmRevokeItem(null)}
-        onConfirm={async () => {
-          if (confirmRevokeItem) await dovetPlugin.revokeMessage(confirmRevokeItem.id, confirmRevokeItem.room);
+        onConfirm={() => {
+          if (confirmRevokeItem) return dovetPlugin.revokeMessage(confirmRevokeItem.id, confirmRevokeItem.room);
         }}
       />
       <DovetLightboxDialog

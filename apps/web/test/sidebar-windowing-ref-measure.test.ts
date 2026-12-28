@@ -119,16 +119,20 @@ function installDomStubs() {
   const origRO = globalThis.ResizeObserver;
   const origRaf = globalThis.requestAnimationFrame;
   const origCancelRaf = globalThis.cancelAnimationFrame;
-  const observers: Array<{ cb: ResizeObserverCallback }> = [];
+  const observers: Array<{ cb: ResizeObserverCallback; observed: Element[] }> = [];
   const rafQueue = new Map<number, FrameRequestCallback>();
   let nextRafId = 1;
   let rafScheduledCount = 0;
 
   globalThis.ResizeObserver = class StubResizeObserver {
+    private readonly record: { cb: ResizeObserverCallback; observed: Element[] };
     constructor(cb: ResizeObserverCallback) {
-      observers.push({ cb });
+      this.record = { cb, observed: [] };
+      observers.push(this.record);
     }
-    observe() {}
+    observe(el: Element) {
+      this.record.observed.push(el);
+    }
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
@@ -688,6 +692,68 @@ describe('useSidebarWindowing ref measurement recomputation', () => {
       const loc0Back48 = (vlBack48!.props.items as Array<{ key: string }>).find((it) => it.key === 'local:loc-0');
       expect(loc0Back48).toBeDefined();
       expect(renderItemBack48(loc0Back48!).props.isRenaming).toBe(true);
+    } finally {
+      stubs.restore();
+    }
+  });
+
+  it('skips scrollTop mutation and RAF bumps while windowing is inactive (<= 48 items) while warming height cache and mounted nodes for 48->49->48', () => {
+    const stubs = installDomStubs();
+    try {
+      const scrollEl = {
+        scrollTop: 200,
+        clientHeight: 600,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as HTMLElement;
+      const scrollContainerRef = { current: scrollEl };
+      const hookHarness = createHarness();
+      let currentKeys = Array.from({ length: SIDEBAR_WINDOW_THRESHOLD }, (_, i) => `k-${i}`);
+      const renderHook = () => runWithHarness(hookHarness, () => useSidebarWindowing({ itemKeys: currentKeys, scrollContainerRef }));
+
+      const res48 = renderHook();
+      expect(res48.windowed).toBe(false);
+      expect(stubs.observers).toHaveLength(0);
+
+      // Mount rows above scrollTop=200 while inactive: heights differ from 44px default
+      const el0 = makeRowEl('k-0', 120);
+      const el1 = makeRowEl('k-1', 96);
+      const el2 = makeRowEl('k-2', 44);
+      res48.measureRowRef('k-0', el0);
+      res48.measureRowRef('k-1', el1);
+      res48.measureRowRef('k-2', el2);
+
+      // Inactive windowing must not mutate scrollTop or schedule measureVersion RAFs
+      expect(scrollEl.scrollTop).toBe(200);
+      expect(stubs.getRafCount()).toBe(0);
+
+      // Transition 48 -> 49: windowing activates with warmed heights & mounted nodes, stable measureRowRef
+      currentKeys = Array.from({ length: SIDEBAR_WINDOW_THRESHOLD + 1 }, (_, i) => `k-${i}`);
+      const res49 = renderHook();
+      expect(res49.windowed).toBe(true);
+      expect(Object.is(res49.measureRowRef, res48.measureRowRef)).toBe(true);
+      // Warmed heightCacheRef: 49*44 + 48*3 = 2300 base + (120-44) + (96-44) = 2428
+      expect(res49.totalHeight).toBe(2428);
+      const rowObserver = stubs.observers[stubs.observers.length - 1]!;
+      expect(rowObserver.observed).toContain(el0);
+      expect(rowObserver.observed).toContain(el1);
+      expect(rowObserver.observed).toContain(el2);
+
+      // While active (49 items) with scrollTop=200, mounting a taller row above scrollTop compensates scrollTop and schedules RAF
+      // k-0 ends at 120, k-1 ends at 120+3+96=219; k-0 is strictly above scrollTop=200 (rowTop=0, prevHeight=120 -> 140, delta=+20)
+      res49.measureRowRef('k-0', makeRowEl('k-0', 140));
+      expect(scrollEl.scrollTop).toBe(220);
+      expect(stubs.getRafCount()).toBe(1);
+      stubs.flushRaf();
+
+      // Transition 49 -> 48: isActiveRef becomes false, measureRowRef stays stable, further mounts skip scrollTop & RAF
+      currentKeys = Array.from({ length: SIDEBAR_WINDOW_THRESHOLD }, (_, i) => `k-${i}`);
+      const resBack48 = renderHook();
+      expect(resBack48.windowed).toBe(false);
+      expect(Object.is(resBack48.measureRowRef, res48.measureRowRef)).toBe(true);
+      resBack48.measureRowRef('k-0', makeRowEl('k-0', 180));
+      expect(scrollEl.scrollTop).toBe(220);
+      expect(stubs.getRafCount()).toBe(1);
     } finally {
       stubs.restore();
     }

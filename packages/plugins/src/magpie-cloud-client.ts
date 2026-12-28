@@ -723,8 +723,8 @@ export class MagpieCloudClient {
       heldKeyMode = true;
     }
 
-    const anyReachable = Boolean(
-      hello || limit || statusline || quotas || accounts || usage || recentPage || concurrency || traceRes || mcpServers,
+    const anyTelemetryReachable = Boolean(
+      limit || statusline || quotas || accounts || usage || recentPage || concurrency || traceRes || mcpServers,
     );
     const recentItems = recentPage?.items ?? [];
     const slimQuotas = quotas
@@ -737,14 +737,14 @@ export class MagpieCloudClient {
     const slimAccounts = (accounts ?? []).map(({ raw: _raw, ...acc }) => acc);
     const effectiveTraces: MagpieTraceEntry[] = traceRes?.entries ?? [];
     return {
-      ok: anyReachable,
+      ok: anyTelemetryReachable,
       configured: true,
       enabled: true,
       probedAt: new Date().toISOString(),
       effectiveBaseUrl: this.baseUrl,
       heldKeyMode,
       degradedEndpoints,
-      ...(!anyReachable
+      ...(!anyTelemetryReachable
         ? { error: firstFailureMsg || 'Unable to reach Magpie Gateway endpoints.' }
         : {}),
       hello: hello ? { ok: hello.ok, service: hello.service, version: hello.version, commit: hello.commit, modelsCount: hello.modelsCount } : null,

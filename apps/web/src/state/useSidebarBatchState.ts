@@ -39,6 +39,7 @@ export interface UseSidebarBatchStateParams {
   setBatchSelectedKeys: Dispatch<SetStateAction<ReadonlySet<string>>>;
   poolItems: readonly Conversation[];
   visibleCount: number;
+  visibleItems?: readonly Conversation[];
   archiveControllerRef: RefObject<SidebarArchiveController | null>;
   scopeResetKey: string;
 }
@@ -50,6 +51,7 @@ export function useSidebarBatchState({
   setBatchSelectedKeys,
   poolItems,
   visibleCount,
+  visibleItems,
   archiveControllerRef,
   scopeResetKey,
 }: UseSidebarBatchStateParams) {
@@ -72,8 +74,8 @@ export function useSidebarBatchState({
   }, [scopeResetKey]);
 
   const batchVisibleItems = useMemo(
-    () => (batchMode ? poolItems.slice(0, visibleCount) : []),
-    [batchMode, poolItems, visibleCount],
+    () => (batchMode ? (visibleItems ?? poolItems.slice(0, visibleCount)) : []),
+    [batchMode, visibleItems, poolItems, visibleCount],
   );
 
   const selection = useMemo(
