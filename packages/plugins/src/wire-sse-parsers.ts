@@ -270,9 +270,20 @@ export async function parseAnthropicMessagesSse(
   const orderedThinkingBlocks: Array<{ index: number; seq: number; block: WireThinkingBlock }> = [];
   let thinkingSeq = 0;
 
-  const applyUsage = (rawUsage: unknown): void => {
+  const applyUsage = (rawUsage: unknown, preservePositive = false): void => {
     const u = asRecord(rawUsage);
-    if (u) col.updateUsage(u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens, true);
+    if (!u) return;
+    const guard = (next: unknown, prev: number): unknown =>
+      preservePositive && typeof next === 'number' && next <= 0 && (prev > 0 || col.state.usage.reported)
+        ? undefined
+        : next;
+    col.updateUsage(
+      guard(u.input_tokens, col.state.usage.inputTokens),
+      guard(u.output_tokens, col.state.usage.outputTokens),
+      guard(u.cache_read_input_tokens, col.state.usage.cacheReadTokens),
+      guard(u.cache_creation_input_tokens, col.state.usage.cacheWriteTokens),
+      true,
+    );
   };
 
   let sawAnyFrame = false;
@@ -375,7 +386,7 @@ export async function parseAnthropicMessagesSse(
               );
             }
           }
-          applyUsage(payload.usage);
+          applyUsage(payload.usage, true);
         } else if (ev === 'message_stop') {
           sawTerminalStop = true;
         } else if (ev === 'error') {

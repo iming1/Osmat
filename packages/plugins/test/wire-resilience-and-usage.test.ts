@@ -225,6 +225,132 @@ describe('Wire Client Retry Guards, Responses Dedup & Usage Accounting (@osmat/p
     expect(omitted.usage.totalInputTokens).toBeUndefined();
   });
 
+  it('preserves positive Anthropic prompt/cache usage when message_delta reports zeros while applying positive updates', async () => {
+    // 1. message_delta with zero prompt/cache fields and positive output_tokens preserves message_start counts
+    const zeroPromptEvents: WireStreamEvent[] = [];
+    const preserved = await parseAnthropicMessagesSse(byteStream([
+      `event: message_start\ndata: ${JSON.stringify({
+        type: 'message_start',
+        message: {
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input_tokens: 12000,
+            cache_read_input_tokens: 48000,
+            cache_creation_input_tokens: 2000,
+            output_tokens: 1,
+          },
+        },
+      })}\n\n`,
+      `event: message_delta\ndata: ${JSON.stringify({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: {
+          input_tokens: 0,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: 85,
+        },
+      })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+    ].join('')), { markFirstDelta: () => {}, onEvent: (ev) => zeroPromptEvents.push(ev) });
+    expect(preserved.usage).toEqual({
+      inputTokens: 12000,
+      outputTokens: 85,
+      totalInputTokens: 62000,
+      cacheInputTokens: 62000,
+      cacheReadTokens: 48000,
+      cacheWriteTokens: 2000,
+      reported: true,
+    });
+    const preservedUsageEvents = zeroPromptEvents.filter((e) => e.type === 'usage');
+    expect(preservedUsageEvents).toHaveLength(2);
+    expect(preservedUsageEvents[1]?.type === 'usage' && preservedUsageEvents[1].usage).toEqual(preserved.usage);
+
+    // 2. message_delta with only zero values after positive message_start does not overwrite or emit degraded usage
+    const allZeroEvents: WireStreamEvent[] = [];
+    const noDegrade = await parseAnthropicMessagesSse(byteStream([
+      `event: message_start\ndata: ${JSON.stringify({
+        type: 'message_start',
+        message: {
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input_tokens: 12000,
+            cache_read_input_tokens: 48000,
+            cache_creation_input_tokens: 2000,
+          },
+        },
+      })}\n\n`,
+      `event: message_delta\ndata: ${JSON.stringify({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: {
+          input_tokens: 0,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: 0,
+        },
+      })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+    ].join('')), { markFirstDelta: () => {}, onEvent: (ev) => allZeroEvents.push(ev) });
+    expect(noDegrade.usage).toEqual({
+      inputTokens: 12000,
+      outputTokens: 0,
+      totalInputTokens: 62000,
+      cacheInputTokens: 62000,
+      cacheReadTokens: 48000,
+      cacheWriteTokens: 2000,
+      reported: true,
+    });
+    expect(allZeroEvents.filter((e) => e.type === 'usage')).toHaveLength(1);
+
+    // 3. message_delta with positive updated prompt/cache/output counts still applies them
+    const posUpdateEvents: WireStreamEvent[] = [];
+    const updated = await parseAnthropicMessagesSse(byteStream([
+      `event: message_start\ndata: ${JSON.stringify({
+        type: 'message_start',
+        message: {
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 1000, cache_read_input_tokens: 500, output_tokens: 1 },
+        },
+      })}\n\n`,
+      `event: message_delta\ndata: ${JSON.stringify({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { input_tokens: 1500, cache_read_input_tokens: 800, cache_creation_input_tokens: 200, output_tokens: 90 },
+      })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+    ].join('')), { markFirstDelta: () => {}, onEvent: (ev) => posUpdateEvents.push(ev) });
+    expect(updated.usage).toEqual({
+      inputTokens: 1500,
+      outputTokens: 90,
+      totalInputTokens: 2500,
+      cacheInputTokens: 2500,
+      cacheReadTokens: 800,
+      cacheWriteTokens: 200,
+      reported: true,
+    });
+    expect(posUpdateEvents.filter((e) => e.type === 'usage')).toHaveLength(2);
+
+    // 4. message_start omitting usage followed by message_delta with 0 fields still marks reported: true
+    const zeroOnly = await parseAnthropicMessagesSse(byteStream([
+      `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { model: 'claude-sonnet-4-6' } })}\n\n`,
+      `event: message_delta\ndata: ${JSON.stringify({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { input_tokens: 0, output_tokens: 0 },
+      })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+    ].join('')), { markFirstDelta: () => {} });
+    expect(zeroOnly.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      totalInputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reported: true,
+    });
+  });
+
   it('suppresses unfinished tool flushes on streamError/EOF across all three parsers while retaining prior completed tools', async () => {
     // 1. Anthropic: completed tool_1 retained; unfinished tool_2 suppressed on mid-stream error & EOF
     const anthEvents: WireStreamEvent[] = [];
