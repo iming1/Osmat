@@ -1,6 +1,8 @@
 package dev.tanner.osmat.agenthub
 
 import dev.tanner.osmat.keepalive.LoopbackHttpCodec
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.nio.charset.StandardCharsets
@@ -16,7 +18,24 @@ import kotlin.math.roundToLong
 internal object RetryAfterHeaderCodec {
     private const val MIN_RETRY_AFTER_MS = 50L
     internal const val MAX_RETRY_AFTER_MS = 2_000L
+    internal const val MAX_ERROR_BODY_BYTES = 65_536
     private val RETRY_BACKOFF_MS = longArrayOf(200L, 450L)
+
+    fun readBoundedUtf8(stream: InputStream?, maxBytes: Int = MAX_ERROR_BODY_BYTES): String {
+        if (stream == null || maxBytes <= 0) return ""
+        val out = ByteArrayOutputStream(minOf(maxBytes, 4096))
+        val buf = ByteArray(minOf(maxBytes, 4096))
+        var remaining = maxBytes
+        stream.use { input ->
+            while (remaining > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, remaining))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+        }
+        return String(out.toByteArray(), StandardCharsets.UTF_8)
+    }
 
     fun readRawHeader(conn: HttpURLConnection, statusCode: Int): String? {
         if (statusCode != 429 && statusCode != 503) return null

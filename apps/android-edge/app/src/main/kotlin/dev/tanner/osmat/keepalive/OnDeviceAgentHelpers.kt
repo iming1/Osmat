@@ -262,6 +262,7 @@ internal object OnDeviceAgentHelpers {
                         replay = true,
                         context = m.checkpointContext,
                         activeAgentHubAccount = activeAgentHubAccount,
+                        overflowRecovery = m.foldAllKeptToolResults,
                     )
                 }
                 role == "user" -> {
