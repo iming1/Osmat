@@ -395,3 +395,50 @@ fn remove_runtime_file_if_pid_matches_only_deletes_matching_pid() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn apply_hub_runner_supervision_env_sets_host_supervision_unconditionally() {
+    use std::collections::HashMap;
+    use std::ffi::{OsStr, OsString};
+
+    let mut cmd_none = Command::new("node.exe");
+    apply_hub_runner_supervision_env(&mut cmd_none, None);
+    let envs_none: HashMap<OsString, Option<OsString>> = cmd_none
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
+        .collect();
+    assert_eq!(
+        envs_none.get(OsStr::new("OSMAT_RUNNER_SUPERVISED_BY_HOST")),
+        Some(&Some(OsString::from("1")))
+    );
+    assert_eq!(
+        envs_none.get(OsStr::new("OSMAT_AUTO_START_RUNNER")),
+        Some(&Some(OsString::from("0")))
+    );
+    assert!(!envs_none.contains_key(OsStr::new("OSMAT_RUNNER_BIN")));
+    assert!(!envs_none.contains_key(OsStr::new("OSMAT_AGENTHUB_RUNNER_BIN")));
+
+    let sidecar = PathBuf::from(r"C:\Osmat\bin\osmat-runner.exe");
+    let mut cmd_some = Command::new("node.exe");
+    apply_hub_runner_supervision_env(&mut cmd_some, Some(&sidecar));
+    let envs_some: HashMap<OsString, Option<OsString>> = cmd_some
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
+        .collect();
+    assert_eq!(
+        envs_some.get(OsStr::new("OSMAT_RUNNER_SUPERVISED_BY_HOST")),
+        Some(&Some(OsString::from("1")))
+    );
+    assert_eq!(
+        envs_some.get(OsStr::new("OSMAT_AUTO_START_RUNNER")),
+        Some(&Some(OsString::from("0")))
+    );
+    assert_eq!(
+        envs_some.get(OsStr::new("OSMAT_RUNNER_BIN")),
+        Some(&Some(sidecar.as_os_str().to_os_string()))
+    );
+    assert_eq!(
+        envs_some.get(OsStr::new("OSMAT_AGENTHUB_RUNNER_BIN")),
+        Some(&Some(sidecar.as_os_str().to_os_string()))
+    );
+}

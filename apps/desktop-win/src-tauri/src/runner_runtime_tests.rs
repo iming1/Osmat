@@ -734,3 +734,6 @@ fn superseded_startup_returns_app_shutting_down_and_reaps_child_and_cage() {
     assert_eq!(*terminated.lock().unwrap(), vec![1]);
     assert!(dropped.load(Ordering::SeqCst));
 }
+
+#[path = "runner_interactive_stop_tests.rs"]
+mod interactive_stop_tests;
