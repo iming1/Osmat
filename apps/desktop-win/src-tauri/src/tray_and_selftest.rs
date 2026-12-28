@@ -217,6 +217,30 @@ pub(crate) fn open_or_focus_main_window_with_feedback(
     );
 }
 
+#[cfg(windows)]
+pub(crate) fn report_webview_crash_circuit_breaker(app: &AppHandle, detail: &str) {
+    let attempt_seq = crate::next_open_attempt_seq();
+    window_feedback_coordinator().commit_outcome(
+        attempt_seq,
+        Err(detail),
+        Instant::now(),
+        is_quit_requested,
+        |tooltip| {
+            let text = match tooltip {
+                WindowOpenTooltip::Default => DEFAULT_TRAY_TOOLTIP,
+                WindowOpenTooltip::Error => WINDOW_OPEN_ERROR_TOOLTIP,
+            };
+            update_tray_tooltip(app, text);
+        },
+        |reason| {
+            let body = format!(
+                "WebView2 渲染进程连续异常，已退回托盘以防止空白卡死，请点击托盘图标重新打开（详情见 crash.log）：{reason}"
+            );
+            let _ = crate::desktop_actions::notify(app, "Osmat 窗口异常已退回托盘", &body, None);
+        },
+    );
+}
+
 /// Opens or focuses the main workbench immediately (<10ms) and ensures the local Hub (:4390)
 /// and `osmat-runner` are also woken off-thread — critical when the host was booted with `--headless-tray`.
 pub(crate) fn wake_workbench_and_hub(app_handle: AppHandle) {
