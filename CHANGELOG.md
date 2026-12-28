@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复本机直连回读在日志重置时未清空旧增量缓存及指令回执语义漂移的问题：`LocalReplyDeltaCache.clearSession` 改为按 `(runnerId, hubSessionId)` 无条件淘汰缓存，在 `readSessionDirect` 检测到 `snapshot_required`/`truncated` 时于增量拼接前清理并移除 `LocalOsmatRunnerDirectClient` 回读后的重复清理；在 `cross-device-pc-actions.ts` 的目标解析、指令提交与会话回读补齐 `isSyntheticLocalRunnerId` 快速失败守卫（返回 `503 runner_offline` 且不泄漏至云端网关），并统一本机直连回执归一化，保留 `cancelled`/`failed`/`rejected` 终态 `data`（含 `commandId`）及 `running`/`succeeded`/`accepted` 真实状态。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
