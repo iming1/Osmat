@@ -216,6 +216,8 @@ export interface OsmatProductStore {
   sessions: PersistentChatSession[];
   sessionsUnavailable?: boolean;
   sessionHistory?: 'loading' | 'failed';
+  activeSessionPagination?: import('../state/productSessionPagination').SessionPaginationState | null;
+  loadOlderHistory?: (sessionId?: string) => Promise<boolean>;
   activeSessionId: string;
   persistedLocalSessionId?: string | null;
   activeSession: PersistentChatSession | null;

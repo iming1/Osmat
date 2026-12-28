@@ -28,6 +28,7 @@ import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
+import { clampSessionPageLimit, clampSessionPageOffset, computeSiblingBranchDescriptors } from './session-page-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
 import { MAX_PROFILES, parseModelProfilesPatchFromBody } from './model-provider-profiles.js';
 import { handleModelProbeRoute } from './routes-product-models.js';
@@ -521,22 +522,34 @@ export async function handleOsmatProductRoute(
       const activeBranchOnly = reqUrl.searchParams.get('branch') === 'active';
       const limitParam = reqUrl.searchParams.get('limit');
       const offsetParam = reqUrl.searchParams.get('offset');
+      const tailParam = reqUrl.searchParams.get('tail');
+      const tail = tailParam === '1' || tailParam === 'true';
       const sRev = productStore.getSessionRevision(sid);
       if (sRev === undefined) {
         sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
         return true;
       }
       const { cache, bootNonce } = getProductResponseCache(productStore);
-      if (limitParam !== null) {
-        const limitRaw = Number.parseInt(limitParam, 10);
-        const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, limitRaw)) : 100;
-        const offsetRaw = Number.parseInt(offsetParam ?? '0', 10);
-        const offset = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
-        const cacheKey = `sess:${sid}:${activeBranchOnly ? 'active' : 'all'}:p:${offset}:${limit}`;
-        const etag = `W/"${activeBranchOnly ? 'sipa' : 'sip'}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}-${offset}-${limit}"`;
+      if (limitParam !== null || tail) {
+        const limitRaw = limitParam !== null ? Number.parseInt(limitParam, 10) : undefined;
+        const limit = clampSessionPageLimit(limitRaw);
+        const offsetRaw = offsetParam !== null ? Number.parseInt(offsetParam, 10) : undefined;
+        const reqOffset = clampSessionPageOffset(offsetRaw);
+        const modeTag = tail ? 't' : 'p';
+        const etagPrefix = tail ? (activeBranchOnly ? 'sita' : 'sit') : (activeBranchOnly ? 'sipa' : 'sip');
+        const cacheKey = `sess:${sid}:${activeBranchOnly ? 'active' : 'all'}:${modeTag}:${reqOffset}:${limit}`;
+        const etag = `W/"${etagPrefix}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}-${reqOffset}-${limit}"`;
         cache.send(req, res, cacheKey, etag, () => {
-          const page = productStore.getSessionPage(sid, { offset, limit, activeBranchOnly })!;
-          return { ok: true, session: page.session, totalEntries: page.totalEntries, offset, limit };
+          const page = productStore.getSessionPage(sid, { offset: reqOffset, limit, activeBranchOnly, tail })!;
+          return {
+            ok: true,
+            session: page.session,
+            totalEntries: page.totalEntries,
+            offset: page.offset,
+            limit: page.limit,
+            hasMore: page.hasMore,
+            ...(page.siblingBranches ? { siblingBranches: page.siblingBranches } : {}),
+          };
         });
         return true;
       }
@@ -545,7 +558,12 @@ export async function handleOsmatProductRoute(
       cache.send(req, res, cacheKey, etag, () => {
         const session = productStore.getSession(sid)!;
         if (!activeBranchOnly) return { ok: true, session };
-        return { ok: true, session: { ...session, entries: projectActiveBranchEntries(session.entries, session.activeLeafId) } };
+        const activeEntries = projectActiveBranchEntries(session.entries, session.activeLeafId);
+        return {
+          ok: true,
+          session: { ...session, entries: activeEntries },
+          siblingBranches: computeSiblingBranchDescriptors(session.entries, activeEntries),
+        };
       });
       return true;
     }
@@ -615,7 +633,7 @@ export async function handleOsmatProductRoute(
     return handleTurnRestoreRoute(req, res, sid, turnId, store, options, (id) => {
       const { cache: respCache } = getProductResponseCache(productStore);
       respCache.delete(`sess:${id}`);
-      respCache.delete(`sess:${id}:active`);
+      respCache.deletePrefix(`sess:${id}:`);
     });
   }
 

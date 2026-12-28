@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { deriveBranchPreview, hasTodoWriteEntries, projectActiveBranchEntries, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
+import { deriveBranchPreview, hasTodoWriteEntries, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
 import type {
   DeclarativeMemoryState, FileCheckpointRecord,
   MemoryMutationResult, MemoryTargetFile, PersistentChatSession, RunStreamSseEvent,
@@ -47,6 +47,13 @@ import {
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
 import { DiskSkillSynchronizer } from './skill-sync.js';
+import {
+  buildSessionPageFromFull,
+  clampSessionPageLimit,
+  clampSessionPageOffset,
+  type SessionPageOptions,
+  type SessionPageResult,
+} from './session-page-helpers.js';
 import type { NodeWorkspaceOperations } from './workspace-ops.js';
 
 export { maskSecretKey };
@@ -343,30 +350,26 @@ export class ProductStore {
     return found ? this.cloneSessionWithBranchTodos(found) : undefined;
   }
 
-  /** Paginated window access for very long sessions. */
-  getSessionPage(
-    id: string,
-    opts?: { offset?: number; limit?: number; activeBranchOnly?: boolean },
-  ): { session: PersistentChatSession; totalEntries: number } | undefined {
+  /** Paginated window access for very long sessions (head-first and tail-first). */
+  getSessionPage(id: string, opts?: SessionPageOptions): SessionPageResult | undefined {
     const cleanId = id.trim();
     const meta = this.sessionMeta.get(cleanId);
     if (!meta) return undefined;
-    if (this.sqlite && !this.hotSessions.has(cleanId) && opts?.limit !== undefined && !opts.activeBranchOnly) {
-      const pageEntries = this.sqlite.getSessionEntries(cleanId, opts);
-      return { session: summaryRowToSession(meta, pageEntries, false), totalEntries: meta.entryCount };
+    if (this.sqlite && !this.hotSessions.has(cleanId) && opts?.limit !== undefined && !opts.activeBranchOnly && !opts.tail) {
+      const offset = clampSessionPageOffset(opts.offset);
+      const limit = clampSessionPageLimit(opts.limit);
+      const pageEntries = this.sqlite.getSessionEntries(cleanId, { offset, limit });
+      return {
+        session: summaryRowToSession(meta, pageEntries, false),
+        totalEntries: meta.entryCount,
+        offset,
+        limit,
+        hasMore: offset + pageEntries.length < meta.entryCount,
+      };
     }
     const full = this.getOrLoadSessionRef(cleanId);
     if (!full) return undefined;
-    const sourceEntries = opts?.activeBranchOnly
-      ? projectActiveBranchEntries(full.entries, full.activeLeafId)
-      : full.entries;
-    const totalEntries = sourceEntries.length;
-    const offset = Math.max(0, opts?.offset ?? 0);
-    const slice = opts?.limit !== undefined ? sourceEntries.slice(offset, offset + Math.max(1, opts.limit)) : sourceEntries;
-    return {
-      session: { ...full, entries: slice.map(cloneEntry), todos: resolveBranchTodos(full.entries, full.activeLeafId, full.todos) },
-      totalEntries,
-    };
+    return buildSessionPageFromFull(full, opts);
   }
 
   /** Sub-millisecond cross-session full-text search via SQLite FTS5 unicode61 index (with safe LIKE and in-memory fallback). */

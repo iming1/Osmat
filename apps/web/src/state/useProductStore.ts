@@ -19,15 +19,16 @@ import type {
 } from '../types/product';
 import {
   appendQueuedItemToRecord, buildLiveRunPlaceholderSession, clearScopedItemsInRecord, clearSessionQueueInRecord,
-  createQueuedFollowUpItem, mergeLoadedSessionIntoList, removeQueuedItemFromRecord,
+  createQueuedFollowUpItem, removeQueuedItemFromRecord,
   resolveAttachmentScopeKey,
 } from './productSessionTree';
+import { useProductSessionPagination } from './productSessionPagination';
 import { useSessionSearchJump } from './useSessionSearchJump';
 import { getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey } from './productAndroidBridge';
 import { resetActiveConnectionInfo } from './productBootstrapConn';
 import {
   DEFAULT_BUILTIN_AGENTS, DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS,
-  fetchProductBootstrap, fetchProductSession, getActiveConnectionInfo,
+  fetchProductBootstrap, getActiveConnectionInfo,
   getStoredGatewayBaseUrl, readCachedProductBootstrap, resolveHubApiUrl,
   rollbackProductCheckpoint, sortSessionsList,
   updateProductSession, updateProductSettings,
@@ -45,12 +46,12 @@ import {
 } from './composerPreferences';
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
 import {
-  mergeBootstrapSessionsPreservingEntries, pruneCachedSessionEntries, recordHydratedSession,
+  mergeBootstrapSessionsPreservingEntries,
   registerWakeFreshnessListeners, resolveActiveQueuedPrompt, resolveBootstrapLocalSession, resolveInitialProductBootDefaults,
   useDesktopLocalHubWakeup, useProductLayoutState, useProductStoreAux, useProductToasts,
 } from './useProductStoreAux';
 import { handoffActiveRunsSnapshot, pollActiveRunsApprovals, useBackgroundApprovalRefresh, useNativeApprovalState } from './nativeApprovalStore';
-import { applyConfirmedSessionPatch, createSessionPatchSequence, isHydratedEntriesStale, shouldReloadActiveSessionAfterBootstrap, type SessionPatchSequence } from './sessionPatchMerge';
+import { applyConfirmedSessionPatch, createSessionPatchSequence, shouldReloadActiveSessionAfterBootstrap, type SessionPatchSequence } from './sessionPatchMerge';
 
 export { resolveActiveQueuedPrompt, resolveInitialProductBootDefaults };
 
@@ -225,6 +226,14 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   }, []);
 
   const {
+    selectSessionAbortRef, hydratedSessionLruRef, paginationBySession,
+    loadHistory, loadFullHistory, loadOlderHistory, resetPagination,
+  } = useProductSessionPagination({
+    sessionsRef, setSessions, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
+    deletedSessionIdsRef, streamingRunRef, getLiveEntries: () => liveEntriesRef.current, setHistory,
+  });
+
+  const {
     agents: rawAgents, setAgents, workspaces, setWorkspaces, switchSessionBranchLeaf,
     refreshAgentHub, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile,
     memory, setMemory, mutateMemory, skills, setSkills, skillsSyncSeqRef, connectionModeRef, reconcileSkills, toggleSkill, createSkill, patchSkill, deleteSkill,
@@ -234,7 +243,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     androidStatus, setAndroidStatus, applyShizukuSnapshot, refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction,
   } = useProductStoreAux({
     connectionMode, bootstrapSeq, selectedWorkspacePath, setSelectedWorkspacePathState, workspaceExplicitlyClearedRef,
-    setSessions, activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef, setCompiledPrompt: setCompiledPromptProxy, refreshCompiledPromptRef, setHostCapabilities, addQuote, pushToast,
+    setSessions, sessionsRef, hydrateBranch: loadHistory, activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef, setCompiledPrompt: setCompiledPromptProxy, refreshCompiledPromptRef, setHostCapabilities, addQuote, pushToast,
   });
   const agents = rawAgents.length > 0 ? rawAgents : DEFAULT_BUILTIN_AGENTS;
   const commandsRef = useRef(commands);
@@ -245,32 +254,6 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setHarnessModeState(mode.harnessMode);
     setStrengthProfileState(mode.strengthProfile);
   }, [activeSessionId, selectedAgentId, selectedWorkspacePath, settings.defaultHarnessMode]);
-
-  const selectSessionAbortRef = useRef<AbortController | null>(null);
-  const hydratedSessionLruRef = useRef<string[]>([]);
-  const loadHistory = useCallback(async (id: string): Promise<PersistentChatSession | null> => {
-    const seq = ++selectSessionSeqRef.current;
-    selectSessionAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    selectSessionAbortRef.current = ctrl;
-    setHistory({ id, state: 'loading' });
-    const before = sessionsRef.current.find(s => s.sessionId === id);
-    const fresh = await fetchProductSession(id, ctrl.signal).catch(() => null);
-    if (seq !== selectSessionSeqRef.current || activeSessionIdRef.current !== id || deletedSessionIdsRef.current.has(id)) return null;
-    if (!fresh || fresh.sessionId !== id || !Array.isArray(fresh.entries)) {
-      setHistory({ id, state: 'failed' });
-      return null;
-    }
-    setHistory(null);
-    recordHydratedSession(hydratedSessionLruRef.current, id);
-    const live = streamingRunRef.current?.sessionId === id ? liveEntriesRef.current : null;
-    const resolvedSession = mergeLoadedSessionIntoList(sessionsRef.current, fresh, before, live, isHydratedEntriesStale).resolved;
-    setSessions(previous => {
-      const merged = mergeLoadedSessionIntoList(previous, fresh, before, live, isHydratedEntriesStale);
-      return pruneCachedSessionEntries(hydratedSessionLruRef.current, sortSessionsList(merged.sessions), id, streamingRunRef.current?.sessionId ?? null, getActiveConnectionInfo().mode !== 'browser-local');
-    });
-    return resolvedSession;
-  }, []);
 
   const syncActiveSessionConfig = useCallback((patch: Partial<Pick<PersistentChatSession, 'modelId' | 'effort' | 'agentId' | 'strengthProfile' | 'harnessMode' | 'executionPlane'>>) => {
     const sid = activeSessionIdRef.current;
@@ -500,7 +483,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   }, [applyRestoredSessionConfig, setActiveSessionId, setDrawerOpen]);
 
   const { searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry } = useSessionSearchJump({
-    applySessionSelection, loadHistory, switchSessionBranchLeaf, sessionsRef, activeSessionIdRef, streamingRunRef,
+    applySessionSelection, loadHistory, loadFullHistory, switchSessionBranchLeaf, sessionsRef, activeSessionIdRef, streamingRunRef,
   });
 
   const selectSession = useCallback((id: string) => {
@@ -624,6 +607,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
     gatewayScopeSeqRef.current += 1;
     clearPromptSuggestion();
+    resetPagination();
     resetStateForGatewaySwitch({
       runEpochRef, runAbortRef, manualAbortedRef, setLastRunAborted, streamingRunRef, setStreamingRun,
       liveEntriesRef, activeRunSettledRef, queuedBySessionRef, setQueuedBySession, clearAllApprovals,
@@ -635,7 +619,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
       setExecutionPlaneState, setOsmatHome, setCompiledPrompt, setServerVersion, setHostCapabilities, setMagpieConnected,
       setAgents, setAndroidStatus, hydratedSessionLruRef, deletedSessionIdsRef, setGatewayBaseUrl,
     }, url, { persistStorage });
-  }, [clearAllApprovals, clearPromptSuggestion, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
+  }, [clearAllApprovals, clearPromptSuggestion, resetPagination, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
   const saveGatewayBaseUrl = useCallback(async (url: string) => {
     applyGatewaySwitch(url, true);
     await refreshBootstrap();
@@ -749,6 +733,8 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory: history?.id === activeSessionId ? history.state : undefined,
+    activeSessionPagination: activeSessionId ? (paginationBySession[activeSessionId] ?? null) : null,
+    loadOlderHistory,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
@@ -774,7 +760,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl, hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap,
     agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
-    sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history,
+    sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history, paginationBySession, loadOlderHistory,
     sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,

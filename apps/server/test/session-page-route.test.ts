@@ -20,6 +20,14 @@ interface PaginatedSessionPayload {
   totalEntries: number;
   offset: number;
   limit: number;
+  hasMore?: boolean;
+  siblingBranches?: Record<string, {
+    index: number;
+    total: number;
+    prevLeafId: string | null;
+    nextLeafId: string | null;
+    siblings: Array<{ entryId: string; leafId: string }>;
+  }>;
 }
 
 function rawGet(
@@ -223,5 +231,134 @@ describe('GET /v1/sessions/:id paginated bounds, ETag/304, gzip & DELETE evictio
     expect(buildS1Full).toHaveBeenCalledTimes(2);
     expect(buildS1Page).toHaveBeenCalledTimes(2);
     expect(buildS10Page).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports tail-first pagination, cuts 1,200-entry payload bytes, and returns siblingBranches for active branch', async () => {
+    const { srv, url } = await bootServer();
+    const s = srv.productStore.createSession({ sessionId: 'sess-huge', title: 'Huge Session' });
+    const hugeEntries: SessionTreeEntry[] = Array.from({ length: 1200 }, (_, idx) => ({
+      id: `h-e${idx + 1}`,
+      parentId: idx === 0 ? null : `h-e${idx}`,
+      timestamp: new Date(Date.UTC(2026, 11, 27, 0, 0, idx)).toISOString(),
+      kind: idx % 2 === 0 ? 'user' : 'assistant',
+      harnessMode: 'pi-sovereign',
+      content: `entry ${idx + 1}: ${'sample-content '.repeat(12)}`,
+    }));
+    srv.productStore.appendSessionEntriesFast(s.sessionId, hugeEntries);
+
+    const fullWire = await rawGet(`${url}/v1/sessions/${s.sessionId}`);
+    expect(fullWire.status).toBe(200);
+
+    const tailWire = await rawGet(`${url}/v1/sessions/${s.sessionId}?branch=active&tail=1&limit=100`);
+    expect(tailWire.status).toBe(200);
+    const tailBody = JSON.parse(tailWire.body.toString('utf8')) as PaginatedSessionPayload;
+    expect(tailBody.ok).toBe(true);
+    expect(tailBody.totalEntries).toBe(1200);
+    expect(tailBody.offset).toBe(1100);
+    expect(tailBody.limit).toBe(100);
+    expect(tailBody.hasMore).toBe(true);
+    expect(tailBody.session.entries).toHaveLength(100);
+    expect(tailBody.session.entries[0]!.id).toBe('h-e1101');
+    expect(tailBody.session.entries.at(-1)!.id).toBe('h-e1200');
+    expect(tailWire.body.length).toBeLessThan(fullWire.body.length * 0.15);
+
+    // Tail pagination with offset skips from the end and resolves 0-based start offset.
+    const olderTailRes = await fetch(`${url}/v1/sessions/${s.sessionId}?branch=active&tail=1&offset=100&limit=100`);
+    expect(olderTailRes.status).toBe(200);
+    const olderTailBody = (await olderTailRes.json()) as PaginatedSessionPayload;
+    expect(olderTailBody.offset).toBe(1000);
+    expect(olderTailBody.hasMore).toBe(true);
+    expect(olderTailBody.session.entries[0]!.id).toBe('h-e1001');
+    expect(olderTailBody.session.entries.at(-1)!.id).toBe('h-e1100');
+
+    // Past-the-start tail offset returns empty slice with offset=0 and hasMore=false.
+    const exhaustedRes = await fetch(`${url}/v1/sessions/${s.sessionId}?branch=active&tail=1&offset=1200&limit=100`);
+    expect(exhaustedRes.status).toBe(200);
+    const exhaustedBody = (await exhaustedRes.json()) as PaginatedSessionPayload;
+    expect(exhaustedBody.offset).toBe(0);
+    expect(exhaustedBody.hasMore).toBe(false);
+    expect(exhaustedBody.session.entries).toEqual([]);
+
+    // Active-branch tail page returns lightweight sibling-fork descriptors without inactive entries.
+    const forked = srv.productStore.createSession({ sessionId: 'sess-fork', title: 'Forked' });
+    srv.productStore.appendSessionEntriesFast(forked.sessionId, [
+      { id: 'u1', parentId: null, timestamp: '2026-12-27T00:00:00.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'q1' },
+      { id: 'a1_a', parentId: 'u1', timestamp: '2026-12-27T00:00:01.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'ans A' },
+      { id: 'u2_a', parentId: 'a1_a', timestamp: '2026-12-27T00:00:02.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'q2 A' },
+      { id: 'a2_a', parentId: 'u2_a', timestamp: '2026-12-27T00:00:03.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'ans2 A' },
+      { id: 'a1_b', parentId: 'u1', timestamp: '2026-12-27T00:00:04.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'ans B' },
+      { id: 'u2_b', parentId: 'a1_b', timestamp: '2026-12-27T00:00:05.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'q2 B' },
+      { id: 'a2_b', parentId: 'u2_b', timestamp: '2026-12-27T00:00:06.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'ans2 B' },
+    ]);
+    const forkRes = await fetch(`${url}/v1/sessions/${forked.sessionId}?branch=active&tail=1&limit=4`);
+    expect(forkRes.status).toBe(200);
+    const forkBody = (await forkRes.json()) as PaginatedSessionPayload;
+    expect(forkBody.session.entries.map((e) => e.id)).toEqual(['u1', 'a1_b', 'u2_b', 'a2_b']);
+    expect(forkBody.siblingBranches?.a1_b).toEqual({
+      index: 1,
+      total: 2,
+      prevLeafId: 'a2_a',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'a1_a', leafId: 'a2_a' },
+        { entryId: 'a1_b', leafId: 'a2_b' },
+      ],
+    });
+  });
+
+  it('isolates weak ETags across full, head, tail, and branch=active variants and evicts all pages on turn restore', async () => {
+    const { srv, url } = await bootServer();
+    const s = srv.productStore.createSession({ sessionId: 's_variants', title: 'Variants Test' });
+    srv.productStore.appendSessionEntriesFast(s.sessionId, makeEntries('v', 6));
+
+    const queries = [
+      '',
+      '?branch=active',
+      '?limit=2&offset=0',
+      '?branch=active&limit=2&offset=0',
+      '?tail=1&limit=2&offset=0',
+      '?branch=active&tail=1&limit=2&offset=0',
+    ];
+    const etags: string[] = [];
+    for (const q of queries) {
+      const res = await rawGet(`${url}/v1/sessions/${s.sessionId}${q}`);
+      expect(res.status).toBe(200);
+      const etag = String(res.headers.etag ?? '');
+      expect(etag).toMatch(/^W\/"/);
+      etags.push(etag);
+    }
+    // Every variant must have a distinct ETag.
+    expect(new Set(etags).size).toBe(queries.length);
+
+    // Matching ETag returns 304, cross-variant ETag returns 200.
+    const tailActiveIdx = 5;
+    const headActiveIdx = 3;
+    const hit304 = await rawGet(`${url}/v1/sessions/${s.sessionId}${queries[tailActiveIdx]}`, {
+      'If-None-Match': etags[tailActiveIdx]!,
+    });
+    expect(hit304.status).toBe(304);
+    const crossMiss = await rawGet(`${url}/v1/sessions/${s.sessionId}${queries[tailActiveIdx]}`, {
+      'If-None-Match': etags[headActiveIdx]!,
+    });
+    expect(crossMiss.status).toBe(200);
+
+    // Turn restore must invalidate all cached paginated/tail keys and bump ETags.
+    const getPageSpy = vi.spyOn(srv.productStore, 'getSessionPage');
+    const restoreRes = await fetch(`${url}/v1/sessions/${s.sessionId}/turns/v-e4/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'conversation' }),
+    });
+    expect(restoreRes.status).toBe(200);
+
+    const afterRestore = await rawGet(`${url}/v1/sessions/${s.sessionId}${queries[tailActiveIdx]}`, {
+      'If-None-Match': etags[tailActiveIdx]!,
+    });
+    expect(afterRestore.status).toBe(200);
+    expect(afterRestore.headers.etag).not.toBe(etags[tailActiveIdx]);
+    expect(getPageSpy).toHaveBeenCalledTimes(1);
+    const restoredBody = JSON.parse(afterRestore.body.toString('utf8')) as PaginatedSessionPayload;
+    expect(restoredBody.totalEntries).toBe(4);
+    expect(restoredBody.session.entries.map((e) => e.id)).toEqual(['v-e3', 'v-e4']);
   });
 });

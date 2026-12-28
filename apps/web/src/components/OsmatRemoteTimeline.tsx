@@ -8,6 +8,7 @@ import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState
 import type { MagpieSessionRouteResponse } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { buildSiblingBranchIndex, getSessionActiveBranchEntries, type BranchSiblingInfo } from '../state/productSessionTree';
+import { DEFAULT_SESSION_PAGE_LIMIT, mergeSiblingBranchDescriptors } from '../state/productSessionPagination';
 import { hasNativePromptSuggestion } from '../lib/promptSuggestion';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -90,11 +91,13 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   const sessionId = session?.sessionId ?? '';
   const allEntries = session?.entries ?? [];
   const prevSiblingBranchesRef = useRef<Map<string, BranchSiblingInfo>>(new Map());
+  const serverSiblingBranches = store.activeSessionPagination?.siblingBranches;
   const siblingBranches = useMemo(() => {
-    const next = buildSiblingBranchIndex(allEntries, prevSiblingBranchesRef.current);
+    const local = buildSiblingBranchIndex(allEntries, prevSiblingBranchesRef.current);
+    const next = mergeSiblingBranchDescriptors(local, serverSiblingBranches, allEntries, prevSiblingBranchesRef.current);
     prevSiblingBranchesRef.current = next;
     return next;
-  }, [allEntries]);
+  }, [allEntries, serverSiblingBranches]);
   const entries = useMemo(
     () => getSessionActiveBranchEntries(allEntries, session?.activeLeafId),
     [allEntries, session?.activeLeafId],
@@ -260,6 +263,17 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     setWindowLimit(visibleBlocks.length - start);
     setExpandClicks(count => count + 1);
   };
+  const hasMoreOlder = Boolean(store.activeSessionPagination?.hasMoreOlder && store.loadOlderHistory);
+  const loadingOlder = Boolean(store.activeSessionPagination?.loadingOlder);
+  const loadOlderHistory = store.loadOlderHistory;
+  const keepHistoryPosition = viewportStage.keepHistoryPosition;
+  const handleLoadOlderHistory = useCallback(() => {
+    if (!sessionId || !loadOlderHistory || loadingOlder) return;
+    windowPinRef.current = EMPTY_NATIVE_WINDOW_PIN;
+    keepHistoryPosition(0);
+    setWindowLimit((prev) => Math.max(prev, visibleBlocks.length) + DEFAULT_SESSION_PAGE_LIMIT);
+    void loadOlderHistory(sessionId);
+  }, [keepHistoryPosition, loadOlderHistory, loadingOlder, sessionId, visibleBlocks.length]);
 
   const switchSessionBranchLeaf = store.switchSessionBranchLeaf;
   const branchFromEntry = store.branchFromEntry;
@@ -465,6 +479,19 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
                 </button>
               </>
             )}
+          </div>
+        ) : hasMoreOlder ? (
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 8, padding: '4px 0 8px' }}>
+            <button
+              type="button"
+              className="btn btn-compact"
+              disabled={loadingOlder}
+              onClick={handleLoadOlderHistory}
+            >
+              {loadingOlder
+                ? (locale === 'en' ? 'Loading earlier messages…' : '正在加载更早消息…')
+                : (locale === 'en' ? 'Load earlier messages' : '加载更早消息')}
+            </button>
           </div>
         ) : null}
 
