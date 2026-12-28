@@ -579,7 +579,7 @@ pub fn evaluate_window_gate(
     }
 }
 
-pub fn get_own_memory_mb() -> (f64, f64) {
+pub fn get_own_memory_mb() -> Option<(f64, f64)> {
     unsafe {
         let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
             cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -592,7 +592,7 @@ pub fn get_own_memory_mb() -> (f64, f64) {
         )
         .as_bool();
         if !ok {
-            return (0.0, 0.0);
+            return None;
         }
         let ws_mb = ((pmc.WorkingSetSize as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
         let priv_bytes = if pmc.PrivateUsage > 0 {
@@ -601,7 +601,7 @@ pub fn get_own_memory_mb() -> (f64, f64) {
             pmc.PagefileUsage
         };
         let priv_mb = ((priv_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
-        (ws_mb, priv_mb)
+        Some((ws_mb, priv_mb))
     }
 }
 
