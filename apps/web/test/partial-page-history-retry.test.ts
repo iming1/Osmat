@@ -648,4 +648,75 @@ describe('Partial-page cache state and multi-page history retry', () => {
     expect(store.historyFailed).toBe(true);
     expect(store.historyError).toBe('等待工作站同步会话超时，请重试');
   });
+
+  it('replaces Page 1 preview across a retry boundary when attempt 1 fails Page 2 and attempt 2 returns a windowed snapshot', async () => {
+    const page1Events = [
+      makeMessageEvent(100, 'msg-1', 'Old turn 1 preview', 'turn-1'),
+      makeMessageEvent(200, 'msg-2', 'Old turn 2 preview', 'turn-2'),
+    ];
+    const windowedSnapshot: RemoteEventEnvelope = {
+      cursor: 400,
+      runner_id: RUNNER_ID,
+      payload: {
+        type: 'event',
+        event: {
+          kind: 'history/snapshot',
+          hub_session_id: HUB_ID,
+          raw: {
+            params: {
+              items: [
+                { kind: 'message', role: 'assistant', id: 'msg-4', turn_id: 'turn-4', text: 'Latest windowed turn 4' },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    let page2FailuresRemaining = 1;
+    let page2Requests = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'https://osmat.test');
+      if (url.pathname.includes('/sessions/') && url.pathname.endsWith(`/${HUB_ID}`)) {
+        return Response.json(makeDetailResponse(400));
+      }
+      if (url.pathname.includes('/events')) {
+        const after = Number(url.searchParams.get('after') ?? '0');
+        if (after === 0) return Response.json({ cursor: 400, has_more: true, events: page1Events });
+        page2Requests += 1;
+        if (page2FailuresRemaining > 0) {
+          page2FailuresRemaining -= 1;
+          return new Response('Bad Gateway', { status: 502 });
+        }
+        return Response.json({ cursor: 400, has_more: false, events: [windowedSnapshot] });
+      }
+      return Response.json(makeSessionsSnapshot());
+    }));
+
+    const target = { runnerId: RUNNER_ID, hubSessionId: HUB_ID };
+    let store = renderStore(target);
+    await vi.advanceTimersByTimeAsync(10);
+    store = renderStore(target);
+
+    // Attempt 1 displayed Page 1 preview and persisted its preview origin while Page 2 failed.
+    expect(page2Requests).toBe(1);
+    expect(store.activeItems.map(item => item.text)).toEqual(['Old turn 1 preview', 'Old turn 2 preview']);
+    expect(store.historyVerified).toBe(false);
+    const partialCache = peekRemoteSession(target);
+    expect(partialCache?.hasUnverifiedTail).toBe(true);
+    expect(partialCache?.previewEvents?.map(ev => ev.cursor)).toEqual([100, 200]);
+
+    // Attempt 2 (automatic background retry) returns a windowed snapshot omitting Page 1 turns.
+    await vi.advanceTimersByTimeAsync(950);
+    store = renderStore(target);
+
+    expect(page2Requests).toBe(2);
+    expect(store.historyFailed).toBe(false);
+    expect(store.historyVerified).toBe(true);
+    expect(store.activeItems.map(item => item.text)).toEqual(['Latest windowed turn 4']);
+    const finalCache = peekRemoteSession(target);
+    expect(finalCache?.cursorMeta.cursor).toBe(400);
+    expect(finalCache?.hasUnverifiedTail).toBe(false);
+    expect(finalCache?.previewEvents).toBeUndefined();
+  });
 });

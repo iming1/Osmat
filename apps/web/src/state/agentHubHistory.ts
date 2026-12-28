@@ -426,7 +426,8 @@ export function mergeStreamFrames(
       // A completed message and a late snapshot can arrive in one animation frame.
       merged = mergeTranscriptEvents(merged, fresh, cursor);
       fresh = [];
-      if (missingStreamContent(merged, frame) || shouldRejectRegressiveBackgroundSnapshot(merged, [frame], cached?.direct)) continue;
+      const liveForSnapCheck = cached?.previewEvents?.length ? filterOutPreviewEvents(merged, cached.previewEvents) : merged;
+      if (missingStreamContent(liveForSnapCheck, frame) || shouldRejectRegressiveBackgroundSnapshot(liveForSnapCheck, [frame], cached?.direct)) continue;
       const items = extractSnapshotItemsArray(merged.findLast(entry => extractSnapshotItemsArray(entry)));
       merged = mergeTranscriptEvents(merged, [items ? keepVisibleWindow(frame, items) : frame], cursor);
       turn = finalAnswerTurn(merged);
@@ -528,7 +529,8 @@ export function reconcileHistoryRefresh(params: {
   runnerId: string;
 }) {
   const { result, cachedHit, previewEvents, isBackground, currentSession, detailRequestedAt, runnerId } = params;
-  const liveEvents = previewEvents?.length ? filterOutPreviewEvents(params.liveEvents, previewEvents) : params.liveEvents;
+  const effectivePreviewEvents = previewEvents?.length ? previewEvents : cachedHit?.previewEvents;
+  const liveEvents = effectivePreviewEvents?.length ? filterOutPreviewEvents(params.liveEvents, effectivePreviewEvents) : params.liveEvents;
   const detailCursor = normalizePositiveCursor(result.detail?.cursor);
   const bindingUpdate =
     result.detail?.binding && shouldEmitHistoryBindingUpdate(currentSession, detailCursor, detailRequestedAt)

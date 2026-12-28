@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 修复远端多页历史冷加载中 `showPage` 首页预览导致窗口化第 2 页快照死锁与未校验缓存误采纳的问题：在 `useAgentHubStore.ts` 中隔离渐进式首页预览帧（通过 `agentHubHistory.ts` 的 `filterOutPreviewEvents` 在 `reconcileHistoryRefresh` 中剔除预览帧，同时保留首页渐进渲染与真实实时 SSE 的 `missingStreamContent` 保护，并为 `showPage` 缓存写入显式标记 `hasUnverifiedTail: true`）；在 `agentHubPreload.ts` 中为 `preserveHttpCursor: true` 写入追踪 `hasUnverifiedTail`（完整 HTTP 提交清零），并收紧 `resolvePreloadedAdoption` 与 `readRemoteHistory` 快速路径对 `hasUnverifiedTail` 及尾事件游标越界（`tailCursor > cursorMeta.cursor`）的校验，补充 `apps/web/test/remote-history-multipage.test.ts`（含 `N=50` 回归验证）。
+- 修复远端多页历史冷加载中 `showPage` 首页预览导致窗口化第 2 页快照死锁与未校验缓存误采纳的问题：在 `agentHubPreload.ts` 中为 `CachedRemoteSessionEntry` 持久化 `previewEvents`（跨刷新重试与实时 SSE 更新保留，直至完整 HTTP 提交清零）并追踪 `hasUnverifiedTail`；在 `useAgentHubStore.ts` 与 `agentHubPreload.ts` 的 `fetchAndCommit` 中结合 `agentHubHistory.ts` 的 `filterOutPreviewEvents` 在 `reconcileHistoryRefresh` / `mergeStreamFrames` 中隔离渐进式首页预览帧（保留首页渐进渲染与真实实时 SSE 的 `missingStreamContent` 保护），并收紧 `resolvePreloadedAdoption` 与 `readRemoteHistory` 快速路径对 `hasUnverifiedTail` 及尾事件游标越界（`tailCursor > cursorMeta.cursor`）的校验，补充跨刷新重试与 `N=50` 回归验证。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

@@ -18,6 +18,7 @@ import {
 } from '../src/state/agentHubHistory';
 import {
   clearCachedRemoteSessionEvents,
+  createRemotePreloader,
   flushTaggedRemoteFrames,
   getCachedRemoteSessionEvents,
   peekRemoteSession,
@@ -363,6 +364,118 @@ describe('Multi-page showPage preview isolation and cursor-bound adoption', () =
     const result = await readRemoteHistory(target, cached, new AbortController().signal, historySource([item]));
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result?.cursorMeta.cursor).toBe(60);
+  });
+
+  it('persists previewEvents across failed refresh attempts and live SSE updates until full HTTP commit clears them', async () => {
+    const hub = 'cross-refresh-preview';
+    const item = session(hub, 600, true);
+    const target = { runnerId: runner.id, hubSessionId: hub };
+    const targetKey = remoteSessionCacheKey(runner.id, hub);
+    const page1Events = [
+      completedTurnEvent(hub, 10, 'turn-1', 'msg-1', 'Old turn 1'),
+      completedTurnEvent(hub, 20, 'turn-2', 'msg-2', 'Old turn 2'),
+    ];
+    const liveSse = completedTurnEvent(hub, 105, 'turn-5', 'msg-live', 'Live SSE after Page 1');
+    const page2Windowed = singleMessageSnapshot(hub, 100, 'msg-4', 'turn-4', 'Windowed Page 2');
+
+    // Attempt 1: Page 1 triggers showPage, Page 2 fails with 502.
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...detail(item, null), resume: undefined, cursor: 100 }))
+      .mockResolvedValueOnce(Response.json({ events: page1Events, cursor: 20, has_more: true }))
+      .mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 })));
+
+    let activeEvents: RemoteEventEnvelope[] = [];
+    const showPage = (events: RemoteEventEnvelope[], cursor: number) => {
+      if (!hasLoadedHistory(events) || hasLoadedHistory(activeEvents)) return;
+      activeEvents = mergeTranscriptEvents(events, activeEvents, cursor);
+      setCachedRemoteSessionEvents(runner.id, hub, activeEvents, cursor, {
+        preserveHttpCursor: true,
+        hasUnverifiedTail: true,
+        previewEvents: events,
+        direct: false,
+      });
+    };
+
+    const firstAttempt = await readRemoteHistory(target, null, new AbortController().signal, historySource([item]), showPage);
+    expect(firstAttempt).toBeNull();
+    expect(peekRemoteSession(target)?.previewEvents?.map(ev => ev.cursor)).toEqual([10, 20]);
+
+    // A genuine live SSE frame arrives before Attempt 2; persisted previewEvents stays intact.
+    activeEvents = flushTaggedRemoteFrames(
+      [{ runnerId: runner.id, hubSessionId: hub, targetKey, frame: liveSse }],
+      target,
+      activeEvents,
+      105,
+      targetKey,
+    )!;
+    expect(peekRemoteSession(target)?.previewEvents?.map(ev => ev.cursor)).toEqual([10, 20]);
+
+    // Attempt 2: showPage returns early because activeEvents already has history; Page 2 returns windowed snapshot.
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...detail(item, null), resume: undefined, cursor: 100 }))
+      .mockResolvedValueOnce(Response.json({ events: page1Events, cursor: 20, has_more: true }))
+      .mockResolvedValueOnce(Response.json({ events: [page2Windowed], cursor: 100, has_more: false })));
+
+    const cachedBeforeAttempt2 = getCachedRemoteSessionEvents(runner.id, hub);
+    const secondAttempt = await readRemoteHistory(target, cachedBeforeAttempt2, new AbortController().signal, historySource([item]), showPage);
+    expect(secondAttempt).not.toBeNull();
+
+    // Even without attempt-local previewEvents, persisted cached previewEvents isolates Page 1 while keeping live SSE.
+    const reconciled = reconcileHistoryRefresh({
+      result: secondAttempt!,
+      cachedHit: cachedBeforeAttempt2,
+      liveEvents: activeEvents,
+      previewEvents: peekRemoteSession(target)?.previewEvents,
+      isBackground: true,
+      currentSession: item,
+      detailRequestedAt: 1_000,
+      runnerId: runner.id,
+    });
+    expect(reconciled.nextEvents?.map(ev => ev.cursor)).toEqual([10, 20, 100, 105]);
+
+    // Full HTTP commit clears persisted previewEvents and hasUnverifiedTail.
+    setCachedRemoteSessionEvents(runner.id, hub, reconciled.nextEvents!, secondAttempt!.cursorMeta.cursor, {
+      commands: secondAttempt!.commands,
+      cursorMeta: secondAttempt!.cursorMeta,
+      direct: secondAttempt!.direct,
+    });
+    const committed = getCachedRemoteSessionEvents(runner.id, hub);
+    expect(committed?.cursorMeta.cursor).toBe(100);
+    expect(committed?.hasUnverifiedTail).toBe(false);
+    expect(committed?.previewEvents).toBeUndefined();
+  });
+
+  it('allows preloader.warm() to commit a windowed Page 2 snapshot over a persisted showPage preview', async () => {
+    const hub = 'warm-over-preview';
+    const item = session(hub, 700);
+    const target = { runnerId: runner.id, hubSessionId: hub };
+    const page1Events = [
+      completedTurnEvent(hub, 10, 'turn-1', 'msg-1', 'Old turn 1'),
+      completedTurnEvent(hub, 20, 'turn-2', 'msg-2', 'Old turn 2'),
+    ];
+    const page2Windowed = singleMessageSnapshot(hub, 100, 'msg-4', 'turn-4', 'Windowed warm turn 4');
+
+    setCachedRemoteSessionEvents(runner.id, hub, page1Events, 20, {
+      preserveHttpCursor: true,
+      hasUnverifiedTail: true,
+      previewEvents: page1Events,
+      direct: false,
+    });
+
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...detail(item, null), resume: undefined, cursor: 100 }))
+      .mockResolvedValueOnce(Response.json({ events: page1Events, cursor: 20, has_more: true }))
+      .mockResolvedValueOnce(Response.json({ events: [page2Windowed], cursor: 100, has_more: false })));
+
+    const preloader = createRemotePreloader(historySource([item]));
+    preloader.warm(target);
+    await preloader.waitInFlight(target);
+
+    const committed = peekRemoteSession(target);
+    expect(committed?.cursorMeta.cursor).toBe(100);
+    expect(committed?.hasUnverifiedTail).toBe(false);
+    expect(committed?.previewEvents).toBeUndefined();
+    preloader.clear();
   });
 
   it('passes N=50 deterministic regression checks with 0/50 deadlocks and 0/50 false adoptions', async () => {

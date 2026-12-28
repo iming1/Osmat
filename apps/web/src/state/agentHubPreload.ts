@@ -23,7 +23,7 @@ import { isRemoteFrameForSession } from './agentHubFsm';
 import { normalizePositiveCursor } from './sessionStateFence';
 import { clearPromptImages, restorePromptImages } from './remotePromptImages';
 import { clearRemoteFoldLineageCache } from '../lib/remoteFoldLineage';
-import { canReadPureLocalHistory, hasLoadedHistory, mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory,
+import { canReadPureLocalHistory, filterOutPreviewEvents, hasLoadedHistory, mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory,
   waitForHistoryPreload, type HistoryPageHandler, type HistorySource, type InFlightPreload } from './agentHubHistory';
 import type { BoundRateLimitCooldown } from '../lib/rateLimitCooldown';
 import type { RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
@@ -42,6 +42,7 @@ export interface CachedRemoteSessionEntry {
   cursor: number;
   cursorMeta: SessionCursorMeta;
   hasUnverifiedTail?: boolean;
+  previewEvents?: readonly RemoteEventEnvelope[];
   fetchedAt: number;
   preloadedFor?: RemoteSessionInfo;
   bindingSnapshot?: CachedRemoteBindingSnapshot;
@@ -166,21 +167,16 @@ export function setCachedRemoteSessionEvents(
     /** Preserve HTTP-verified `cursorMeta.cursor` when updating cache from live SSE frames. */
     preserveHttpCursor?: boolean;
     hasUnverifiedTail?: boolean;
+    previewEvents?: readonly RemoteEventEnvelope[];
     bindingSnapshot?: CachedRemoteBindingSnapshot;
   },
 ): void {
   const key = remoteSessionCacheKey(runnerId, hubSessionId);
   const prev = sessionEventCache.get(key);
   const nextMeta: SessionCursorMeta = {
-    cursor: options?.preserveHttpCursor
-      ? (prev?.cursorMeta.cursor ?? 0)
-      : (options?.cursorMeta?.cursor ?? cursor),
-    lastPolledGlobalCursor:
-      options?.cursorMeta?.lastPolledGlobalCursor ?? prev?.cursorMeta.lastPolledGlobalCursor ?? -1,
-    replayEpoch:
-      options?.cursorMeta && 'replayEpoch' in options.cursorMeta
-        ? options.cursorMeta.replayEpoch
-        : prev?.cursorMeta.replayEpoch,
+    cursor: options?.preserveHttpCursor ? (prev?.cursorMeta.cursor ?? 0) : (options?.cursorMeta?.cursor ?? cursor),
+    lastPolledGlobalCursor: options?.cursorMeta?.lastPolledGlobalCursor ?? prev?.cursorMeta.lastPolledGlobalCursor ?? -1,
+    replayEpoch: options?.cursorMeta && 'replayEpoch' in options.cursorMeta ? options.cursorMeta.replayEpoch : prev?.cursorMeta.replayEpoch,
   };
   const nextCommands = options?.commands ?? prev?.commands ?? [];
   const prevPromptTitle = prev?.promptTitle;
@@ -217,6 +213,7 @@ export function setCachedRemoteSessionEvents(
     cursor,
     cursorMeta: nextMeta,
     hasUnverifiedTail: Boolean(options?.preserveHttpCursor && (options.hasUnverifiedTail || prev?.hasUnverifiedTail || (events.at(-1)?.cursor ?? 0) > nextMeta.cursor)),
+    previewEvents: options?.preserveHttpCursor ? (options.previewEvents ?? prev?.previewEvents) : undefined,
     fetchedAt: options?.preserveHttpCursor ? (prev?.fetchedAt ?? 0) : Date.now(),
     preloadedFor: options?.preserveHttpCursor ? prev?.preloadedFor : undefined,
     bindingSnapshot,
@@ -567,7 +564,8 @@ export function createRemotePreloader(
       onHeaderlessRateLimited: () => { if (guardAlive()) rateLimit?.onHeaderlessRateLimited?.(); },
     });
     if (!result || signal.aborted || epoch !== cacheEpoch) return false;
-    const live = peekRemoteSession(target)?.events ?? [];
+    const latest = peekRemoteSession(target);
+    const live = latest?.previewEvents?.length ? filterOutPreviewEvents(latest.events, latest.previewEvents) : (latest?.events ?? []);
     const events = mergeHistoryWithLiveEvents(result, cached, live);
     if (!events || (!result.truncatedReset && shouldRejectRegressiveBackgroundSnapshot(live, events, result.direct || cached?.direct))) return false;
     const detailCursor = normalizePositiveCursor(result.detail?.cursor);
