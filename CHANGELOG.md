@@ -4,7 +4,9 @@
 
 ## [Unreleased]
 
+- 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。
+- 修复声明式插件设置表单（`DeclarativePluginSettingsForm`）在父组件重渲染传入新引用时误清空未保存草稿、显隐切换、清除状态与校验错误的问题，基于 `pluginId`、字段定义和初始值计算确定性基线键并引入 `isDirty` 守卫（切插件强制重置、保存失败保留草稿重试）；同时为 `.settings-field-row-head` 与 `.declarative-secret-row > input` 补齐无 `!important` 的窄屏换行样式，避免 `390x844` 下密钥行按钮挤压溢出。
 - 切换主模型来源后，Magpie 看板、模型列表和 MCP 不再向未确认的新来源发请求。通用模型探测仍可用，切回绑定源或重新确认插件设置即可恢复。
 - 服务端与 Web 共用同级会话分支索引和比较规则；移除未使用的 Web 注册表上下文、辅助导出及旧 Magpie 模型目录包装函数。备份回滚测试在大小写不敏感的文件系统上也会先建立原始命令。
 - Android 直连请求取消后不再为恢复 HTTP 状态码重新读取已断开的连接；外链移交额外排除 `*.localhost` 和 `127.*` 数字回环地址。容器检查在 Nginx 模板变量残留时明确失败。

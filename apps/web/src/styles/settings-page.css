@@ -203,6 +203,14 @@
   justify-content: space-between;
   gap: 8px;
 }
+.declarative-secret-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.declarative-secret-row > input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
 .settings-two-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
