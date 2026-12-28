@@ -108,7 +108,15 @@ export function useComposerPromptControl(params: {
         return !prev;
       });
     },
-    onClosePicker: () => setPickerOpen(false),
+    onClosePicker: () => {
+      setPickerOpen(false);
+      window.requestAnimationFrame(() => {
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (!active || active === document.body) {
+          textareaRef.current?.focus();
+        }
+      });
+    },
     pendingVariableFill,
     onStartVariableFill: (req) => setPendingVariableFill(req),
     onCloseVariableFill: () => {
@@ -152,6 +160,7 @@ export function applyCursorPromptInsertion(params: {
 
 export function ComposerPromptToolbarControl({ config }: { config: ComposerPromptToolbarConfig }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
   const {
     snippets,
     activeAgentId,
@@ -209,11 +218,24 @@ export function ComposerPromptToolbarControl({ config }: { config: ComposerPromp
     }
   };
 
+  const handleDismissPicker = () => {
+    window.requestAnimationFrame(() => {
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (!active || active === document.body || wrapRef.current?.contains(active)) {
+        if (triggerBtnRef.current && !triggerBtnRef.current.disabled) {
+          triggerBtnRef.current.focus();
+        }
+      }
+    });
+    onClosePicker();
+  };
+
   const label = isEn ? 'Prompt library' : '提示词库';
 
   return (
     <div ref={wrapRef} className="composer-prompt-wrap">
       <button
+        ref={triggerBtnRef}
         type="button"
         className={`composer-tool-btn is-icon-only${pickerOpen || pendingVariableFill ? ' active' : ''}`}
         disabled={disabled}
@@ -233,7 +255,7 @@ export function ComposerPromptToolbarControl({ config }: { config: ComposerPromp
           imeGuard={imeGuard}
           onSelectSnippet={handleSelectSnippet}
           onOpenLibrary={onOpenLibrary}
-          onClose={onClosePicker}
+          onClose={handleDismissPicker}
         />
       ) : null}
 

@@ -330,6 +330,129 @@ where
         .map_err(|e| format!("spawn_blocking failed: {e}"))?
 }
 
+fn map_shell_open_result(result: windows::core::Result<()>) -> Result<(), String> {
+    if let Err(error) = result {
+        if error.code() != windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() {
+            return Err("open".into());
+        }
+    }
+    Ok(())
+}
+
+fn run_with_sta_com<G, F>(enter_com: impl FnOnce() -> Option<G>, task: F) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let Some(_com_guard) = enter_com() else {
+        return Err("com".into());
+    };
+    task()
+}
+
+fn open_file_blocking(path: &str) -> Result<(), String> {
+    run_with_sta_com(crate::desktop_actions::StaComGuard::enter, || {
+        let name = HSTRING::from(path);
+        map_shell_open_result(crate::desktop_actions::shell_open(
+            None, &name, false, false,
+        ))
+    })
+}
+
+fn choose_file_on_main(owner: HWND, path: &str) -> Result<(), String> {
+    let name = HSTRING::from(path);
+    map_shell_open_result(crate::desktop_actions::shell_open(
+        Some(owner),
+        &name,
+        true,
+        false,
+    ))
+}
+
+fn reveal_file_blocking(path: &str) -> Result<(), String> {
+    run_with_sta_com(crate::desktop_actions::StaComGuard::enter, || unsafe {
+        let name = HSTRING::from(path);
+        let id = ILCreateFromPathW(&name);
+        if id.is_null() {
+            return Err("path".into());
+        }
+        let result = SHOpenFolderAndSelectItems(id, None, 0);
+        ILFree(Some(id));
+        result.map_err(|e| e.to_string())
+    })
+}
+
+struct FileActionHandlers<FOpen, FChoose, FSavePrompt, FSaveCopy, FCopyText, FReveal> {
+    open_blocking: FOpen,
+    choose_on_main: FChoose,
+    save_prompt_on_main: FSavePrompt,
+    save_copy_blocking: FSaveCopy,
+    copy_text_blocking: FCopyText,
+    reveal_blocking: FReveal,
+}
+
+async fn dispatch_file_action<
+    FOpen,
+    FChoose,
+    FutChoose,
+    FSavePrompt,
+    FutSavePrompt,
+    FSaveCopy,
+    FCopyText,
+    FReveal,
+>(
+    action: i32,
+    allow_open: bool,
+    path: String,
+    handlers: FileActionHandlers<FOpen, FChoose, FSavePrompt, FSaveCopy, FCopyText, FReveal>,
+) -> Result<Option<String>, String>
+where
+    FOpen: FnOnce(String) -> Result<(), String> + Send + 'static,
+    FChoose: FnOnce(String) -> FutChoose,
+    FutChoose: std::future::Future<Output = Result<(), String>>,
+    FSavePrompt: FnOnce(PathBuf) -> FutSavePrompt,
+    FutSavePrompt: std::future::Future<Output = Result<Option<PathBuf>, String>>,
+    FSaveCopy: FnOnce(PathBuf, PathBuf, bool) -> Result<(), String> + Send + 'static,
+    FCopyText: FnOnce(PathBuf) -> Result<String, String> + Send + 'static,
+    FReveal: FnOnce(String) -> Result<(), String> + Send + 'static,
+{
+    let FileActionHandlers {
+        open_blocking,
+        choose_on_main,
+        save_prompt_on_main,
+        save_copy_blocking,
+        copy_text_blocking,
+        reveal_blocking,
+    } = handlers;
+
+    match action {
+        OPEN if allow_open => {
+            run_blocking(move || open_blocking(path)).await?;
+        }
+        CHOOSE if allow_open => {
+            choose_on_main(path).await?;
+        }
+        SAVE => {
+            let prompt_path = PathBuf::from(&path);
+            let Some(raw_target) = save_prompt_on_main(prompt_path).await? else {
+                return Ok(None);
+            };
+            let source = PathBuf::from(&path);
+            let (target, appended) = resolve_save_target(&source, &raw_target)?;
+            run_blocking(move || save_copy_blocking(source, target, appended)).await?;
+        }
+        COPY_TEXT => {
+            let read_path = PathBuf::from(&path);
+            let text = run_blocking(move || copy_text_blocking(read_path)).await?;
+            return Ok(Some(text));
+        }
+        REVEAL => {
+            run_blocking(move || reveal_blocking(path)).await?;
+        }
+        _ => return Err("path".into()),
+    }
+    Ok(None)
+}
+
 #[tauri::command]
 pub async fn osmat_file_link(
     window: WebviewWindow,
@@ -361,201 +484,34 @@ pub async fn osmat_file_link(
     if !exists {
         return Err("missing".into());
     }
-    match action {
-        OPEN | CHOOSE if allow_open => {
-            let open_path = path;
-            let choose = action == CHOOSE;
-            run_on_main(&window, move |owner| {
-                let name = HSTRING::from(&open_path);
-                if let Err(error) =
-                    crate::desktop_actions::shell_open(Some(owner), &name, choose, false)
-                {
-                    if error.code() != windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() {
-                        return Err("open".into());
-                    }
+    dispatch_file_action(
+        action,
+        allow_open,
+        path,
+        FileActionHandlers {
+            open_blocking: |open_path: String| open_file_blocking(&open_path),
+            choose_on_main: |choose_path: String| {
+                let win = window.clone();
+                async move {
+                    run_on_main(&win, move |owner| choose_file_on_main(owner, &choose_path)).await
                 }
-                Ok(())
-            })
-            .await?;
-        }
-        SAVE => {
-            let prompt_path = PathBuf::from(&path);
-            let Some(raw_target) =
-                run_on_main(&window, move |owner| prompt_save_as(owner, &prompt_path)).await?
-            else {
-                return Ok(None);
-            };
-            let source = PathBuf::from(&path);
-            let (target, appended) = resolve_save_target(&source, &raw_target)?;
-            run_blocking(move || copy_saved_file(&source, &target, appended)).await?;
-        }
-        COPY_TEXT => {
-            let read_path = PathBuf::from(&path);
-            let text = run_blocking(move || read_copyable_text(&read_path)).await?;
-            return Ok(Some(text));
-        }
-        REVEAL => {
-            let reveal_path = path;
-            run_on_main(&window, move |_owner| unsafe {
-                let name = HSTRING::from(&reveal_path);
-                let id = ILCreateFromPathW(&name);
-                if id.is_null() {
-                    return Err("path".into());
+            },
+            save_prompt_on_main: |prompt_path: PathBuf| {
+                let win = window.clone();
+                async move {
+                    run_on_main(&win, move |owner| prompt_save_as(owner, &prompt_path)).await
                 }
-                let result = SHOpenFolderAndSelectItems(id, None, 0);
-                ILFree(Some(id));
-                result.map_err(|e| e.to_string())
-            })
-            .await?;
-        }
-        _ => return Err("path".into()),
-    }
-    Ok(None)
+            },
+            save_copy_blocking: |source: PathBuf, target: PathBuf, appended| {
+                copy_saved_file(&source, &target, appended)
+            },
+            copy_text_blocking: |read_path: PathBuf| read_copyable_text(&read_path),
+            reveal_blocking: |reveal_path: String| reveal_file_blocking(&reveal_path),
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn unique_test_dir(tag: &str) -> PathBuf {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("osmat-file-links-{tag}-{}-{n}", std::process::id()))
-    }
-
-    #[test]
-    fn restricts_shell_open_to_local_documents() {
-        assert!(local_file_path(r"D:\reports\报告 (1).html"));
-        assert!(can_open(Path::new("REPORT.HTML")));
-        for path in [
-            r"\\host\file.html",
-            r"\\?\C:\file.html",
-            r"C:\x:stream.txt",
-            r"C:\..\x.pdf",
-            r"C:\x.txt ",
-            "C:\\a\0b.txt",
-        ] {
-            assert!(!local_file_path(path));
-        }
-        for name in ["x.html.lnk", "x.cmd", "x.url", "x.exe", "x.ps1", "x.hta"] {
-            assert!(!can_open(Path::new(name)));
-        }
-    }
-
-    #[test]
-    fn builds_double_nul_save_filter_for_four_char_extensions() {
-        let html = build_save_filter(Path::new(r"D:\reports\index.html")).expect("html filter");
-        let expected_html: Vec<u16> = "*.html\0*.html\0\0".encode_utf16().collect();
-        assert_eq!(html, expected_html);
-
-        let json = build_save_filter(Path::new(r"D:\data\config.json")).expect("json filter");
-        let expected_json: Vec<u16> = "*.json\0*.json\0\0".encode_utf16().collect();
-        assert_eq!(json, expected_json);
-
-        assert!(build_save_filter(Path::new(r"D:\notes\README")).is_none());
-    }
-
-    #[test]
-    fn resolves_and_validates_save_target_extensions() {
-        let html_src = Path::new(r"D:\reports\index.html");
-        assert_eq!(
-            resolve_save_target(html_src, Path::new(r"D:\out\copy")),
-            Ok((PathBuf::from(r"D:\out\copy.html"), true))
-        );
-        assert_eq!(
-            resolve_save_target(html_src, Path::new(r"D:\out\copy.HTML")),
-            Ok((PathBuf::from(r"D:\out\copy.HTML"), false))
-        );
-        assert_eq!(
-            resolve_save_target(html_src, Path::new(r"D:\out\copy.htm")),
-            Err("extension".into())
-        );
-
-        let json_src = Path::new(r"D:\data\payload.json");
-        assert_eq!(
-            resolve_save_target(json_src, Path::new(r"D:\out\payload")),
-            Ok((PathBuf::from(r"D:\out\payload.json"), true))
-        );
-        assert_eq!(
-            resolve_save_target(json_src, Path::new(r"D:\out\payload.jso")),
-            Err("extension".into())
-        );
-
-        let no_ext_src = Path::new(r"D:\notes\Makefile");
-        assert_eq!(
-            resolve_save_target(no_ext_src, Path::new(r"D:\out\Makefile")),
-            Ok((PathBuf::from(r"D:\out\Makefile"), false))
-        );
-        assert_eq!(
-            resolve_save_target(no_ext_src, Path::new(r"D:\out\Makefile.txt")),
-            Err("extension".into())
-        );
-    }
-
-    #[test]
-    fn detects_same_file_by_file_identity_and_guards_appended_overwrite() {
-        let dir = unique_test_dir("same-file");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create test dir");
-
-        let src = dir.join("Report.html");
-        fs::write(&src, b"<html>ok</html>").expect("write source");
-
-        // Same file (including case-variant in a default case-insensitive dir and hard links)
-        // must match by underlying file identity and be a no-op without failing.
-        assert!(is_same_file(&src, &src));
-        assert_eq!(copy_saved_file(&src, &src, false), Ok(()));
-
-        let variant = dir.join("report.HTML");
-        assert!(is_same_file(&src, &variant));
-        assert_eq!(copy_saved_file(&src, &variant, false), Ok(()));
-        assert_eq!(copy_saved_file(&src, &variant, true), Ok(()));
-
-        let hardlink = dir.join("alias.html");
-        fs::hard_link(&src, &hardlink).expect("create hard link");
-        assert!(is_same_file(&src, &hardlink));
-        assert_eq!(copy_saved_file(&src, &hardlink, false), Ok(()));
-        assert_eq!(copy_saved_file(&src, &hardlink, true), Ok(()));
-
-        // Post-dialog extension append must not silently overwrite an existing different file.
-        let existing = dir.join("existing.html");
-        fs::write(&existing, b"keep-me").expect("write existing");
-        assert!(!is_same_file(&src, &existing));
-        assert_eq!(copy_saved_file(&src, &existing, true), Err("save".into()));
-        assert_eq!(fs::read(&existing).expect("read existing"), b"keep-me");
-
-        // Copying to a non-existent target reports false for is_same_file and creates the file.
-        let fresh = dir.join("fresh.html");
-        assert!(!is_same_file(&src, &fresh));
-        assert_eq!(copy_saved_file(&src, &fresh, true), Ok(()));
-        assert_eq!(fs::read(&fresh).expect("read fresh"), b"<html>ok</html>");
-        assert!(!is_same_file(&src, &fresh));
-
-        // If NTFS per-directory case sensitivity is available on this host, verify that
-        // saving Report.html to a non-existent report.html creates a distinct file.
-        let cs_dir = dir.join("case-sensitive");
-        fs::create_dir_all(&cs_dir).expect("create case-sensitive dir");
-        if std::process::Command::new("fsutil.exe")
-            .args(["file", "setCaseSensitiveInfo"])
-            .arg(&cs_dir)
-            .arg("enable")
-            .output()
-            .is_ok_and(|out| out.status.success())
-        {
-            let cs_src = cs_dir.join("Report.html");
-            let cs_lower = cs_dir.join("report.html");
-            fs::write(&cs_src, b"<html>case</html>").expect("write cs source");
-            assert!(!cs_lower.exists());
-            assert!(!is_same_file(&cs_src, &cs_lower));
-            assert_eq!(copy_saved_file(&cs_src, &cs_lower, false), Ok(()));
-            assert_eq!(
-                fs::read(&cs_lower).expect("read cs target"),
-                b"<html>case</html>"
-            );
-            assert!(!is_same_file(&cs_src, &cs_lower));
-        }
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "file_links_tests.rs"]
+mod tests;
