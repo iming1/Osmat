@@ -93,6 +93,7 @@ export class WorkspaceDreams {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly running = new Map<string, AbortController>();
   private readonly errors = new Map<string, string>();
+  private isExcludedSession: (sessionId: string) => boolean = () => false;
 
   constructor(private readonly store: ProductStore, private readonly defaultRoot: string) {
     this.file = store.dataDir && join(store.dataDir, 'workspace-summaries.json');
@@ -120,9 +121,15 @@ export class WorkspaceDreams {
     this.errors.delete(key);
   }
 
+  setSessionExcluded(predicate: (sessionId: string) => boolean) {
+    this.isExcludedSession = predicate;
+  }
+
   private sessions(key: string) {
     return this.store.listSessionSummaries().filter(s =>
-      s.agentId === 'osmat' && scopeKey(s.workspacePath || this.defaultRoot) === key,
+      s.agentId === 'osmat'
+      && !this.isExcludedSession(s.sessionId)
+      && scopeKey(s.workspacePath || this.defaultRoot) === key,
     ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -236,6 +243,43 @@ export class WorkspaceDreams {
       void this.run(root, summarize).catch(() => this.errors.set(key, 'dream_failed'));
     }, IDLE_MS);
     this.timers.set(key, timer.unref());
+  }
+
+  purgeSession(sessionId: string): boolean {
+    if (!sessionId) return false;
+    const affected = new Set<string>();
+    for (const [key, state] of this.summaries) {
+      if (state.sources.includes(sessionId)) affected.add(key);
+    }
+    const session = this.store.listSessionSummaries().find(s => s.sessionId === sessionId);
+    const sessionKey = session ? scopeKey(session.workspacePath || this.defaultRoot) : null;
+    for (const key of sessionKey ? new Set([...affected, sessionKey]) : affected) {
+      this.running.get(key)?.abort();
+      clearTimeout(this.timers.get(key));
+      this.timers.delete(key);
+    }
+    if (!affected.size) return false;
+    const now = new Date().toISOString();
+    const nextSummaries = new Map(this.summaries);
+    for (const key of affected) {
+      const state = this.summaries.get(key)!;
+      nextSummaries.set(key, {
+        ...state,
+        text: '',
+        topics: [],
+        sources: [],
+        updatedAt: now,
+        revision: state.revision + 1,
+      });
+    }
+    if (this.file) {
+      writeAtomicUtf8Sync(this.file, JSON.stringify(Object.fromEntries(nextSummaries)));
+    }
+    for (const key of affected) {
+      this.summaries.set(key, nextSummaries.get(key)!);
+      this.errors.delete(key);
+    }
+    return true;
   }
 
   close() {

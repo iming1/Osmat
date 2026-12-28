@@ -26,6 +26,8 @@ export interface BotHost {
   retargetSchedules(from: string, to: string | null): void;
   /** Conversations keep the memory they started with in their prompt; this makes the next run read it again. */
   refreshPrompt(sessionId: string): void;
+  /** Scrubs any shared workspace dream summary that previously harvested turns from this session. */
+  purgeDreamSession(sessionId: string): void;
 }
 
 /** `MEMORY.md` belongs to the assistant; `USER.md` is the shared one. */
@@ -107,6 +109,7 @@ export class BotService {
     if (bot.sessionId) {
       this.host.retargetSchedules(bot.sessionId, null);
       this.host.refreshPrompt(bot.sessionId);
+      this.host.purgeDreamSession(bot.sessionId);
     }
     this.memories.delete(id);
     if (this.dataDir) rmSync(join(this.dataDir, 'bots', id), { recursive: true, force: true });
