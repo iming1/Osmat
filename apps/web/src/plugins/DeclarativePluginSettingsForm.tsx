@@ -4,7 +4,7 @@
  * with native Osmat UI primitives and input validation. Zero raw HTML or third-party JS execution.
  * Author: Tanner
  */
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type {
   PluginSettingsFieldDescriptor,
   PluginSettingsValues,
@@ -123,6 +123,23 @@ export function validateDeclarativePluginSettings(
   return errors;
 }
 
+function stableSerialize(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableSerialize(item)).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableSerialize(entry)}`).join(',')}}`;
+}
+
+function buildDeclarativeBaselineKey(
+  pluginId: string,
+  fields: ReadonlyArray<PluginSettingsFieldDescriptor>,
+  baselineValues: PluginSettingsValues,
+): string {
+  return stableSerialize({ pluginId, fields, baselineValues });
+}
+
 export interface DeclarativePluginSettingsFormProps {
   pluginId: string;
   fields: ReadonlyArray<PluginSettingsFieldDescriptor>;
@@ -143,23 +160,33 @@ export function DeclarativePluginSettingsForm({
   onToast,
 }: DeclarativePluginSettingsFormProps) {
   const baseId = useId().replace(/:/g, '');
-  const [values, setValues] = useState<PluginSettingsValues>(() =>
-    buildInitialDeclarativeValues(fields, initialValues),
-  );
+  const baselineValues = buildInitialDeclarativeValues(fields, initialValues);
+  const baselineKey = buildDeclarativeBaselineKey(pluginId, fields, baselineValues);
+  const [values, setValues] = useState<PluginSettingsValues>(() => baselineValues);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [clearedSecrets, setClearedSecrets] = useState<string[]>([]);
+  const [isDirty, setIsDirty] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const prevPluginIdRef = useRef(pluginId);
+  const prevBaselineKeyRef = useRef(baselineKey);
 
   useEffect(() => {
-    setValues(buildInitialDeclarativeValues(fields, initialValues));
+    const pluginChanged = prevPluginIdRef.current !== pluginId;
+    const baselineChanged = prevBaselineKeyRef.current !== baselineKey;
+    if (!pluginChanged && (!baselineChanged || isDirty)) return;
+    prevPluginIdRef.current = pluginId;
+    prevBaselineKeyRef.current = baselineKey;
+    setValues(baselineValues);
     setErrors({});
     setRevealedSecrets({});
     setClearedSecrets([]);
-  }, [pluginId, fields, initialValues]);
+    setIsDirty(false);
+  }, [pluginId, baselineKey]);
 
   const updateField = (key: string, next: boolean | string | number | undefined) => {
     setValues((prev) => ({ ...prev, [key]: next }));
+    setIsDirty(true);
     setErrors((prev) => {
       if (!(key in prev)) return prev;
       const copy = { ...prev };
@@ -188,9 +215,13 @@ export function DeclarativePluginSettingsForm({
       }
       const ok = await onSave(normalized, clearedSecrets);
       if (ok) {
-        setValues(buildInitialDeclarativeValues(fields, normalized));
+        const savedValues = buildInitialDeclarativeValues(fields, normalized);
+        prevBaselineKeyRef.current = buildDeclarativeBaselineKey(pluginId, fields, savedValues);
+        setValues(savedValues);
+        setErrors({});
         setRevealedSecrets({});
         setClearedSecrets([]);
+        setIsDirty(false);
         onToast?.(isEn ? 'Plugin settings saved.' : '插件配置已保存。');
       }
     } finally {
@@ -255,7 +286,7 @@ export function DeclarativePluginSettingsForm({
                   ))}
                 </select>
               ) : field.type === 'secret' ? (
-                <div className="settings-field-row-head">
+                <div className="settings-field-row-head declarative-secret-row">
                   <input
                     id={fieldId}
                     name={field.key}
