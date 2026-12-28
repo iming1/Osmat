@@ -618,16 +618,16 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
             try {
                 val port = loopback.start()
 
-                // 1. GET /v1/cross-device/peers on 401 -> aligns with main warning contract (200, ok:true, warning)
+                // 1. GET /v1/cross-device/peers on 401 -> propagates HTTP 401, ok:false, zero /mobile-nodes calls
                 sessionsStatus.set(401)
                 sessionsRetryAfter.set(null)
                 mobileNodesCalls.set(0)
                 val peers401 = callLoopback(port, loopbackToken, "GET", "/v1/cross-device/peers")
-                assertEquals(200, peers401.status)
-                assertEquals(1, mobileNodesCalls.get())
+                assertEquals(401, peers401.status)
+                assertEquals(0, mobileNodesCalls.get())
                 val peers401Obj = json.parseToJsonElement(peers401.body).jsonObject
-                assertEquals(true, peers401Obj["ok"]?.jsonPrimitive?.booleanOrNull)
-                assertEquals("sessions failed 401", peers401Obj["warning"]?.jsonPrimitive?.contentOrNull)
+                assertEquals(false, peers401Obj["ok"]?.jsonPrimitive?.booleanOrNull)
+                assertEquals("sessions failed 401", peers401Obj["message"]?.jsonPrimitive?.contentOrNull)
 
                 // 2. GET /v1/cross-device/peers on 429 + Retry-After -> 429, Retry-After: 9, zero /mobile-nodes calls
                 sessionsStatus.set(429)
