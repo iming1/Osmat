@@ -17,6 +17,7 @@ export interface ComposerPersonaToolbarConfig {
   activePersonaId: string | null;
   activePersonaName: string | null;
   hasCustomSnapshot: boolean;
+  customSnapshotInstruction?: string;
   isEn: boolean;
   open: boolean;
   disabled?: boolean;
@@ -36,12 +37,16 @@ export function useComposerPersonaControl(params: {
   const [open, setOpen] = useState(false);
   const personas = store.settings?.assistantPersonas ?? [];
   const activeSession = store.activeSession;
-  const activePersonaId = activeSession ? (activeSession.assistantId ?? null) : (store.selectedAssistantId ?? null);
+  const rawActivePersonaId = activeSession ? activeSession.assistantId : store.selectedAssistantId;
+  const activePersonaId = typeof rawActivePersonaId === 'string' && rawActivePersonaId.trim()
+    ? rawActivePersonaId.trim()
+    : null;
   const matchedPersona = useMemo(
     () => (activePersonaId ? personas.find((p) => p.id === activePersonaId) ?? null : null),
     [personas, activePersonaId],
   );
-  const hasCustomSnapshot = Boolean(activeSession?.assistantInstruction?.trim()) && !matchedPersona;
+  const customSnapshotInstruction = activeSession?.assistantInstruction?.trim() || undefined;
+  const hasCustomSnapshot = Boolean(customSnapshotInstruction) && !matchedPersona;
 
   useEffect(() => {
     setOpen(false);
@@ -77,12 +82,13 @@ export function useComposerPersonaControl(params: {
   const handleClose = useCallback(() => setOpen(false), []);
 
   return useMemo<ComposerPersonaToolbarConfig | undefined>(() => {
-    if (personas.length === 0 && !activePersonaId && !hasCustomSnapshot) return undefined;
+    if (personas.length === 0 && !matchedPersona && !hasCustomSnapshot) return undefined;
     return {
       personas,
       activePersonaId,
-      activePersonaName: matchedPersona?.name ?? (hasCustomSnapshot ? (isEn ? 'Custom' : '已保存角色') : null),
+      activePersonaName: matchedPersona?.name ?? (hasCustomSnapshot ? (isEn ? 'Custom' : '自定义角色') : null),
       hasCustomSnapshot,
+      customSnapshotInstruction,
       isEn,
       open,
       disabled,
@@ -94,12 +100,18 @@ export function useComposerPersonaControl(params: {
         store.setActivePage('prompts');
       },
     };
-  }, [personas, activePersonaId, matchedPersona, hasCustomSnapshot, isEn, open, disabled, handleToggle, handleClose, handleSelect, store]);
+  }, [
+    personas, activePersonaId, matchedPersona, hasCustomSnapshot, customSnapshotInstruction,
+    isEn, open, disabled, handleToggle, handleClose, handleSelect, store,
+  ]);
 }
 
 export function ComposerPersonaToolbarControl({ config }: { config: ComposerPersonaToolbarConfig }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const { personas, activePersonaId, activePersonaName, isEn, open, disabled, onToggle, onClose, onSelect, onOpenManage } = config;
+  const {
+    personas, activePersonaId, activePersonaName, hasCustomSnapshot, customSnapshotInstruction,
+    isEn, open, disabled, onToggle, onClose, onSelect, onOpenManage,
+  } = config;
 
   useEffect(() => {
     if (!open) return;
@@ -128,6 +140,8 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
   }, [open, onClose]);
 
   const triggerLabel = activePersonaName || (isEn ? 'Persona' : '角色');
+  const hasMatchedPersona = Boolean(activePersonaId && personas.some((p) => p.id === activePersonaId));
+  const isDefaultSelected = !hasMatchedPersona && !hasCustomSnapshot;
 
   return (
     <div ref={wrapRef} className="composer-prompt-wrap">
@@ -176,18 +190,37 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
             <button
               type="button"
               role="option"
-              aria-selected={!activePersonaId}
-              className={`composer-prompt-item${!activePersonaId ? ' is-active' : ''}`}
+              aria-selected={isDefaultSelected}
+              className={`composer-prompt-item${isDefaultSelected ? ' is-active' : ''}`}
+              data-persona-option="default"
               onClick={() => onSelect(null)}
             >
               <span className="composer-prompt-item-head">
                 <span className="composer-prompt-item-title">{isEn ? 'Default (no persona)' : '默认（不使用角色）'}</span>
-                {!activePersonaId ? <IconCheck size={14} /> : null}
+                {isDefaultSelected ? <IconCheck size={14} /> : null}
               </span>
               <span className="composer-prompt-item-desc">
                 {isEn ? 'Use global start instruction and session defaults.' : '使用全局起始指令与默认会话参数。'}
               </span>
             </button>
+            {hasCustomSnapshot ? (
+              <button
+                type="button"
+                role="option"
+                aria-selected={true}
+                className="composer-prompt-item is-active"
+                data-persona-option="custom"
+                onClick={onClose}
+              >
+                <span className="composer-prompt-item-head">
+                  <span className="composer-prompt-item-title">{activePersonaName || (isEn ? 'Custom' : '自定义角色')}</span>
+                  <IconCheck size={14} />
+                </span>
+                <span className="composer-prompt-item-desc">
+                  {customSnapshotInstruction || (isEn ? 'Current session custom instruction snapshot.' : '当前会话保留的自定义指令快照。')}
+                </span>
+              </button>
+            ) : null}
             {personas.map((persona) => {
               const selected = persona.id === activePersonaId;
               return (
@@ -197,6 +230,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
                   role="option"
                   aria-selected={selected}
                   className={`composer-prompt-item${selected ? ' is-active' : ''}`}
+                  data-persona-option={persona.id}
                   onClick={() => onSelect(persona.id)}
                 >
                   <span className="composer-prompt-item-head">
@@ -219,7 +253,8 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
 export function WelcomePersonaSelector({ store, isEn }: { store: OsmatProductStore; isEn: boolean }) {
   const personas = store.settings?.assistantPersonas ?? [];
   if (personas.length === 0) return null;
-  const activeId = store.selectedAssistantId ?? null;
+  const rawActiveId = store.selectedAssistantId?.trim() || null;
+  const activeId = rawActiveId && personas.some((p) => p.id === rawActiveId) ? rawActiveId : null;
 
   return (
     <div
