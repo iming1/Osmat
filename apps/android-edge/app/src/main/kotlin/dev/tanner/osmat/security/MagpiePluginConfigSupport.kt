@@ -53,8 +53,9 @@ internal object MagpiePluginConfigSupport {
         val apiKey = getSecret(keys.apiKey)?.trim().orEmpty()
         val cfClientId = getSecret(keys.cfId)?.trim().orEmpty()
         val cfClientSecret = getSecret(keys.cfSecret)?.trim().orEmpty()
+        val pinnedAccount = getSecret(keys.pinnedAccount)?.trim().orEmpty()
         val rawCredOrigin = getSecret(keys.credentialOrigin)
-        val hasStoredCreds = apiKey.isNotEmpty() || cfClientId.isNotEmpty() || cfClientSecret.isNotEmpty()
+        val hasStoredCreds = apiKey.isNotEmpty() || cfClientId.isNotEmpty() || cfClientSecret.isNotEmpty() || pinnedAccount.isNotEmpty()
         val credOrigin = when {
             rawCredOrigin != null -> HttpOriginGuard.extractNormalizedOrigin(rawCredOrigin)
             hasStoredCreds -> {
@@ -70,7 +71,7 @@ internal object MagpiePluginConfigSupport {
             apiKey = apiKey,
             cfClientId = cfClientId,
             cfClientSecret = cfClientSecret,
-            pinnedAccount = getSecret(keys.pinnedAccount)?.trim().orEmpty(),
+            pinnedAccount = pinnedAccount,
             enabledMcpServers = getSecret(keys.mcpServers)
                 .orEmpty()
                 .split(',')
@@ -79,6 +80,31 @@ internal object MagpiePluginConfigSupport {
                 .distinct(),
             credentialOrigin = credOrigin,
         )
+    }
+
+    fun handlePrimaryOriginChange(
+        getSecret: (String) -> String?,
+        putSecret: (String, String) -> Unit,
+        removeSecret: (String) -> Unit,
+        keys: SecretKeys,
+        prevPrimaryBase: String,
+        nextBase: String,
+    ): Boolean {
+        val changed = prevPrimaryBase.isNotEmpty() && !HttpOriginGuard.isSameOrigin(prevPrimaryBase, nextBase)
+        if (!changed) return false
+        val current = readConfig(getSecret, keys)
+        if (current.reusePrimaryEndpoint) {
+            removeSecret(keys.apiKey)
+            removeSecret(keys.cfId)
+            removeSecret(keys.cfSecret)
+            removeSecret(keys.pinnedAccount)
+            removeSecret(keys.credentialOrigin)
+            putSecret(keys.reusePrimary, "false")
+            if (current.baseUrl.isBlank()) {
+                putSecret(keys.baseUrl, HttpOriginGuard.stripEmbeddedUrlCredentials(prevPrimaryBase))
+            }
+        }
+        return true
     }
 
     fun saveConfig(
@@ -97,6 +123,7 @@ internal object MagpiePluginConfigSupport {
         clearCfSecret: Boolean,
         pinnedAccount: String?,
         enabledMcpServers: List<String>?,
+        pinnedAccountExplicit: Boolean = false,
     ): SecureConfigStore.MagpiePluginConfig {
         val prevCfg = readConfig(getSecret, keys)
         val primaryBaseUrl = getSecret(keys.primaryBaseUrl)?.trim().orEmpty()
@@ -121,6 +148,7 @@ internal object MagpiePluginConfigSupport {
             removeSecret(keys.apiKey)
             removeSecret(keys.cfSecret)
             removeSecret(keys.cfId)
+            removeSecret(keys.pinnedAccount)
             removeSecret(keys.credentialOrigin)
         }
 
@@ -139,16 +167,31 @@ internal object MagpiePluginConfigSupport {
             updateSecretField(putSecret, removeSecret, keys.cfSecret, effCf, clearCfSecret)
         }
 
+        val cleanPinned = pinnedAccount?.replace("\r", "")?.replace("\n", "")?.trim()?.take(120)
+        if (clearStaleCreds) {
+            if (cleanPinned != null && cleanPinned.isNotEmpty() &&
+                (pinnedAccountExplicit || cleanPinned != prevCfg.pinnedAccount.trim())
+            ) {
+                putSecret(keys.pinnedAccount, cleanPinned)
+            }
+        } else if (cleanPinned != null) {
+            if (cleanPinned.isEmpty()) {
+                removeSecret(keys.pinnedAccount)
+            } else {
+                putSecret(keys.pinnedAccount, cleanPinned)
+            }
+        }
+
         val hasStoredCreds = !getSecret(keys.apiKey).isNullOrBlank() ||
             !getSecret(keys.cfId).isNullOrBlank() ||
-            !getSecret(keys.cfSecret).isNullOrBlank()
+            !getSecret(keys.cfSecret).isNullOrBlank() ||
+            !getSecret(keys.pinnedAccount).isNullOrBlank()
         if (hasStoredCreds && nextOrigin.isNotEmpty()) {
             putSecret(keys.credentialOrigin, nextOrigin)
         } else {
             removeSecret(keys.credentialOrigin)
         }
 
-        pinnedAccount?.let { putSecret(keys.pinnedAccount, it.trim().take(120)) }
         enabledMcpServers?.let { list ->
             val safe = list.map { it.trim() }.filter { it.matches(Regex("^[A-Za-z0-9_-]{1,48}$")) }.distinct()
             putSecret(keys.mcpServers, safe.joinToString(","))
