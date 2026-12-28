@@ -5,6 +5,7 @@
  * Author: Tanner
  */
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { isImeComposingEvent } from '../utils/useAccessibleOverlay';
 import { IconClose, IconQuote } from './Icons';
 
 export interface DiffLineCommentPopoverProps {
@@ -34,6 +35,7 @@ export function DiffLineCommentPopover({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposingEvent(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -41,7 +43,6 @@ export function DiffLineCommentPopover({
       return;
     }
     if (event.key === 'Enter' && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
-      if (event.nativeEvent.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       handleSubmit();
