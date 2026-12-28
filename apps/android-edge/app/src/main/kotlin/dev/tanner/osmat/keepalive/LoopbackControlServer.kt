@@ -79,8 +79,8 @@ class LoopbackControlServer(
             controller = shizukuManager.controller,
         ),
     val authToken: String? = null,
-    private val onRunWakeAcquire: (() -> Unit)? = null,
-    private val onRunWakeRelease: (() -> Unit)? = null,
+    private val onRunWakeAcquire: (() -> Long)? = null,
+    private val onRunWakeRelease: ((Long) -> Unit)? = null,
     private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
     private val onApprovalDismissed: ((approvalId: String) -> Unit)? = null,
 ) : AutoCloseable {
@@ -90,8 +90,8 @@ class LoopbackControlServer(
         requestedPort: Int = DEFAULT_PORT,
         streamHub: GatewayStreamHub = GatewayStreamHub(),
         authToken: String? = null,
-        onRunWakeAcquire: (() -> Unit)? = null,
-        onRunWakeRelease: (() -> Unit)? = null,
+        onRunWakeAcquire: (() -> Long)? = null,
+        onRunWakeRelease: ((Long) -> Unit)? = null,
         onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
     ) : this(
         context = context.applicationContext, requestedPort = requestedPort, streamHub = streamHub,
@@ -548,7 +548,7 @@ class LoopbackControlServer(
         )
 
         val executeBlock: () -> Pair<Int, String> = {
-            onRunWakeAcquire?.invoke()
+            val wakeLease = onRunWakeAcquire?.invoke()
             try {
                 val outcome = wireClient.streamTurn(
                     PhoneDirectWireClient.WireTurnRequest(
@@ -606,7 +606,9 @@ class LoopbackControlServer(
                     httpCode to failJson
                 }
             } finally {
-                onRunWakeRelease?.invoke()
+                if (wakeLease != null) {
+                    onRunWakeRelease?.invoke(wakeLease)
+                }
             }
         }
 
