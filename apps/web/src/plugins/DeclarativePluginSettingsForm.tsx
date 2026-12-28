@@ -53,8 +53,12 @@ export function validateDeclarativePluginSettings(
   fields: ReadonlyArray<PluginSettingsFieldDescriptor>,
   values: PluginSettingsValues,
   isEn = false,
+  savedSecrets?: ReadonlySet<string> | ReadonlyArray<string>,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
+  const savedSecretSet = savedSecrets
+    ? (savedSecrets instanceof Set ? savedSecrets : new Set(savedSecrets))
+    : undefined;
   for (const field of fields) {
     const label = isEn ? (field.labelEn ?? field.label) : field.label;
     const raw = values[field.key];
@@ -93,7 +97,9 @@ export function validateDeclarativePluginSettings(
 
     const str = typeof raw === 'string' ? raw.trim() : '';
     if (field.required && !str) {
-      errors[field.key] = isEn ? `${label} is required.` : `请填写「${label}」。`;
+      if (!(field.type === 'secret' && savedSecretSet?.has(field.key))) {
+        errors[field.key] = isEn ? `${label} is required.` : `请填写「${label}」。`;
+      }
       continue;
     }
     if (!str) continue;
@@ -132,18 +138,43 @@ function stableSerialize(value: unknown): string {
   return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableSerialize(entry)}`).join(',')}}`;
 }
 
+function resolveInitialSavedSecretKeys(
+  fields: ReadonlyArray<PluginSettingsFieldDescriptor>,
+  initialValues?: PluginSettingsValues,
+  savedSecrets?: ReadonlyArray<string>,
+): string[] {
+  const allowedSecretFields = new Set(
+    fields.filter((field) => field.type === 'secret').map((field) => field.key),
+  );
+  const keys = new Set<string>();
+  if (savedSecrets) {
+    for (const key of savedSecrets) {
+      if (allowedSecretFields.has(key)) keys.add(key);
+    }
+  }
+  for (const key of allowedSecretFields) {
+    const value = initialValues?.[key];
+    if (typeof value === 'string' && value.trim() !== '') {
+      keys.add(key);
+    }
+  }
+  return Array.from(keys).sort((a, b) => a.localeCompare(b));
+}
+
 function buildDeclarativeBaselineKey(
   pluginId: string,
   fields: ReadonlyArray<PluginSettingsFieldDescriptor>,
   baselineValues: PluginSettingsValues,
+  baselineSavedSecrets: readonly string[],
 ): string {
-  return stableSerialize({ pluginId, fields, baselineValues });
+  return stableSerialize({ pluginId, fields, baselineValues, baselineSavedSecrets });
 }
 
 export interface DeclarativePluginSettingsFormProps {
   pluginId: string;
   fields: ReadonlyArray<PluginSettingsFieldDescriptor>;
   initialValues?: PluginSettingsValues;
+  savedSecrets?: ReadonlyArray<string>;
   isEn: boolean;
   saving?: boolean;
   onSave?: (values: PluginSettingsValues, clearedSecrets: readonly string[]) => Promise<boolean> | boolean;
@@ -154,6 +185,7 @@ export function DeclarativePluginSettingsForm({
   pluginId,
   fields,
   initialValues,
+  savedSecrets,
   isEn,
   saving = false,
   onSave,
@@ -161,8 +193,10 @@ export function DeclarativePluginSettingsForm({
 }: DeclarativePluginSettingsFormProps) {
   const baseId = useId().replace(/:/g, '');
   const baselineValues = buildInitialDeclarativeValues(fields, initialValues);
-  const baselineKey = buildDeclarativeBaselineKey(pluginId, fields, baselineValues);
+  const baselineSavedSecrets = resolveInitialSavedSecretKeys(fields, initialValues, savedSecrets);
+  const baselineKey = buildDeclarativeBaselineKey(pluginId, fields, baselineValues, baselineSavedSecrets);
   const [values, setValues] = useState<PluginSettingsValues>(() => baselineValues);
+  const [savedSecretKeys, setSavedSecretKeys] = useState<string[]>(() => baselineSavedSecrets);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [clearedSecrets, setClearedSecrets] = useState<string[]>([]);
@@ -183,6 +217,11 @@ export function DeclarativePluginSettingsForm({
     prevPluginIdRef.current = pluginId;
     prevBaselineKeyRef.current = baselineKey;
     setValues(baselineValues);
+    setSavedSecretKeys((prev) => (
+      pluginChanged || savedSecrets !== undefined
+        ? baselineSavedSecrets
+        : Array.from(new Set([...prev, ...baselineSavedSecrets])).sort((a, b) => a.localeCompare(b))
+    ));
     setErrors({});
     setRevealedSecrets({});
     setClearedSecrets([]);
@@ -203,7 +242,8 @@ export function DeclarativePluginSettingsForm({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (saving || pendingSave.current) return;
-    const validationErrors = validateDeclarativePluginSettings(fields, values, isEn);
+    const activeSavedSecrets = savedSecretKeys.filter((key) => !clearedSecrets.includes(key));
+    const validationErrors = validateDeclarativePluginSettings(fields, values, isEn, activeSavedSecrets);
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
       return;
@@ -214,8 +254,16 @@ export function DeclarativePluginSettingsForm({
     setSubmitting(true);
     try {
       const normalized: PluginSettingsValues = { ...values };
+      const updatedSecrets: string[] = [];
       for (const field of fields) {
-        if (field.type === 'secret' && normalized[field.key] === '') delete normalized[field.key];
+        if (field.type === 'secret') {
+          const raw = normalized[field.key];
+          if (typeof raw !== 'string' || raw.trim() === '') {
+            delete normalized[field.key];
+          } else {
+            updatedSecrets.push(field.key);
+          }
+        }
         if (field.type === 'number' && typeof normalized[field.key] === 'string' && normalized[field.key] !== '') {
           normalized[field.key] = Number(normalized[field.key]);
         }
@@ -223,8 +271,12 @@ export function DeclarativePluginSettingsForm({
       const ok = await onSave(normalized, clearedSecrets);
       if (ok && pendingSave.current === request) {
         const savedValues = buildInitialDeclarativeValues(fields, normalized);
-        prevBaselineKeyRef.current = buildDeclarativeBaselineKey(pluginId, fields, savedValues);
+        const nextSavedSecrets = Array.from(
+          new Set([...activeSavedSecrets, ...updatedSecrets]),
+        ).sort((a, b) => a.localeCompare(b));
+        prevBaselineKeyRef.current = buildDeclarativeBaselineKey(pluginId, fields, savedValues, nextSavedSecrets);
         setValues(savedValues);
+        setSavedSecretKeys(nextSavedSecrets);
         setErrors({});
         setRevealedSecrets({});
         setClearedSecrets([]);

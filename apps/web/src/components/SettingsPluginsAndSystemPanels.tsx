@@ -313,6 +313,7 @@ export function SettingsPluginsPanel({
                   pluginId={plugin.id}
                   fields={plugin.manifest.settingsFields}
                   initialValues={plugin.settings?.values}
+                  savedSecrets={plugin.settings?.savedSecrets}
                   isEn={isEn}
                   saving={plugin.settings?.saving}
                   onSave={plugin.settings?.onSaveValues}
