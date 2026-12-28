@@ -32,6 +32,18 @@ export const MAX_RUN_BODY_BYTES = 32 * 1024 * 1024;
 /** Error of a run that another run in the same conversation replaced. */
 export const SUPERSEDED_IN_SESSION = 'Superseded by a new run in this session.';
 
+/** Error raised when a caller attempts to register a runId already active in a different session. */
+export class RunIdConflictError extends Error {
+  readonly code = 'run_id_conflict' as const;
+  readonly runId: string;
+
+  constructor(runId: string) {
+    super(`Run ID "${runId}" is already active in another session.`);
+    this.name = 'RunIdConflictError';
+    this.runId = runId;
+  }
+}
+
 export class ProductRunRegistry {
   private readonly activeRuns = new Map<string, ActiveRunController>();
   private readonly activeRunsBySession = new Map<string, Set<ActiveRunController>>();
@@ -132,6 +144,10 @@ export class ProductRunRegistry {
 
   registerRun(runId: string | undefined, sessionId: string, opts?: { compareGroupId?: string }): ActiveRunController {
     const cleanRunId = runId?.trim() || `run_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const existingActive = this.activeRuns.get(cleanRunId);
+    if (existingActive && existingActive.sessionId !== sessionId) {
+      throw new RunIdConflictError(cleanRunId);
+    }
     const cleanGroupId = opts?.compareGroupId?.trim() || undefined;
     const priorSessionRuns = this.activeRunsBySession.get(sessionId);
     if (priorSessionRuns) {
