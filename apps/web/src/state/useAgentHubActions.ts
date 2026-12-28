@@ -51,7 +51,7 @@ import {
   upsertCandidateSession,
   type PendingCandidateConnect,
 } from '../lib/remoteCandidateConnect';
-import { acquireDirectPromptCmdId, clearDirectPromptCmdId } from '../lib/remoteInFlightJournal';
+import { acquireDirectPromptCmdId, clearDirectPromptCmdId, clearDirectPromptFromList } from '../lib/remoteInFlightJournal';
 import { resolveWireWorkspaceId } from '../lib/agenthubSessionTree';
 import { findRemoteModel, resolveRemoteAgentModelOptions, resolveRemoteEffort } from '../lib/agenthubWorkspaceFormat';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
@@ -547,7 +547,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         }
         triggerTactileFeedback('tick');
         const res = await dispatch(runnerId, hubSessionId, hostGen, command, clientCmdId);
-        if (res.ok || res.outcome === 'not_delivered') clearDirectPromptCmdId(runnerId, hubSessionId, clientCmdId);
+        if (res.ok || res.outcome !== 'indeterminate') clearDirectPromptCmdId(runnerId, hubSessionId, clientCmdId);
         if (connEpoch !== activeConnectionEpochRef.current) return false;
         const stillSelected = selected && epoch === navigationEpochRef.current;
         const errMsg = res.errorMessage ?? '发送远端指令失败';
@@ -580,7 +580,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
 
   const dismissOptimisticPrompt = useCallback(
     (optimisticId: string) => {
-      setOptimisticPrompts((prev) => prev.filter((it) => it.id !== optimisticId));
+      setOptimisticPrompts((prev) => clearDirectPromptFromList(prev, optimisticId));
     },
     [setOptimisticPrompts],
   );

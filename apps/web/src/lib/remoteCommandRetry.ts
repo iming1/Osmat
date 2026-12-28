@@ -16,6 +16,7 @@ import {
 } from './agenthubRemoteClient';
 import type { AgentHubControlPhase, ControlFsmEvent, OptimisticRemotePrompt } from '../state/agentHubFsm';
 import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
+import { clearDirectPromptCmdId } from './remoteInFlightJournal';
 import {
   applyAcceptedTurnStartToSessions,
   applyDispatchOutcomeToOptimisticPrompt,
@@ -464,6 +465,7 @@ export async function executeUnknownOutcomeRetry(
     if (!isConnectionCurrent()) return 'resent_failed';
     const decision = resolveRemoteCommandRetryStatus(detail.ok ? detail.data : null, prompt.clientCmdId, prompt.hubSessionId);
     if (decision.action === 'reconcile') {
+      clearDirectPromptCmdId(prompt.runnerId, prompt.hubSessionId, prompt.clientCmdId);
       setOptimisticPrompts((prev) =>
         prev.map((item) =>
           item.id === prompt.id && canReconcileActiveRetryPrompt(item, activeClientCmdId)
@@ -522,6 +524,7 @@ export async function executeUnknownOutcomeRetry(
       decision.reason === 'indeterminate' ||
       decision.reason === 'not_found';
     if (decision.reason === 'terminal_failure') {
+      clearDirectPromptCmdId(prompt.runnerId, prompt.hubSessionId, prompt.clientCmdId);
       activeClientCmdId = makeCmdId();
       setOptimisticPrompts((prev) =>
         prev.map((item) =>
@@ -557,6 +560,9 @@ export async function executeUnknownOutcomeRetry(
     const preserveUnknownOutcome =
       isUnknownOutcomeError(result.errorCode) ||
       (unreconciledPriorAttempt && !hasTerminalReceipt && !hasTerminalTurnMismatch);
+    if (result.ok || !preserveUnknownOutcome) {
+      clearDirectPromptCmdId(prompt.runnerId, prompt.hubSessionId, activeClientCmdId);
+    }
     setOptimisticPrompts((prev) =>
       prev.map((item) => {
         if (item.id !== prompt.id || !canReconcileActiveRetryPrompt(item, activeClientCmdId)) return item;
