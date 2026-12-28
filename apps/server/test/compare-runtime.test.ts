@@ -13,12 +13,13 @@
  * Author: Tanner
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ProductStore } from '../src/product-store.js';
+import { updateProjectRule } from '../src/rules-sync.js';
 
 const cleanupDirs: string[] = [];
 const cleanupStores: ProductStore[] = [];
@@ -51,6 +52,7 @@ function createTempProductStore(): { dir: string; productStore: ProductStore } {
 interface CapturedWireRequest {
   model: string;
   toolNames: string[];
+  systemMessages: string[];
 }
 
 async function startMockWireServer(handler: (
@@ -67,13 +69,26 @@ async function startMockWireServer(handler: (
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
           model?: string;
+          messages?: Array<{ role?: string; content?: unknown }>;
           tools?: Array<{ function?: { name?: string }; name?: string }>;
         };
         const model = String(body.model ?? 'unknown');
         const toolNames = (body.tools ?? [])
           .map((t) => t.function?.name || t.name || '')
           .filter(Boolean);
-        const rec: CapturedWireRequest = { model, toolNames };
+        const systemMessages = (body.messages ?? [])
+          .filter((m) => m.role === 'system')
+          .map((m) => {
+            if (typeof m.content === 'string') return m.content;
+            if (Array.isArray(m.content)) {
+              return m.content
+                .map((part) => (typeof part === 'object' && part && 'text' in part ? String((part as { text?: unknown }).text ?? '') : ''))
+                .join('\n');
+            }
+            return '';
+          })
+          .filter(Boolean);
+        const rec: CapturedWireRequest = { model, toolNames, systemMessages };
         captured.push(rec);
         void handler(model, req, res, rec);
       } catch {
@@ -115,12 +130,17 @@ function writeOpenAiSse(
   res.end();
 }
 
-async function startTempHubServer(): Promise<{ hubUrl: string; srv: OsmatServerHandle }> {
-  const dir = mkdtempSync(join(tmpdir(), 'osmat-compare-hub-'));
-  cleanupDirs.push(dir);
+async function startTempHubServer(opts?: {
+  dataDir?: string;
+  workspaceDir?: string;
+}): Promise<{ hubUrl: string; srv: OsmatServerHandle }> {
+  const fallbackDir = !opts?.dataDir || !opts?.workspaceDir
+    ? mkdtempSync(join(tmpdir(), 'osmat-compare-hub-'))
+    : undefined;
+  if (fallbackDir) cleanupDirs.push(fallbackDir);
   const srv = createOsmatServer({
-    dataDir: dir,
-    workspaceDir: dir,
+    dataDir: opts?.dataDir ?? fallbackDir!,
+    workspaceDir: opts?.workspaceDir ?? fallbackDir!,
   });
   cleanupHubServers.push(srv);
   const { url } = await srv.start(0, '127.0.0.1');
@@ -322,5 +342,60 @@ describe('POST /v1/runs/compare multiplexed SSE & persistence', () => {
     expect(failedEntry?.isError).toBe(true);
     const okEntry = assistantEntries.find((e) => e.modelId === 'model-ok');
     expect(okEntry?.content).toBe('Healthy sibling output');
+  });
+
+  it('loads custom global rules and omits disabled workspace AGENTS.md rules from custom osmatHomeDir across compare targets', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'osmat-compare-rules-'));
+    cleanupDirs.push(tmpRoot);
+    const customHomeDir = join(tmpRoot, 'custom-home');
+    const wsDir = join(tmpRoot, 'workspace');
+    mkdirSync(join(customHomeDir, 'rules'), { recursive: true });
+    mkdirSync(wsDir, { recursive: true });
+
+    writeFileSync(join(customHomeDir, 'rules', 'custom-global.md'), 'CUSTOM_GLOBAL_COMPARE_RULE_ACTIVE\n', 'utf8');
+    writeFileSync(join(wsDir, 'AGENTS.md'), 'DISABLED_WORKSPACE_AGENTS_RULE_SHOULD_NOT_APPEAR\n', 'utf8');
+    const toggleRes = updateProjectRule({
+      osmatHomeDir: customHomeDir,
+      workspaceRoot: wsDir,
+      id: 'workspace-root:AGENTS.md',
+      enabled: false,
+    });
+    expect(toggleRes.ok).toBe(true);
+
+    const { hubUrl, srv } = await startTempHubServer({ dataDir: customHomeDir, workspaceDir: wsDir });
+    const { baseUrl, captured } = await startMockWireServer((model, _req, res) => {
+      writeOpenAiSse(res, model, [`Reply from ${model}`]);
+    });
+
+    srv.productStore.updateSettings({
+      upstreamBaseUrl: baseUrl,
+      upstreamApiKey: 'test-key',
+    });
+
+    const session = srv.productStore.createSession({ title: 'Compare Custom Home Rules' });
+    const res = await fetch(`${hubUrl}/v1/runs/compare`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.sessionId,
+        prompt: 'Check active project rules',
+        modelIds: ['model-alpha', 'model-beta'],
+        workspacePath: wsDir,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const events = parseSseEvents(await res.text());
+    const targetDones = events.filter((e) => e.type === 'compare_target_done');
+    expect(targetDones).toHaveLength(2);
+    expect(targetDones.every((e) => e.ok === true)).toBe(true);
+
+    expect(captured).toHaveLength(2);
+    expect(captured.map((r) => r.model).sort()).toEqual(['model-alpha', 'model-beta']);
+    for (const req of captured) {
+      const combinedSystem = req.systemMessages.join('\n');
+      expect(combinedSystem).toContain('CUSTOM_GLOBAL_COMPARE_RULE_ACTIVE');
+      expect(combinedSystem).not.toContain('DISABLED_WORKSPACE_AGENTS_RULE_SHOULD_NOT_APPEAR');
+    }
   });
 });

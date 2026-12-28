@@ -372,7 +372,7 @@ export async function handleCompareRuntimeRoute(
     ? Math.max(1, Math.min(MAX_COMPARE_TURNS, Math.floor(body.maxTurns)))
     : MAX_COMPARE_TURNS;
   const own = botRunContext(options, session.sessionId, settings.startInstruction);
-  const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot);
+  const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot, productStore.osmatHome?.rootDir);
   const effectiveDiy = { ...store.getDiyProfile(), defaultExecutionPlane: requestedPlane };
 
   const [hostCapabilities, scopedSkills, mentionRes] = await Promise.all([
