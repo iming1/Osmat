@@ -34,7 +34,7 @@ import { CdsSelect, type CdsSelectOption } from './CdsSelect';
 import { IconAlertFence, IconArrowLeft, IconCheck, IconEye, IconEyeOff, IconPlug, IconRefresh } from './Icons';
 import { ModelProviderProfileBar } from './ModelProviderProfileBar';
 import { ModelVendorIcon } from './ModelVendorIcon';
-import { SettingsSection } from './Primitives';
+import { ModalDialog, SettingsSection } from './Primitives';
 
 export function SettingsModelConfigSubView({
   store,
@@ -90,6 +90,7 @@ export function SettingsModelConfigSubView({
     initialActiveProfile?.defaultModelId ?? store.settings.defaultModelId,
   );
   const [defaultModelDirty, setDefaultModelDirty] = useState<boolean>(false);
+  const [pendingDeleteProfileId, setPendingDeleteProfileId] = useState<string | null>(null);
 
   const storeRef = useRef<OsmatProductStore>(store);
   storeRef.current = store;
@@ -130,7 +131,10 @@ export function SettingsModelConfigSubView({
 
   useEffect(() => () => probeGuardRef.current?.invalidate(), []);
   useEffect(() => {
-    if (!settingsOpen) invalidateProbe();
+    if (!settingsOpen) {
+      invalidateProbe();
+      setPendingDeleteProfileId(null);
+    }
   }, [settingsOpen]);
 
   // Keep form synced with active profile when user has not edited fields
@@ -264,21 +268,22 @@ export function SettingsModelConfigSubView({
     }
   };
 
-  const handleDeleteProfile = async (targetId: string) => {
+  const pendingDeleteTarget = useMemo(() => {
+    if (!pendingDeleteProfileId) return null;
+    const removed = savedProfiles.find((p) => p.id === pendingDeleteProfileId);
+    if (!removed) return null;
+    return { removed, ...removeModelProfile(savedProfiles, activeProfileId, removed.id) };
+  }, [pendingDeleteProfileId, savedProfiles, activeProfileId]);
+
+  const handleRequestDeleteProfile = (targetId: string) => {
     if (busyRef.current) return;
-    const removed = savedProfiles.find((p) => p.id === targetId);
-    if (!removed) return;
-    const { profiles: nextList, activeModelProfileId: nextActiveId, activeProfile } = removeModelProfile(
-      savedProfiles,
-      activeProfileId,
-      targetId,
-    );
-    const switchNote = targetId === activeProfileId && activeProfile
-      ? (isEn ? ` "${activeProfile.name}" becomes the active profile.` : `当前配置将切换为"${activeProfile.name}"。`)
-      : '';
-    if (!window.confirm(isEn
-      ? `Delete profile "${removed.name}" and its saved key? This cannot be undone.${switchNote}`
-      : `删除配置"${removed.name}"？已存密钥会一并删除，无法恢复。${switchNote}`)) return;
+    if (!savedProfiles.some((p) => p.id === targetId)) return;
+    setPendingDeleteProfileId(targetId);
+  };
+
+  const handleConfirmDeleteProfile = async () => {
+    if (busyRef.current || !pendingDeleteTarget) return;
+    const { removed, profiles: nextList, activeModelProfileId: nextActiveId, activeProfile } = pendingDeleteTarget;
     busyRef.current = true;
     setBusy(true);
     try {
@@ -299,6 +304,7 @@ export function SettingsModelConfigSubView({
     } finally {
       busyRef.current = false;
       setBusy(false);
+      setPendingDeleteProfileId(null);
     }
   };
 
@@ -503,7 +509,7 @@ export function SettingsModelConfigSubView({
             onSelectProfile={(id) => void handleSelectProfile(id)}
             onNewProfile={handleNewProfile}
             onDuplicateProfile={(id) => void handleDuplicateProfile(id)}
-            onDeleteProfile={(id) => void handleDeleteProfile(id)}
+            onDeleteProfile={handleRequestDeleteProfile}
             onSelectPreset={handleSelectPreset}
           />
 
@@ -697,6 +703,44 @@ export function SettingsModelConfigSubView({
           </div>
         </form>
       </SettingsSection>
+
+      {pendingDeleteTarget ? (
+        <ModalDialog
+          open
+          onClose={() => { if (!busyRef.current) setPendingDeleteProfileId(null); }}
+          titleId={`${baseId}-delete-profile-title`}
+          title={isEn ? `Delete "${pendingDeleteTarget.removed.name}"?` : `删除 "${pendingDeleteTarget.removed.name}"？`}
+        >
+          <p className="muted-text" style={{ margin: 0 }}>
+            {isEn
+              ? 'Its saved API key will be permanently removed and cannot be undone.'
+              : '此配置的已存访问密钥会一并永久删除，无法恢复。'}
+            {pendingDeleteTarget.removed.id === activeProfileId && pendingDeleteTarget.activeProfile
+              ? (isEn
+                ? ` "${pendingDeleteTarget.activeProfile.name}" will become the active profile.`
+                : `当前配置将切换为 "${pendingDeleteTarget.activeProfile.name}"。`)
+              : ''}
+          </p>
+          <div className="settings-inline-actions">
+            <button
+              type="button"
+              className="btn btn-compact btn-subtle"
+              disabled={busy}
+              onClick={() => setPendingDeleteProfileId(null)}
+            >
+              {isEn ? 'Cancel' : '取消'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-compact btn-danger"
+              disabled={busy}
+              onClick={() => { void handleConfirmDeleteProfile(); }}
+            >
+              {busy ? (isEn ? 'Deleting…' : '删除中…') : (isEn ? 'Delete' : '删除')}
+            </button>
+          </div>
+        </ModalDialog>
+      ) : null}
     </div>
   );
 }

@@ -95,7 +95,7 @@ export type CreateSessionInput = Partial<Pick<
   PersistentChatSession,
   'sessionId' | 'title' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
   | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane'
-  | 'pinned' | 'archived' | 'entries' | 'todos' | 'parentSessionId' | 'branchedFromEntryId'
+  | 'pinned' | 'archived' | 'groupId' | 'entries' | 'todos' | 'parentSessionId' | 'branchedFromEntryId'
   | 'activeLeafId' | 'allowedTools'
 >>;
 
@@ -107,7 +107,7 @@ export type SessionRunSettings = Pick<
 
 export type UpdateSessionPatch = Partial<Pick<
   PersistentChatSession,
-  'title' | 'pinned' | 'archived' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
+  'title' | 'pinned' | 'archived' | 'groupId' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
   | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'
 >>;
 
@@ -154,6 +154,7 @@ export function sessionToSummaryRow(s: PersistentChatSession): SessionSummaryRow
     title: s.title,
     pinned: s.pinned,
     archived: s.archived,
+    ...(typeof s.groupId === 'string' && s.groupId.trim() ? { groupId: s.groupId.trim() } : {}),
     workspaceLabel: s.workspaceLabel,
     ...(s.workspacePath ? { workspacePath: s.workspacePath } : {}),
     agentId: s.agentId ?? 'osmat',
@@ -184,6 +185,7 @@ export function summaryRowToSession(
     title: meta.title,
     pinned: meta.pinned,
     archived: meta.archived,
+    ...(typeof meta.groupId === 'string' && meta.groupId.trim() ? { groupId: meta.groupId.trim() } : {}),
     workspaceLabel: meta.workspaceLabel,
     ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
     agentId: meta.agentId,
@@ -438,11 +440,17 @@ export function buildNewSessionRecord(
       : typeof input.activeLeafId === 'string' && input.activeLeafId.trim()
         ? input.activeLeafId.trim()
         : undefined;
+  const resolvedGroupId = typeof input.groupId === 'string' && input.groupId.trim()
+    ? input.groupId.trim()
+    : input.groupId === null
+      ? null
+      : undefined;
   return {
     sessionId,
     title: input.title?.trim() || '新建对话',
     pinned: Boolean(input.pinned),
     archived: Boolean(input.archived),
+    ...(resolvedGroupId !== undefined ? { groupId: resolvedGroupId } : {}),
     workspaceLabel: derivedLabel,
     ...(cleanWsPath ? { workspacePath: resolve(cleanWsPath) } : {}),
     agentId: input.agentId?.trim() || 'osmat',
@@ -511,6 +519,15 @@ export function applySessionMetaPatch(
   if (typeof patch.archived === 'boolean' && patch.archived !== meta.archived) {
     meta.archived = patch.archived; changed = true;
   }
+  if (patch.groupId !== undefined) {
+    const nextGroupId = typeof patch.groupId === 'string' && patch.groupId.trim() ? patch.groupId.trim() : undefined;
+    const prevGroupId = typeof meta.groupId === 'string' && meta.groupId.trim() ? meta.groupId.trim() : undefined;
+    if (nextGroupId !== prevGroupId) {
+      if (nextGroupId) meta.groupId = nextGroupId;
+      else delete meta.groupId;
+      changed = true;
+    }
+  }
   if (patch.workspacePath === '') {
     if (meta.workspacePath || meta.workspaceLabel) {
       delete meta.workspacePath;
@@ -570,6 +587,8 @@ export function applySessionMetaPatch(
     meta.updatedAt = new Date().toISOString();
     if (hot) {
       hot.title = meta.title; hot.pinned = meta.pinned; hot.archived = meta.archived;
+      if (meta.groupId) hot.groupId = meta.groupId;
+      else delete hot.groupId;
       hot.workspaceLabel = meta.workspaceLabel;
       if (meta.workspacePath) hot.workspacePath = meta.workspacePath;
       else delete hot.workspacePath;

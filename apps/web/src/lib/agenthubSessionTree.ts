@@ -571,7 +571,7 @@ export function buildAgentHubSidebarModel(params: {
   const runnerById = new Map(runners.map((r) => [r.id, r]));
 
   const effectiveRunnerId =
-    selectedRunnerId === 'all' && runners.length > 1
+    selectedRunnerId === 'all'
       ? 'all'
       : selectedRunnerId && runnerById.has(selectedRunnerId)
         ? selectedRunnerId

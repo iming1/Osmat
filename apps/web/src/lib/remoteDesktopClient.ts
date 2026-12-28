@@ -185,7 +185,14 @@ export function formatTelemetryError(
           : '读取工作站硬件状态超时（10s），请检查连接后重试。');
   }
 
-  if (!isLocalHost && !online && (kind === 'http' || kind === 'network' || !kind)) {
+  const normalizedCode = res.errorCode?.trim().toLowerCase() ?? '';
+  const isOfflineFailure =
+    kind === 'network' ||
+    !kind ||
+    normalizedCode === 'runner_offline' ||
+    (kind === 'http' && res.httpStatus === 503 && !res.serverMessage?.trim() && !normalizedCode);
+
+  if (!isLocalHost && !online && isOfflineFailure) {
     return (
       offlineMessage ??
       (isEn
