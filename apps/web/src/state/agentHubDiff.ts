@@ -413,10 +413,10 @@ export function stabilizeEvents(
   next: RemoteEventEnvelope[],
 ): RemoteEventEnvelope[] {
   if (prev === next) return prev;
-  // Local-direct snapshots wrap the full conversation in one `history/snapshot` envelope whose synthetic
-  // `cursor` or `binding` metadata may tick even when the actual transcript items did NOT change.
-  if (prev.length === 1 && next.length === 1 && prev[0]!.runner_id === next[0]!.runner_id) {
-    if ((prev[0]!.cursor === 0) !== (next[0]!.cursor === 0)) return next;
+  // Local-direct snapshots (`cursor === 0`) wrap the full conversation in one `history/snapshot` envelope
+  // whose `binding` metadata may tick even when the actual transcript items did NOT change.
+  if (prev.length === 1 && next.length === 1 && prev[0]!.runner_id === next[0]!.runner_id &&
+    prev[0]!.cursor === 0 && next[0]!.cursor === 0) {
     const prevItems = extractSnapshotItemsArray(prev[0]);
     const nextItems = extractSnapshotItemsArray(next[0]);
     if (prevItems && nextItems) return sameEventValue(prevItems, nextItems) ? prev : next;
