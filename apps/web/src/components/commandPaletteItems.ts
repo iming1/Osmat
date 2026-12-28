@@ -401,6 +401,7 @@ export function buildCommandPaletteItems({
       workspaces: store.workspaces ?? [],
       selectedWorkspacePath: store.selectedWorkspacePath ?? '',
       activeSessionWorkspacePath: store.activeSession?.workspacePath,
+      platform: store.hostCapabilities?.platform,
       labels: {
         currentBadge: t.cmdkBadgeCurrent,
       },

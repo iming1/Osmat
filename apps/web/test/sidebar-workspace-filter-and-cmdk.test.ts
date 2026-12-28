@@ -19,6 +19,7 @@ import {
   filterConversations,
   LOCAL_DEVICE,
   resolveCrossSessionSearchScope,
+  shouldShowWorkspaceFilter,
 } from '../src/lib/conversationList';
 import type { OsmatProductStore } from '../src/types/product';
 
@@ -102,6 +103,59 @@ describe('canonicalWorkspaceKey & buildWorkspaceFilterOptions', () => {
       label: 'repo',
       count: 0,
     });
+  });
+
+  it('keeps distinct POSIX ~/case, literal backslash, trailing-space, and UNC vs absolute paths separate', () => {
+    expect(canonicalWorkspaceKey('~/Repo')).toBe('~/Repo');
+    expect(canonicalWorkspaceKey('~/repo')).toBe('~/repo');
+    expect(canonicalWorkspaceKey('~/Repo', 'linux')).toBe('~/Repo');
+    expect(canonicalWorkspaceKey('~/repo', 'linux')).toBe('~/repo');
+    expect(canonicalWorkspaceKey('~/Repo', 'win32')).toBe('~/repo');
+    expect(canonicalWorkspaceKey('~/repo', 'win32')).toBe('~/repo');
+
+    expect(canonicalWorkspaceKey('/work/example\\folder')).toBe('/work/example\\folder');
+    expect(canonicalWorkspaceKey('/work/example/folder')).toBe('/work/example/folder');
+    expect(canonicalWorkspaceKey('/work/repo ')).toBe('/work/repo ');
+    expect(canonicalWorkspaceKey('/work/repo')).toBe('/work/repo');
+
+    expect(canonicalWorkspaceKey('\\\\server\\share\\repo')).toBe('//server/share/repo');
+    expect(canonicalWorkspaceKey('//server/share/repo')).toBe('//server/share/repo');
+    expect(canonicalWorkspaceKey('/server/share/repo')).toBe('/server/share/repo');
+
+    const opts = buildWorkspaceFilterOptions(
+      [
+        { workspacePath: '~/Repo' },
+        { workspacePath: '~/repo' },
+        { workspacePath: '/work/example\\folder' },
+        { workspacePath: '/work/example/folder' },
+        { workspacePath: '/work/repo ' },
+        { workspacePath: '/work/repo' },
+        { workspacePath: '\\\\server\\share\\repo' },
+        { workspacePath: '/server/share/repo' },
+      ],
+      'all',
+      true,
+    );
+
+    expect(opts[0]).toEqual({ id: 'all', label: 'All workspaces', count: 8 });
+    expect(opts.slice(1).map((o) => o.id).sort()).toEqual([
+      '//server/share/repo',
+      '/server/share/repo',
+      '/work/example/folder',
+      '/work/example\\folder',
+      '/work/repo',
+      '/work/repo ',
+      '~/Repo',
+      '~/repo',
+    ]);
+    for (const opt of opts.slice(1)) {
+      expect(opt.count).toBe(1);
+    }
+    expect(opts.find((o) => o.id === '~/Repo')?.duplicateLabel).toBe(true);
+    expect(opts.find((o) => o.id === '~/repo')?.duplicateLabel).toBe(true);
+    expect(opts.find((o) => o.id === '/work/repo ')?.duplicateLabel).toBe(true);
+    expect(opts.find((o) => o.id === '/work/repo')?.duplicateLabel).toBe(true);
+    expect(opts.find((o) => o.id === '/work/example\\folder')?.label).toBe('example\\folder');
   });
 });
 
@@ -235,6 +289,62 @@ describe('command palette workspaces group', () => {
       onSelectWorkspace: vi.fn(),
     })).toEqual([]);
   });
+
+  it('does not mislabel distinct POSIX or UNC workspaces with Current badge', () => {
+    const distinctWorkspaces: WorkspaceDirectoryEntry[] = [
+      { id: 'w-upper', label: 'Repo', path: '~/Repo', gitBranch: 'main' },
+      { id: 'w-lower', label: 'repo', path: '~/repo', gitBranch: 'dev' },
+      { id: 'w-bs', label: 'example\\folder', path: '/work/example\\folder', gitBranch: 'bs' },
+      { id: 'w-slash', label: 'folder', path: '/work/example/folder', gitBranch: 'slash' },
+      { id: 'w-space', label: 'repo ', path: '/work/repo ', gitBranch: 'space' },
+      { id: 'w-plain', label: 'repo', path: '/work/repo', gitBranch: 'plain' },
+      { id: 'w-unc', label: 'share-repo', path: '\\\\server\\share\\repo', gitBranch: 'unc' },
+      { id: 'w-abs', label: 'abs-repo', path: '/server/share/repo', gitBranch: 'abs' },
+    ];
+
+    const homeEntries = buildWorkspacePaletteEntries({
+      isPlatformGateway: false,
+      workspaces: distinctWorkspaces,
+      selectedWorkspacePath: '~/Repo',
+      platform: 'linux',
+      labels: { currentBadge: 'Current' },
+      onSelectWorkspace: vi.fn(),
+    });
+    expect(homeEntries.find((e) => e.id === 'ws-w-upper')?.badge).toBe('Current');
+    expect(homeEntries.find((e) => e.id === 'ws-w-lower')?.badge).toBe('dev');
+
+    const backslashEntries = buildWorkspacePaletteEntries({
+      isPlatformGateway: false,
+      workspaces: distinctWorkspaces,
+      selectedWorkspacePath: '/work/example\\folder',
+      platform: 'linux',
+      labels: { currentBadge: 'Current' },
+      onSelectWorkspace: vi.fn(),
+    });
+    expect(backslashEntries.find((e) => e.id === 'ws-w-bs')?.badge).toBe('Current');
+    expect(backslashEntries.find((e) => e.id === 'ws-w-slash')?.badge).toBe('slash');
+
+    const spaceEntries = buildWorkspacePaletteEntries({
+      isPlatformGateway: false,
+      workspaces: distinctWorkspaces,
+      selectedWorkspacePath: '/work/repo ',
+      platform: 'linux',
+      labels: { currentBadge: 'Current' },
+      onSelectWorkspace: vi.fn(),
+    });
+    expect(spaceEntries.find((e) => e.id === 'ws-w-space')?.badge).toBe('Current');
+    expect(spaceEntries.find((e) => e.id === 'ws-w-plain')?.badge).toBe('plain');
+
+    const uncEntries = buildWorkspacePaletteEntries({
+      isPlatformGateway: false,
+      workspaces: distinctWorkspaces,
+      selectedWorkspacePath: '\\\\server\\share\\repo',
+      labels: { currentBadge: 'Current' },
+      onSelectWorkspace: vi.fn(),
+    });
+    expect(uncEntries.find((e) => e.id === 'ws-w-unc')?.badge).toBe('Current');
+    expect(uncEntries.find((e) => e.id === 'ws-w-abs')?.badge).toBe('abs');
+  });
 });
 
 describe('SidebarFilterControls workspace select visibility', () => {
@@ -291,5 +401,33 @@ describe('SidebarFilterControls workspace select visibility', () => {
       ],
     }));
     expect(activeSingleHtml).toContain('ah-sb-workspace-select');
+  });
+
+  it('renders workspace select when 1 named workspace coexists with an unassigned/scratchpad session', () => {
+    const mixedSessions = combineConversations(
+      [
+        makeLocalSession({ sessionId: 'loc-named', title: 'Named Repo', workspacePath: '/work/osmat', workspaceLabel: 'osmat' }),
+        makeLocalSession({ sessionId: 'loc-scratch', title: 'Scratchpad', workspacePath: '', workspaceLabel: '' }),
+      ],
+      [],
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    const filtered = filterConversations(mixedSessions, 'all', 'all', '', true, 'all');
+    expect(filtered.workspaceOptions).toEqual([
+      { id: 'all', label: 'All workspaces', count: 2 },
+      { id: '/work/osmat', label: 'osmat', count: 1, displayPath: '/work/osmat', duplicateLabel: false },
+    ]);
+    expect(shouldShowWorkspaceFilter(filtered.workspaceOptions, 'all')).toBe(true);
+
+    const html = renderToStaticMarkup(createElement(SidebarFilterControls, {
+      ...baseProps,
+      selectedWorkspaceKey: 'all',
+      workspaceOptions: filtered.workspaceOptions,
+    }));
+    expect(html).toContain('ah-sb-workspace-select');
+    expect(html).toContain('Filter by workspace');
   });
 });

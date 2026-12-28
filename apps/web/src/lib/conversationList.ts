@@ -9,10 +9,11 @@ import { normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
 import {
   buildWorkspaceFilterOptions,
   canonicalWorkspaceKey,
+  shouldShowWorkspaceFilter,
   type WorkspaceFilterOption,
 } from './sidebarWorkspaceFilter';
 
-export { buildWorkspaceFilterOptions, canonicalWorkspaceKey, type WorkspaceFilterOption };
+export { buildWorkspaceFilterOptions, canonicalWorkspaceKey, shouldShowWorkspaceFilter, type WorkspaceFilterOption };
 
 export const LOCAL_DEVICE = 'local:';
 
@@ -258,9 +259,10 @@ export function resolveCrossSessionSearchScope(params: {
   localRunnerId?: string;
   selectedAgentId: string;
   selectedWorkspaceKey?: string;
+  hostPlatform?: string | null;
   tabPool: readonly Conversation[];
 }): CrossSessionSearchScope {
-  const { device, localRunnerId, selectedAgentId, selectedWorkspaceKey = 'all', tabPool } = params;
+  const { device, localRunnerId, selectedAgentId, selectedWorkspaceKey = 'all', hostPlatform, tabPool } = params;
   const isLocalDevice = device === 'all' || device === LOCAL_DEVICE || (Boolean(localRunnerId) && device === localRunnerId);
   if (!isLocalDevice) {
     return { enabled: false, allowedSessionIds: null };
@@ -268,12 +270,12 @@ export function resolveCrossSessionSearchScope(params: {
   const targetAgent = selectedAgentId === 'all' ? 'all' : normalizeAgentProviderId(selectedAgentId);
   const targetWorkspace = selectedWorkspaceKey === 'all'
     ? 'all'
-    : (canonicalWorkspaceKey(selectedWorkspaceKey) || selectedWorkspaceKey);
+    : (canonicalWorkspaceKey(selectedWorkspaceKey, hostPlatform) || selectedWorkspaceKey);
   const allowed = new Set<string>();
   for (const item of tabPool) {
     if (item.kind !== 'local') continue;
     if (targetAgent !== 'all' && item.normalizedAgent !== targetAgent) continue;
-    if (targetWorkspace !== 'all' && canonicalWorkspaceKey(item.workspacePath) !== targetWorkspace) continue;
+    if (targetWorkspace !== 'all' && canonicalWorkspaceKey(item.workspacePath, hostPlatform) !== targetWorkspace) continue;
     allowed.add(item.session.sessionId);
   }
   if (allowed.size === 0) {
@@ -289,15 +291,19 @@ export function filterConversations(
   query: string,
   isEn: boolean,
   workspace = 'all',
+  hostPlatform?: string | null,
 ) {
   const devicePool = device === 'all' ? items : items.filter(item => item.runnerId === device);
-  const workspaceOptions = buildWorkspaceFilterOptions(devicePool, workspace, isEn);
+  const workspaceOptions = buildWorkspaceFilterOptions(devicePool, workspace, isEn, hostPlatform);
   const targetWorkspace = workspace === 'all'
     ? 'all'
-    : (canonicalWorkspaceKey(workspace) || workspace);
+    : (workspaceOptions.some((opt) => opt.id === workspace)
+      ? workspace
+      : (canonicalWorkspaceKey(workspace, hostPlatform) || workspace));
   const pool = targetWorkspace === 'all'
     ? devicePool
-    : devicePool.filter(item => canonicalWorkspaceKey(item.workspacePath) === targetWorkspace);
+    : devicePool.filter(item =>
+      canonicalWorkspaceKey(item.workspacePath, item.kind === 'local' ? hostPlatform : undefined) === targetWorkspace);
   const counts = new Map<string, number>();
   for (const item of pool) counts.set(item.normalizedAgent, (counts.get(item.normalizedAgent) ?? 0) + 1);
   if (agent !== 'all' && !counts.has(agent)) counts.set(agent, 0);

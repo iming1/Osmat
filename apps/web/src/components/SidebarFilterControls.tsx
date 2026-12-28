@@ -6,7 +6,7 @@
  */
 import type { ReactNode, RefObject } from 'react';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
-import { LOCAL_DEVICE, type WorkspaceFilterOption } from '../lib/conversationList';
+import { LOCAL_DEVICE, shouldShowWorkspaceFilter, type WorkspaceFilterOption } from '../lib/conversationList';
 import { intentPreloadHandlers, preloadCommandPalette } from '../utils/viewPreloader';
 import { AgentHubBrandIcon } from './AgentHubBrandIcon';
 import { CdsSelect, type CdsSelectOption } from './CdsSelect';
@@ -138,7 +138,7 @@ export function SidebarFilterControls({
         </div>
       ) : null}
 
-      {workspaceOptions.length > 2 || selectedWorkspaceKey !== 'all' ? (
+      {shouldShowWorkspaceFilter(workspaceOptions, selectedWorkspaceKey) ? (
         <div className="ah-sb-workspace-select">
           <CdsSelect
             label={isEn ? 'Filter by workspace' : '按工作区筛选'}

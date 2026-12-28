@@ -7,8 +7,11 @@
 import type { WorkspaceDirectoryEntry } from '@osmat/protocol';
 import type { PaletteEntry } from '../components/commandPaletteItems';
 import { formatCompactPath } from '../components/composerWorkspaceSelection';
-import { extractWorkspaceBasename, normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
-import { canonicalWorkspaceKey } from './sidebarWorkspaceFilter';
+import {
+  canonicalWorkspaceKey,
+  extractPlatformWorkspaceBasename,
+  normalizeWorkspaceDisplayPath,
+} from './sidebarWorkspaceFilter';
 
 export interface WorkspacePaletteLabels {
   currentBadge: string;
@@ -19,6 +22,7 @@ export interface BuildWorkspacePaletteEntriesParams {
   workspaces: ReadonlyArray<WorkspaceDirectoryEntry>;
   selectedWorkspacePath: string;
   activeSessionWorkspacePath?: string;
+  platform?: string | null;
   labels: WorkspacePaletteLabels;
   onSelectWorkspace: (path: string) => void;
 }
@@ -28,19 +32,20 @@ export function buildWorkspacePaletteEntries({
   workspaces,
   selectedWorkspacePath,
   activeSessionWorkspacePath,
+  platform,
   labels,
   onSelectWorkspace,
 }: BuildWorkspacePaletteEntriesParams): PaletteEntry[] {
   if (isPlatformGateway || workspaces.length === 0) return [];
 
   const currentPath = selectedWorkspacePath || activeSessionWorkspacePath || '';
-  const currentKey = canonicalWorkspaceKey(currentPath);
+  const currentKey = canonicalWorkspaceKey(currentPath, platform);
 
   return workspaces.map((ws): PaletteEntry => {
-    const normalizedPath = normalizeReadableWorkspacePath(ws.path);
+    const normalizedPath = normalizeWorkspaceDisplayPath(ws.path, platform);
     const compactPath = formatCompactPath(normalizedPath || ws.path);
-    const label = ws.label.trim() || extractWorkspaceBasename(normalizedPath) || ws.path;
-    const wsKey = canonicalWorkspaceKey(ws.path);
+    const label = ws.label.trim() || extractPlatformWorkspaceBasename(normalizedPath) || ws.path;
+    const wsKey = canonicalWorkspaceKey(ws.path, platform);
     const isCurrent = Boolean(currentKey) && Boolean(wsKey) && wsKey === currentKey;
     const badge = isCurrent ? labels.currentBadge : (ws.gitBranch?.trim() || undefined);
     const keywords = [

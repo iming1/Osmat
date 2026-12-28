@@ -259,10 +259,11 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     () => partitionConversationsByTab(conversations, isRemoteArchived),
     [conversations, isRemoteArchived],
   );
+  const hostPlatform = product.hostPlatform;
   const tabPool = showArchived ? partitioned.archived : showPinned ? partitioned.pinned : partitioned.active;
   const model = useMemo(
-    () => filterConversations(tabPool, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey),
-    [tabPool, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey],
+    () => filterConversations(tabPool, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform),
+    [tabPool, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform],
   );
   const groupedModel = useMemo(
     () => buildGroupedSidebarEntries({
@@ -281,8 +282,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const activeFiltered = useMemo(
     () => (!showArchived && !showPinned
       ? model.items
-      : filterConversations(partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey).items),
-    [showArchived, showPinned, model.items, partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey],
+      : filterConversations(partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform).items),
+    [showArchived, showPinned, model.items, partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform],
   );
   const hasPinnedItems = useMemo(
     () => activeFiltered.some((item) => item.kind === 'local' && item.session.pinned),
@@ -428,9 +429,10 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
       localRunnerId: localRunner?.id,
       selectedAgentId,
       selectedWorkspaceKey,
+      hostPlatform,
       tabPool,
     }),
-    [device, localRunner?.id, selectedAgentId, selectedWorkspaceKey, tabPool],
+    [device, hostPlatform, localRunner?.id, selectedAgentId, selectedWorkspaceKey, tabPool],
   );
 
   const handleSelectSearchHit = useCallback((hit: SessionSearchHit) => {

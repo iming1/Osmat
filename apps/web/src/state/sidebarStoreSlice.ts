@@ -35,6 +35,7 @@ export interface SidebarProductSlice {
   sessionFilter: SessionFilterKind;
   sessionSearchQuery: string;
   gatewayBaseUrl?: string;
+  hostPlatform?: string;
   connectionMode: ConnectionRuntimeMode;
   streamingSessionId?: string;
   streamingActivity?: TurnActivity;
@@ -97,6 +98,7 @@ export function extractSidebarProductSlice(store: OsmatProductStore): SidebarPro
     sessionFilter: store.sessionFilter ?? 'all',
     sessionSearchQuery: store.sessionSearchQuery ?? '',
     gatewayBaseUrl: store.gatewayBaseUrl,
+    hostPlatform: store.hostCapabilities?.platform,
     connectionMode: store.connectionMode ?? 'browser-local',
     streamingSessionId: store.streamingRun?.sessionId,
     streamingActivity: runningActivity(store.streamingRun?.activeTools),
@@ -227,6 +229,7 @@ export function useSidebarStoreSlice(
   const sessionFilter = store.sessionFilter ?? 'all';
   const sessionSearchQuery = store.sessionSearchQuery ?? '';
   const gatewayBaseUrl = store.gatewayBaseUrl;
+  const hostPlatform = store.hostCapabilities?.platform;
   const connectionMode = store.connectionMode ?? 'browser-local';
   const streamingSessionId = store.streamingRun?.sessionId;
   const streamingActivity = runningActivity(store.streamingRun?.activeTools);
@@ -244,6 +247,7 @@ export function useSidebarStoreSlice(
       sessionFilter,
       sessionSearchQuery,
       gatewayBaseUrl,
+      hostPlatform,
       connectionMode,
       streamingSessionId,
       streamingActivity,
@@ -261,6 +265,7 @@ export function useSidebarStoreSlice(
       sessionFilter,
       sessionSearchQuery,
       gatewayBaseUrl,
+      hostPlatform,
       connectionMode,
       streamingSessionId,
       streamingActivity,
