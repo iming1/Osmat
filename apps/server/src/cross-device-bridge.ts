@@ -50,7 +50,7 @@ export interface RemoteControlSessionPlan {
   tailnetRelayUrl: string;
   publicCoordUrl: string;
   publicRelayUrl: string;
-  hostRunning: boolean;
+  hostRunning: boolean | null;
   requiresPin: boolean;
   code?: string;
   status?: number;
@@ -303,7 +303,7 @@ export class CrossDeviceBridge {
       tailnetRelayUrl: '',
       publicCoordUrl: '',
       publicRelayUrl: '',
-      hostRunning: false,
+      hostRunning: null,
       requiresPin: true,
       ...overrides,
     });
@@ -347,7 +347,7 @@ export class CrossDeviceBridge {
     let tailnetRelayUrl = '';
     let publicCoordUrl = '';
     let publicRelayUrl = '';
-    let hostRunning = false;
+    let hostRunning: boolean | null = null;
     let source: RemoteControlSessionPlan['source'] = 'manual';
 
     const ingestGenericEndpoint = (rawCoord?: unknown, rawRelay?: unknown) => {
@@ -370,7 +370,7 @@ export class CrossDeviceBridge {
         const rc = snap.remoteDesktop?.openuu;
         if (rc) {
           source = 'local-telemetry';
-          hostRunning = Boolean(rc.running);
+          hostRunning = typeof rc.running === 'boolean' ? rc.running : null;
           if (rc.deviceCode) deviceCode = rc.deviceCode.replace(/[^0-9]/g, '').slice(0, 9);
           ingestGenericEndpoint(rc.coordUrl, rc.relayUrl);
         }
@@ -392,7 +392,7 @@ export class CrossDeviceBridge {
         publicCoordUrl = sanitizeRemoteControlUrl(b.public_coord_url ?? b.publicCoordUrl, 'coord', 'public').normalized;
         publicRelayUrl = sanitizeRemoteControlUrl(b.public_relay_url ?? b.publicRelayUrl, 'relay', 'public').normalized;
         ingestGenericEndpoint(b.coord_url ?? b.coordUrl, b.relay_url ?? b.relayUrl);
-        hostRunning = b.host_running !== false;
+        hostRunning = typeof b.host_running === 'boolean' ? b.host_running : null;
       } else if (REMOTE_CONTROL_FALLBACK_STATUSES.has(rcRes.status)) {
         const sysRes = await this.agentHubClient.proxyJson('GET', `/v3/remote/runners/${encoded}/system`, undefined, proxyOpts);
         if (params.signal?.aborted || sysRes.status === 499 || sysRes.code === 'CLIENT_ABORTED') {
@@ -403,7 +403,7 @@ export class CrossDeviceBridge {
           const rd = asObject(asObject(snap.remoteDesktop)?.openuu);
           if (rd) {
             source = 'osmat-runner';
-            hostRunning = Boolean(rd.running);
+            hostRunning = typeof rd.running === 'boolean' ? rd.running : null;
             if (typeof rd.deviceCode === 'string') deviceCode = rd.deviceCode.replace(/[^0-9]/g, '').slice(0, 9);
             ingestGenericEndpoint(rd.coordUrl, rd.relayUrl);
           }

@@ -62,6 +62,7 @@ internal object OnDeviceCompactionSupport {
         val summary: String,
         val keepRecentTurns: Int,
         val foldOnly: Boolean,
+        val foldAllKeptToolResults: Boolean = false,
         val foldedCount: Int,
         val checkpointContext: SecureConfigStore.StoredContext?,
     ) {
@@ -172,6 +173,7 @@ internal object OnDeviceCompactionSupport {
                 summary = summary,
                 keepRecentTurns = preserveRecentTurns,
                 foldOnly = foldOnly,
+                foldAllKeptToolResults = foldAllKeptToolResults,
                 foldedCount = foldedCount,
                 checkpointContext = context,
             )
@@ -187,12 +189,12 @@ internal object OnDeviceCompactionSupport {
         var staged = stageForCut(primaryRequestedCut, foldAllKeptToolResults = false)
         if (aggressive && staged.tokensAfter >= staged.tokensBefore) {
             val primaryResolvedCut = resolveCut(primaryRequestedCut)
-            if (protectedStart > primaryResolvedCut) {
+            if (assistants.size > preserveRecentTurns && protectedStart > primaryResolvedCut) {
                 candidateCut = protectedStart
                 staged = stageForCut(protectedStart, foldAllKeptToolResults = false)
             }
         }
-        if (overflowRecovery && aggressive && staged.tokensAfter >= staged.tokensBefore) {
+        if (overflowRecovery && aggressive) {
             staged = stageForCut(candidateCut, foldAllKeptToolResults = true)
         }
         return staged
@@ -221,6 +223,7 @@ internal object OnDeviceCompactionSupport {
                 entryId = entryId,
                 keepRecentTurns = staged.keepRecentTurns,
                 foldOnly = staged.foldOnly,
+                foldAllKeptToolResults = staged.foldAllKeptToolResults,
                 checkpointContext = staged.checkpointContext,
                 retainedTokens = (staged.tokensAfter - systemPrompt.length / 4).coerceAtLeast(0),
             ),

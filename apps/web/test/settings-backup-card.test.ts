@@ -100,12 +100,11 @@ import type { OsmatProductStore } from '../src/types/product';
 import { SegmentedControl } from '../src/components/Primitives';
 import {
   REDACTED_SECRET_PLACEHOLDER,
-  SettingsBackupCard,
-  mergeRestoredUiPrefs,
-  sanitizeUiPrefsForBackup,
-  type BackupRestorePreview,
-  type RestoreMode,
-} from '../src/components/SettingsBackupCard';
+  type ConfigRestorePreview as BackupRestorePreview,
+  type ConfigRestoreMode as RestoreMode,
+} from '@osmat/protocol';
+import { SettingsBackupCard } from '../src/components/SettingsBackupCard';
+import { mergeRestoredUiPrefs, sanitizeUiPrefsForBackup } from '../src/components/settingsBackupUiPrefs';
 
 function makeStoreStub(): OsmatProductStore {
   return {
