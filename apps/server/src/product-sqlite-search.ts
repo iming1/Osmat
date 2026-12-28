@@ -19,56 +19,75 @@ export interface SessionSearchPlan {
 }
 
 export const SQL_SEARCH_SESSIONS_FTS = `
-  WITH ranked AS (
+  WITH matched AS (
     SELECT
       f.session_id,
-      f.entry_id,
+      MAX(f.rowid) AS best_rowid
+    FROM session_fts f
+    WHERE session_fts MATCH ?
+    GROUP BY f.session_id
+  ),
+  paged AS (
+    SELECT
+      m.session_id,
+      m.best_rowid,
       s.title,
       s.updated_at,
-      s.pinned,
-      e.payload_json,
-      ROW_NUMBER() OVER (
-        PARTITION BY f.session_id
-        ORDER BY CASE WHEN f.entry_id = '__title__' THEN 0 ELSE 1 END DESC, COALESCE(e.seq, -1) DESC, f.rowid DESC
-      ) AS rn
-    FROM session_fts f
-    JOIN sessions s ON s.session_id = f.session_id
-    LEFT JOIN session_entries e ON f.entry_id != '__title__' AND e.row_id = f.rowid
-    WHERE session_fts MATCH ?
+      s.pinned
+    FROM matched m
+    JOIN sessions s ON s.session_id = m.session_id
+    ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
+    LIMIT ? OFFSET ?
   )
-  SELECT session_id, entry_id, title, updated_at, payload_json
-  FROM ranked
-  WHERE rn = 1
-  ORDER BY pinned DESC, updated_at DESC, session_id ASC
-  LIMIT ? OFFSET ?
+  SELECT
+    p.session_id,
+    CASE WHEN p.best_rowid > 0 THEN e.entry_id ELSE '__title__' END AS entry_id,
+    p.title,
+    p.updated_at,
+    e.payload_json
+  FROM paged p
+  LEFT JOIN session_entries e ON p.best_rowid > 0 AND e.row_id = p.best_rowid
+  ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC
 `;
 
 export function buildSearchSessionsFtsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 'unicode_lower'): string {
   return `
-  SELECT
-    s.session_id,
-    s.title,
-    s.updated_at,
-    s.last_preview,
-    m.entry_id AS matched_entry_id,
-    m.matched_content
-  FROM sessions s
-  LEFT JOIN (
+  WITH matched AS (
     SELECT
       e.session_id,
-      e.entry_id,
-      json_extract(e.payload_json, '$.content') AS matched_content,
-      ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.seq DESC) AS rn
+      MAX(e.row_id) AS best_rowid
     FROM session_fts f
-    JOIN session_entries e ON f.entry_id != '__title__' AND e.row_id = f.rowid
+    JOIN session_entries e ON f.rowid > 0 AND e.row_id = f.rowid
     WHERE session_fts MATCH ?
       AND ${lowerFn}(coalesce(json_extract(e.payload_json, '$.content'), '')) LIKE ? ESCAPE '\\'
-  ) m ON m.session_id = s.session_id AND m.rn = 1
-  WHERE ${lowerFn}(s.title) LIKE ? ESCAPE '\\'
-     OR ${lowerFn}(s.last_preview) LIKE ? ESCAPE '\\'
-     OR m.session_id IS NOT NULL
-  ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
-  LIMIT ? OFFSET ?
+    GROUP BY e.session_id
+  ),
+  paged AS (
+    SELECT
+      s.session_id,
+      s.title,
+      s.updated_at,
+      s.last_preview,
+      s.pinned,
+      m.best_rowid
+    FROM sessions s
+    LEFT JOIN matched m ON m.session_id = s.session_id
+    WHERE ${lowerFn}(s.title) LIKE ? ESCAPE '\\'
+       OR ${lowerFn}(s.last_preview) LIKE ? ESCAPE '\\'
+       OR m.session_id IS NOT NULL
+    ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
+    LIMIT ? OFFSET ?
+  )
+  SELECT
+    p.session_id,
+    p.title,
+    p.updated_at,
+    p.last_preview,
+    e.entry_id AS matched_entry_id,
+    json_extract(e.payload_json, '$.content') AS matched_content
+  FROM paged p
+  LEFT JOIN session_entries e ON p.best_rowid IS NOT NULL AND e.row_id = p.best_rowid
+  ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC
 `;
 }
 
