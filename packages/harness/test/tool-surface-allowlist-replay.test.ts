@@ -11,6 +11,7 @@ import type {
   WorkspaceOperations,
 } from '@osmat/protocol';
 import {
+  SessionPromptCache,
   analyzeTaskPrompt,
   initializeLoopToolSurface,
   routeTaskAndModel,
@@ -399,5 +400,171 @@ describe('@osmat/harness — Post-alias allowlists and lookahead replay', () => 
       decision, surface: 'desktop', adbConnected: false, subagentDepth: 0, readonlySubagent: false,
     });
     expect(resumedAfterTrim.activeTools.map((t) => t.name)).toEqual(observedWireOrder);
+  });
+
+  it('prevents non-tiered omo-guarded and tieredTools:false turn-init deltas from leaking deferred tools into pi-sovereign while preserving prefix cache', async () => {
+    const diy = makeDiy();
+    const workspace = createMemoryWorkspace({});
+    const omoDecision = routeTaskAndModel(CLAUDE_MODEL, analyzeTaskPrompt('summarize status', 'desktop'), diy, 'omo-guarded');
+    const piDecision = routeTaskAndModel(CLAUDE_MODEL, analyzeTaskPrompt('inspect workspace', 'desktop'), diy, 'pi-sovereign');
+    const promptCache = new SessionPromptCache();
+
+    const observed: Array<{ tools: string[]; fromCache?: boolean; stablePrefixHash?: string }> = [];
+    const runTurn = async (params: {
+      decision: typeof piDecision;
+      tieredTools?: boolean;
+      priorEntries?: SessionTreeEntry[];
+      prompt: string;
+    }) => {
+      let wireTools: string[] = [];
+      let compiledEvent: { fromCache: boolean; stablePrefixHash: string } | undefined;
+      const { streamTurn } = createScriptedStream([
+        (req) => {
+          wireTools = req.tools.map((t) => t.name);
+          return { text: 'ok' };
+        },
+      ]);
+      const res = await runAdaptiveAgentLoop({
+        prompt: params.prompt,
+        sessionId: 'sess-mixed-provenance',
+        model: CLAUDE_MODEL,
+        decision: params.decision,
+        diy,
+        tieredTools: params.tieredTools,
+        promptCache,
+        priorEntries: params.priorEntries,
+        activeLeafId: params.priorEntries?.at(-1)?.id ?? null,
+        streamTurn,
+        workspace,
+        onLoopEvent: (ev) => {
+          if (ev.type === 'prompt_compiled') {
+            compiledEvent = { fromCache: ev.fromCache, stablePrefixHash: ev.prompt.stablePrefixHash };
+          }
+        },
+      });
+      observed.push({ tools: wireTools, ...compiledEvent });
+      return res;
+    };
+
+    // Turn 1: 0-tool omo-guarded turn stamps toolSurfaceMode: 'full' while retaining toolsAdded for audit observability
+    const r1 = await runTurn({ decision: omoDecision, prompt: 'Summarize status' });
+    const omoDelta = r1.entries.find((e) => e.kind === 'system_delta');
+    expect(omoDelta?.systemDelta?.toolSurfaceMode).toBe('full');
+    expect(omoDelta?.systemDelta?.toolsAdded.length).toBeGreaterThan(7);
+
+    // Turn 2: cold-start pi-sovereign turn restores only the 7-tool tiered baseline
+    const r2 = await runTurn({ decision: piDecision, priorEntries: r1.entries, prompt: 'Inspect workspace' });
+    expect(observed[1]!.tools).toHaveLength(7);
+    expect(observed[1]!.tools).toContain('tool_search');
+    expect(observed[1]!.tools).not.toContain('grep_search');
+    const piDelta = r2.entries.filter((e) => e.kind === 'system_delta').at(-1);
+    expect(piDelta?.systemDelta?.toolSurfaceMode).toBe('tiered');
+
+    // Turn 3: consecutive pi-sovereign turn reuses prompt prefix cache with the same 7 tools
+    const r3 = await runTurn({ decision: piDecision, priorEntries: r2.entries, prompt: 'Follow up' });
+    expect(observed[2]!.tools).toEqual(observed[1]!.tools);
+    expect(observed[2]!.fromCache).toBe(true);
+    expect(observed[2]!.stablePrefixHash).toBe(observed[1]!.stablePrefixHash);
+
+    // Turn 4: explicit tieredTools: false override on pi-sovereign stamps 'full' and does not leak into Turn 5
+    const r4 = await runTurn({ decision: piDecision, tieredTools: false, priorEntries: r3.entries, prompt: 'Full tool turn' });
+    const fullOverrideDelta = r4.entries.filter((e) => e.kind === 'system_delta').at(-1);
+    expect(fullOverrideDelta?.systemDelta?.toolSurfaceMode).toBe('full');
+    expect(observed[3]!.tools.length).toBeGreaterThan(7);
+
+    await runTurn({ decision: piDecision, tieredTools: true, priorEntries: r4.entries, prompt: 'Back to tiered' });
+    expect(observed[4]!.tools).toEqual(observed[1]!.tools);
+  });
+
+  it('stamps toolSurfaceMode: tiered on progressive tool_search and direct auto-activation deltas', async () => {
+    const diy = makeDiy();
+    const decision = routeTaskAndModel(CLAUDE_MODEL, analyzeTaskPrompt('search and call deferred tools', 'desktop'), diy, 'pi-sovereign');
+    const workspace = createMemoryWorkspace({ 'notes.txt': 'hello world' });
+    const { streamTurn } = createScriptedStream([
+      () => ({ toolCalls: [makeCall('tc_search', 'tool_search', { query: 'grep_search' })] }),
+      () => ({ toolCalls: [makeCall('tc_direct', 'glob_files', { pattern: '*.txt' })] }),
+      () => ({ text: 'done' }),
+    ]);
+
+    const res = await runAdaptiveAgentLoop({
+      prompt: 'Search and call deferred tools',
+      sessionId: 'sess-tiered-activation-stamp',
+      model: CLAUDE_MODEL, decision, diy, tieredTools: true,
+      streamTurn, workspace,
+    });
+    expect(res.ok).toBe(true);
+    const searchDelta = res.entries.find((e) => e.kind === 'system_delta' && e.title?.startsWith('Activated Deferred Tools'));
+    const autoDelta = res.entries.find((e) => e.kind === 'system_delta' && e.title?.startsWith('Auto-Activated Deferred Tool'));
+    expect(searchDelta?.systemDelta?.toolSurfaceMode).toBe('tiered');
+    expect(autoDelta?.systemDelta?.toolSurfaceMode).toBe('tiered');
+  });
+
+  it('skips legacy non-pi-sovereign turn-init system_delta without toolSurfaceMode while replaying executed tool_result and preserving legacy pi-sovereign deltas', () => {
+    const diy = makeDiy();
+    const piDecision = routeTaskAndModel(CLAUDE_MODEL, analyzeTaskPrompt('resume legacy mixed session', 'desktop'), diy, 'pi-sovereign');
+
+    const legacyMixedEntries: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, timestamp: 't1', kind: 'user', harnessMode: 'omo-guarded', content: 'legacy omo turn' },
+      {
+        id: 'd1', parentId: 'u1', timestamp: 't2', kind: 'system_delta', harnessMode: 'omo-guarded',
+        title: 'System Delta (omo-guarded)',
+        systemDelta: {
+          sectionsChanged: { execution_plane: 'hybrid-auto', guards: 'hashline-anchor-edit' },
+          toolsAdded: ['read_file', 'write_file', 'edit_file', 'exec_shell', 'grep_search', 'glob_files', 'todo_write', 'delegate_subagent'],
+          toolsRemoved: [],
+          cachePrefixPreserved: true,
+        },
+        content: 'Legacy non-tiered snapshot without toolSurfaceMode',
+      },
+      {
+        id: 'r1', parentId: 'd1', timestamp: 't3', kind: 'tool_result', harnessMode: 'omo-guarded',
+        toolCallId: 'tc_legacy_grep', toolName: 'grep_search', toolStatus: 'completed', isError: false,
+        content: 'matched 1 line',
+      },
+      {
+        id: 'd2', parentId: 'r1', timestamp: 't4', kind: 'system_delta', harnessMode: 'omo-dag',
+        title: 'System Delta (omo-dag)',
+        systemDelta: {
+          sectionsChanged: { execution_plane: 'hybrid-auto', guards: 'minimal' },
+          toolsAdded: ['list_files', 'code_outline', 'web_search'],
+          toolsRemoved: [],
+          cachePrefixPreserved: true,
+        },
+        content: 'Legacy omo-dag snapshot without toolSurfaceMode',
+      },
+    ];
+
+    const surface = initializeLoopToolSurface({
+      options: { tieredTools: true, priorEntries: legacyMixedEntries, activeLeafId: 'd2' },
+      decision: piDecision, surface: 'desktop', adbConnected: false, subagentDepth: 0, readonlySubagent: false,
+    });
+    const activeNames = surface.activeTools.map((t) => t.name);
+    // 7 baseline tools + grep_search (actually ran via tool_result) = 8 tools; unexecuted omo-guarded/omo-dag tools are NOT leaked
+    expect(activeNames).toHaveLength(8);
+    expect(activeNames).toContain('grep_search');
+    expect(activeNames).not.toContain('glob_files');
+    expect(activeNames).not.toContain('todo_write');
+    expect(activeNames).not.toContain('delegate_subagent');
+    expect(activeNames).not.toContain('list_files');
+    expect(activeNames).not.toContain('web_search');
+
+    // Legacy pi-sovereign turn-init delta without toolSurfaceMode still hydrates (trimmed-history resume)
+    const legacyPiEntries: SessionTreeEntry[] = [
+      {
+        id: 'p1', parentId: null, timestamp: 't1', kind: 'system_delta', harnessMode: 'pi-sovereign',
+        title: 'System Delta (pi-sovereign)',
+        systemDelta: {
+          sectionsChanged: { execution_plane: 'hybrid-auto' },
+          toolsAdded: ['read_file', 'write_file', 'edit_file', 'exec_shell', 'memory_manage', 'context_checkpoint', 'tool_search', 'web_fetch'],
+          toolsRemoved: [],
+          cachePrefixPreserved: true,
+        },
+      },
+    ];
+    const legacyPiSurface = initializeLoopToolSurface({
+      options: { tieredTools: true, priorEntries: legacyPiEntries, activeLeafId: 'p1' },
+      decision: piDecision, surface: 'desktop', adbConnected: false, subagentDepth: 0, readonlySubagent: false,
+    });
+    expect(legacyPiSurface.activeTools.map((t) => t.name)).toContain('web_fetch');
   });
 });
