@@ -420,6 +420,9 @@ class DovetGatewayClient(
             }
             val relCanon = candidate.relativeTo(rootCanon).path.replace('\\', '/')
             DovetGuards.checkOutboundPathSafety(relCanon)?.let { return errorResult(403, "DOVET_SENSITIVE_FILE_BLOCKED", it) }
+            if (!allowSidecar) {
+                DovetGuards.checkDeliverableQuality(relCanon)?.let { return errorResult(400, "DOVET_SIDECAR_BLOCKED", it) }
+            }
             if (!candidate.isFile) return errorResult(404, "DOVET_FILE_NOT_FOUND", "工作区内未找到文件 \"$cleanPath\"。")
             val len = candidate.length()
             if (len <= 0L) return errorResult(400, "DOVET_EMPTY_FILE", "\"$cleanPath\" 为空文件。")

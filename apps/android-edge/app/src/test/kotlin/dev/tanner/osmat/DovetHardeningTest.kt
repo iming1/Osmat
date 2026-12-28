@@ -2,6 +2,7 @@ package dev.tanner.osmat
 
 import com.sun.net.httpserver.HttpServer
 import dev.tanner.osmat.dovet.DovetGatewayClient
+import dev.tanner.osmat.dovet.DovetGuards
 import dev.tanner.osmat.dovet.DovetHttpTransport
 import dev.tanner.osmat.keepalive.LoopbackDovetRoutes
 import dev.tanner.osmat.keepalive.LoopbackHttpCodec
@@ -343,6 +344,113 @@ class DovetHardeningTest {
             assertEquals(403, nestedErr!!.first)
             assertEquals("DOVET_AUTH_FAILED", json.parseToJsonElement(nestedErr.second).jsonObject["code"]?.jsonPrimitive?.contentOrNull)
             assertEquals("relay v2 auth denied", json.parseToJsonElement(nestedErr.second).jsonObject["message"]?.jsonPrimitive?.contentOrNull)
+        } finally {
+            relay.stop(0)
+            wsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `validateServerUrl blocks all 19 cloud metadata SSRF vectors plus IPv6 zone-ID variants`() {
+        val blockedUrls = listOf(
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://169.254.0.1/",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[0:0:0:0:0:ffff:a9fe:a9fe]/latest/meta-data/",
+            "https://[::169.254.169.254]/",
+            "https://[::a9fe:a9fe]/",
+            "https://[::ffff:0:169.254.169.254]/",
+            "https://[::ffff:0:a9fe:a9fe]/",
+            "https://[64:ff9b::169.254.169.254]/",
+            "https://[64:ff9b::a9fe:a9fe]/",
+            "https://[fd00:ec2::254]/latest/meta-data/",
+            "https://[fd00:0ec2:0000:0000:0000:0000:0000:0254]/latest/meta-data/",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://metadata.google.internal./computeMetadata/v1/",
+            "https://METADATA.GOOGLE.INTERNAL.../computeMetadata/v1/",
+            "https://metadata.goog/",
+            "https://metadata.goog./",
+            "https://[fd00:ec2::254%25eth0]/latest/meta-data/",
+            "https://[fd00:ec2::254%eth0]/latest/meta-data/",
+            "https://[::ffff:169.254.169.254%25eth0]/",
+            "https://[::ffff:169.254.169.254%eth0]/",
+        )
+        for (url in blockedUrls) {
+            val err = runCatching { DovetGuards.validateServerUrl(url) }.exceptionOrNull()
+            assertTrue("Expected DovetUrlException for $url, got $err", err is DovetGuards.DovetUrlException)
+            assertEquals("Unexpected error code for $url", "DOVET_METADATA_BLOCKED", (err as DovetGuards.DovetUrlException).code)
+        }
+    }
+
+    @Test
+    fun `validateServerUrl preserves valid local LAN Tailnet and HTTPS relays while rejecting public plaintext HTTP`() {
+        assertEquals("http://localhost:8080", DovetGuards.validateServerUrl("http://localhost:8080/"))
+        assertEquals("http://localhost:8080", DovetGuards.validateServerUrl("http://localhost.:8080/"))
+        assertEquals("http://127.0.0.1:8080/relay", DovetGuards.validateServerUrl("http://127.0.0.1:8080/relay/"))
+        assertEquals("http://[::1]:8080", DovetGuards.validateServerUrl("http://[::1]:8080/"))
+        assertEquals("http://10.0.0.8:8080", DovetGuards.validateServerUrl("http://10.0.0.8:8080"))
+        assertEquals("http://172.16.4.2:8080", DovetGuards.validateServerUrl("http://172.16.4.2:8080"))
+        assertEquals("http://192.168.1.25:8080", DovetGuards.validateServerUrl("http://192.168.1.25:8080"))
+        assertEquals("http://100.64.12.34:8080", DovetGuards.validateServerUrl("http://100.64.12.34:8080"))
+        assertEquals("http://dovet.tailnet.ts.net:8080", DovetGuards.validateServerUrl("http://dovet.tailnet.ts.net:8080"))
+        assertEquals("http://nas.local:8080", DovetGuards.validateServerUrl("http://nas.local:8080"))
+        assertEquals("https://relay.example.com/v2", DovetGuards.validateServerUrl("https://relay.example.com/v2/"))
+
+        val err = runCatching { DovetGuards.validateServerUrl("http://relay.example.com") }.exceptionOrNull()
+        assertTrue("Expected DovetUrlException for public http", err is DovetGuards.DovetUrlException)
+        assertEquals("DOVET_HTTPS_REQUIRED", (err as DovetGuards.DovetUrlException).code)
+    }
+
+    @Test
+    fun `deliver blocks workspace symlinks pointing to sidecar or temp files unless allowSidecar is true`() {
+        val wsDir = Files.createTempDirectory("osmat-dovet-symlink-sidecar-ws-").toFile()
+        val uploadHits = AtomicInteger(0)
+        val relay = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val shaTarget = File(wsDir, "app.apk.sha256").apply { writeText("deadbeef  app.apk\n", StandardCharsets.UTF_8) }
+            val tmpTarget = File(wsDir, "build.tmp").apply { writeText("temp-bytes", StandardCharsets.UTF_8) }
+            Files.createSymbolicLink(File(wsDir, "release.apk").toPath(), shaTarget.toPath())
+            Files.createSymbolicLink(File(wsDir, "report.pdf").toPath(), tmpTarget.toPath())
+
+            relay.createContext("/upload/chunk") { ex ->
+                uploadHits.incrementAndGet()
+                ex.requestBody.readBytes()
+                val body = if (ex.requestURI.path == "/upload/chunk") {
+                    """{"code":200,"result":{"uuid":"u1"}}"""
+                } else {
+                    """{"code":200}"""
+                }.toByteArray(StandardCharsets.UTF_8)
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            relay.createContext("/upload/finish/") { ex ->
+                uploadHits.incrementAndGet()
+                val body = """{"code":200,"result":{"id":77,"name":"app.apk.sha256","cache":"u1"}}"""
+                    .toByteArray(StandardCharsets.UTF_8)
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            relay.start()
+
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey())
+            val client = DovetGatewayClient(store, json)
+            client.saveConfig(enabled = true, serverUrl = "http://127.0.0.1:${relay.address.port}", defaultRoom = "osmat")
+
+            for (symlinkName in listOf("release.apk", "report.pdf")) {
+                val blocked = client.deliver(workspaceRoot = wsDir, relPath = symlinkName, allowSidecar = false)
+                assertFalse("Expected symlink '$symlinkName' to be blocked", blocked.ok)
+                assertEquals(400, blocked.status)
+                val obj = json.parseToJsonElement(blocked.bodyJson).jsonObject
+                assertEquals("DOVET_SIDECAR_BLOCKED", obj["code"]?.jsonPrimitive?.contentOrNull)
+            }
+            assertEquals("Blocked sidecar symlinks must trigger zero outbound uploads", 0, uploadHits.get())
+
+            val allowed = client.deliver(workspaceRoot = wsDir, relPath = "release.apk", allowSidecar = true)
+            assertTrue("Expected allowSidecar=true to succeed: ${allowed.bodyJson}", allowed.ok)
+            assertEquals(200, allowed.status)
+            assertTrue("Expected upload endpoints to be invoked when allowSidecar=true", uploadHits.get() > 0)
         } finally {
             relay.stop(0)
             wsDir.deleteRecursively()
