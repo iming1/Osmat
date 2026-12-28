@@ -449,6 +449,15 @@ export function enrichSessionsWithRunners(
     }
   }
 
+  const controlledKeys = new Set<string>();
+  for (const s of sessions) {
+    const pid = s.providerSessionId?.trim().toLowerCase();
+    if (!pid || !s.controlConnected) continue;
+    const r = runnerById.get(s.runnerId);
+    if (r?.hostGeneration && s.hostGeneration && r.hostGeneration !== s.hostGeneration) continue;
+    controlledKeys.add(`${s.runnerId}/${pid}`);
+  }
+
   return sessions.map((sess) => {
     const runner = runnerById.get(sess.runnerId);
     const pid = sess.providerSessionId;
@@ -473,9 +482,12 @@ export function enrichSessionsWithRunners(
     const codexTurnKnown = cand?.provider === 'codex' && typeof cand.desktopActive === 'boolean';
     const sessionActivityAt = staleBinding ? undefined : sess.lastActivityAtMs;
     const hasBindingFence = !staleBinding && sess.bindingStateAtMs !== undefined;
-    const candCanDriveStatus = !controlConnected && !currentTurnId && rawState !== 'releasing_control';
+    const hasControlledSibling = Boolean(pid && !controlConnected && controlledKeys.has(`${sess.runnerId}/${pid.trim().toLowerCase()}`));
+    const candCanDriveStatus = !controlConnected && !hasControlledSibling && !currentTurnId && rawState !== 'releasing_control';
     const candIsNewer = sessionActivityAt === undefined
-      ? !hasBindingFence && !isTerminalExecutionState(rawState) && !(codexTurnKnown && isAnyLiveExecutionState(rawState))
+      ? hasBindingFence
+        ? candidateAt !== undefined && candidateAt > (sess.bindingStateAtMs ?? 0)
+        : !isTerminalExecutionState(rawState) && !(codexTurnKnown && isAnyLiveExecutionState(rawState))
       : candidateAt !== undefined && (candidateAt > sessionActivityAt ||
         (codexTurnKnown && !hasBindingFence && candidateAt === sessionActivityAt && !isTerminalExecutionState(rawState)));
     const candIsTerminal = isTerminalExecutionState(candState);
@@ -600,9 +612,9 @@ export function buildAgentHubSidebarModel(params: {
       hostGenerationRank(runnerGen, candidateItem.boundSession?.hostGeneration) -
       hostGenerationRank(runnerGen, existingItem.boundSession?.hostGeneration);
     if (genDiff !== 0) return genDiff > 0;
+    if (candidateItem.controlConnected !== existingItem.controlConnected) return candidateItem.controlConnected;
     const priDiff = statusPriority(candidateItem) - statusPriority(existingItem);
     if (priDiff !== 0) return priDiff > 0;
-    if (candidateItem.controlConnected !== existingItem.controlConnected) return candidateItem.controlConnected;
     const pendingDiff = candidateItem.pendingCount - existingItem.pendingCount;
     if (pendingDiff !== 0) return pendingDiff > 0;
     const activityDiff = (candidateItem.lastActivityAtMs ?? 0) - (existingItem.lastActivityAtMs ?? 0);

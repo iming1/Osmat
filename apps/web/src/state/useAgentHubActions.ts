@@ -405,7 +405,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       }
       const ownerId = result.hubSessionId;
       if (ownerId !== hubSessionId) {
-        migrateRemoteHubIdentityState({ runnerId, fromHubSessionId: hubSessionId, toHubSessionId: ownerId, draftScope, flushDraft, migrateAttachments });
+        migrateRemoteHubIdentityState({ runnerId, fromHubSessionId: hubSessionId, toHubSessionId: ownerId, draftScope, flushDraft, migrateAttachments, overwriteIfPresent: mode === 'acquire' });
         setOptimisticPrompts(prev => migrateNativeWriterBusyPrompts(prev, runnerId, hubSessionId, ownerId));
       }
       setControlPhase(p => transitionControlFsm(p, { type: 'CMD_OK', action: mode }));

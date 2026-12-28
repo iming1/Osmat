@@ -149,6 +149,7 @@ export function migrateRemoteHubIdentityState(params: {
     fromTarget: { runnerId: string; hubSessionId: string },
     toTarget: { runnerId: string; hubSessionId: string },
   ) => void;
+  overwriteIfPresent?: boolean;
 }): boolean {
   const {
     runnerId,
@@ -158,19 +159,36 @@ export function migrateRemoteHubIdentityState(params: {
     flushDraft,
     migrateQuotes = migrateRemoteSessionQuotes,
     migrateAttachments,
+    overwriteIfPresent = false,
   } = params;
   if (!fromHubSessionId || !toHubSessionId || fromHubSessionId === toHubSessionId) return false;
-  migrateCachedRemoteSessionEvents(runnerId, fromHubSessionId, toHubSessionId);
+  migrateCachedRemoteSessionEvents(runnerId, fromHubSessionId, toHubSessionId, overwriteIfPresent);
   if (flushDraft) flushDraft();
   else flushPreReleaseSync();
   const fromDraftKey = resolveRemoteHubDraftKey(runnerId, fromHubSessionId, draftScope);
   const toDraftKey = resolveRemoteHubDraftKey(runnerId, toHubSessionId, draftScope);
+  const hasSourceDraft = Boolean(readSessionDraft(fromDraftKey));
+  const hasSourceQuotes = readRemoteSessionQuotes(fromDraftKey).length > 0;
   const hasTargetDraft = Boolean(readSessionDraft(toDraftKey));
   const hasTargetQuotes = readRemoteSessionQuotes(toDraftKey).length > 0;
-  if (!hasTargetDraft && !hasTargetQuotes) {
-    migrateSessionDraft(fromDraftKey, toDraftKey);
-    migrateSharedDraftSyncState(runnerId, fromHubSessionId, toHubSessionId, draftScope);
-    migrateQuotes(fromDraftKey, toDraftKey);
+  const preservePairedDraftAndQuotes = !overwriteIfPresent && hasSourceDraft && hasSourceQuotes;
+  if (overwriteIfPresent) {
+    if (migrateSessionDraft(fromDraftKey, toDraftKey, true)) {
+      migrateSharedDraftSyncState(runnerId, fromHubSessionId, toHubSessionId, draftScope);
+    }
+    if (migrateQuotes === migrateRemoteSessionQuotes) {
+      migrateRemoteSessionQuotes(fromDraftKey, toDraftKey, true);
+    } else {
+      migrateQuotes(fromDraftKey, toDraftKey);
+    }
+  } else if (!preservePairedDraftAndQuotes || (!hasTargetDraft && !hasTargetQuotes)) {
+    if (!hasTargetDraft) {
+      migrateSessionDraft(fromDraftKey, toDraftKey);
+      migrateSharedDraftSyncState(runnerId, fromHubSessionId, toHubSessionId, draftScope);
+    }
+    if (!hasTargetQuotes) {
+      migrateQuotes(fromDraftKey, toDraftKey);
+    }
   }
   migrateRemoteSessionPreference(runnerId, fromHubSessionId, toHubSessionId, draftScope);
   const fromAnchorToken = `::${fromHubSessionId}::`;
@@ -182,6 +200,7 @@ export function migrateRemoteHubIdentityState(params: {
       typeof anchor.id === 'string' && anchor.id.includes(fromAnchorToken)
         ? { ...anchor, id: anchor.id.replace(fromAnchorToken, () => toAnchorToken) }
         : anchor,
+    overwriteIfPresent,
   );
   migrateAttachments?.(
     { runnerId, hubSessionId: fromHubSessionId },
@@ -199,6 +218,7 @@ export function migrateCandidateHubWithDockHandoff(params: {
     fromTarget: { runnerId: string; hubSessionId: string },
     toTarget: { runnerId: string; hubSessionId: string },
   ) => void;
+  overwriteIfPresent?: boolean;
 }): boolean {
   const fromDraftKey = resolveRemoteHubDraftKey(params.runnerId, params.fromHubSessionId, params.draftScope);
   const dockHandoff = getActiveComposerDockHandoff(fromDraftKey);
