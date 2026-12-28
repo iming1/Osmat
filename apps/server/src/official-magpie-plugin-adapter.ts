@@ -10,6 +10,7 @@
  * Author: Tanner
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -87,8 +88,6 @@ export interface OfficialMagpieAcpModelsResult {
 export interface OfficialMagpieAcpInvocation {
   adapterEntryPath: string;
   baseUrl: string;
-  healthPath?: string;
-  modelsPath?: string;
   apiKey?: string;
   credentialOrigin?: string;
   cfClientId?: string;
@@ -113,17 +112,13 @@ export function resolveOfficialMagpieAdapterEntry(
   explicitPath?: string,
   dataDir?: string,
 ): string | undefined {
-  const candidates: string[] = [];
-  if (explicitPath?.trim()) candidates.push(resolve(explicitPath.trim()));
-  const envPath = process.env.OSMAT_MAGPIE_ACP_ADAPTER_PATH?.trim();
-  if (envPath) candidates.push(resolve(envPath));
-  if (dataDir?.trim()) candidates.push(join(resolve(dataDir.trim()), 'plugins', 'magpie', 'adapter.mjs'));
-  candidates.push(resolve(REPO_ROOT, '..', 'agenthub-plugins', 'plugins', 'magpie', 'adapter.mjs'));
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
+  const configured = explicitPath?.trim() || process.env.OSMAT_MAGPIE_ACP_ADAPTER_PATH?.trim();
+  const candidate = configured
+    ? resolve(configured)
+    : dataDir?.trim()
+      ? join(resolve(dataDir.trim()), 'plugins', 'magpie', 'adapter.mjs')
+      : resolve(REPO_ROOT, '..', 'agenthub-plugins', 'plugins', 'magpie', 'adapter.mjs');
+  return existsSync(candidate) ? candidate : undefined;
 }
 
 function sendOfficialAdapterError(res: ServerResponse, err: unknown): void {
@@ -196,16 +191,19 @@ function joinGatewayUrl(baseUrl: string, suffix: string): string {
 
 interface LoopbackRelayHandle {
   baseUrl: string;
+  token: string;
   close(): Promise<void>;
 }
 
 async function startReadOnlyFetchRelay(options: {
   targetBaseUrl: string;
   fetchImpl: typeof fetch;
+  apiKey: string;
   cfClientId?: string;
   cfClientSecret?: string;
 }): Promise<LoopbackRelayHandle> {
-  const normalizedTarget = options.targetBaseUrl.replace(/\/+$/, '');
+  const token = randomUUID();
+  const controller = new AbortController();
   const server = createServer((req, res) => {
     const method = (req.method ?? 'GET').toUpperCase();
     if (method !== 'GET') {
@@ -213,14 +211,15 @@ async function startReadOnlyFetchRelay(options: {
       res.end(JSON.stringify({ error: 'read_only_get_required' }));
       return;
     }
-    const reqPath = req.url || '/';
-    const upstreamUrl = `${normalizedTarget}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}`;
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (typeof req.headers.authorization === 'string' && req.headers.authorization) {
-      headers.Authorization = req.headers.authorization;
+    if (req.headers.authorization !== `Bearer ${token}` || (req.url !== '/api/hello' && req.url !== '/v1/models')) {
+      res.writeHead(403).end();
+      return;
     }
-    if (typeof req.headers['x-api-key'] === 'string' && req.headers['x-api-key']) {
-      headers['x-api-key'] = req.headers['x-api-key'];
+    const upstreamUrl = joinGatewayUrl(options.targetBaseUrl, req.url);
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (options.apiKey) {
+      headers.Authorization = `Bearer ${options.apiKey}`;
+      headers['x-api-key'] = options.apiKey;
     }
     if (options.cfClientId && options.cfClientSecret) {
       headers['CF-Access-Client-Id'] = options.cfClientId;
@@ -228,7 +227,7 @@ async function startReadOnlyFetchRelay(options: {
     }
 
     void options
-      .fetchImpl(upstreamUrl, { method: 'GET', headers })
+      .fetchImpl(upstreamUrl, { method: 'GET', headers, redirect: 'error', signal: controller.signal })
       .then(async (upstreamRes) => {
         const text = await upstreamRes.text();
         res.writeHead(upstreamRes.status, {
@@ -254,9 +253,12 @@ async function startReadOnlyFetchRelay(options: {
   const addr = server.address() as AddressInfo;
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
+    token,
     close: () =>
       new Promise<void>((resolveClose) => {
+        controller.abort();
         server.close(() => resolveClose());
+        server.closeAllConnections();
       }),
   };
 }
@@ -292,6 +294,7 @@ export async function invokeOfficialMagpieAcp(
     relay = await startReadOnlyFetchRelay({
       targetBaseUrl: normalizedBaseUrl,
       fetchImpl: invocation.fetchImpl ?? createProxyAwareServerFetch(),
+      apiKey: safeApiKey,
       cfClientId: safeCfId,
       cfClientSecret: safeCfSecret,
     });
@@ -299,8 +302,6 @@ export async function invokeOfficialMagpieAcp(
 
   const effectiveBaseUrl = relay ? relay.baseUrl : normalizedBaseUrl;
   const effectiveOrigin = extractOrigin(effectiveBaseUrl);
-  const healthPath = invocation.healthPath || '/api/hello';
-  const modelsPath = invocation.modelsPath || '/v1/models';
   const timeoutMs = Math.max(500, Math.min(15_000, invocation.timeoutMs ?? DEFAULT_ACP_TIMEOUT_MS));
 
   const env: NodeJS.ProcessEnv = {
@@ -308,10 +309,10 @@ export async function invokeOfficialMagpieAcp(
     NODE_ENV: process.env.NODE_ENV,
     MAGPIE_ENABLED: '1',
     MAGPIE_BASE_URL: effectiveBaseUrl,
-    MAGPIE_HEALTH_URL: joinGatewayUrl(effectiveBaseUrl, healthPath),
-    MAGPIE_MODELS_URL: joinGatewayUrl(effectiveBaseUrl, modelsPath),
-    MAGPIE_CREDENTIAL_ORIGIN: safeApiKey ? effectiveOrigin : '',
-    MAGPIE_API_KEY: safeApiKey,
+    MAGPIE_HEALTH_URL: joinGatewayUrl(effectiveBaseUrl, '/api/hello'),
+    MAGPIE_MODELS_URL: joinGatewayUrl(effectiveBaseUrl, '/v1/models'),
+    MAGPIE_CREDENTIAL_ORIGIN: relay || safeApiKey ? effectiveOrigin : '',
+    MAGPIE_API_KEY: relay?.token ?? safeApiKey,
     MAGPIE_TIMEOUT_MS: String(Math.min(timeoutMs, 5_000)),
   };
 
@@ -326,7 +327,6 @@ export async function invokeOfficialMagpieAcp(
       const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
       let nextId = 1;
       let settled = false;
-      let stderrText = '';
 
       const cleanup = () => {
         clearTimeout(timer);
@@ -381,9 +381,8 @@ export async function invokeOfficialMagpieAcp(
         }
       });
 
-      child.stderr.on('data', (chunk: Buffer) => {
-        if (stderrText.length < 2048) stderrText += chunk.toString('utf8');
-      });
+      child.stderr.resume();
+      child.stdin.on('error', () => failAll(new MagpieCloudError(502, 'MAGPIE_ACP_EXITED', 'ACP input closed')));
 
       child.on('error', (err) => {
         failAll(new MagpieCloudError(503, 'MAGPIE_ACP_SPAWN_FAILED', err.message));
@@ -391,7 +390,7 @@ export async function invokeOfficialMagpieAcp(
 
       child.on('exit', (code, signal) => {
         if (!settled && pending.size > 0) {
-          const detail = stderrText.trim() || `exit code ${code ?? 'null'} signal ${signal ?? 'none'}`;
+          const detail = `exit code ${code ?? 'null'} signal ${signal ?? 'none'}`;
           failAll(new MagpieCloudError(502, 'MAGPIE_ACP_EXITED', `Official Magpie ACP process exited unexpectedly: ${detail}`));
         }
       });
@@ -540,7 +539,6 @@ export function createOfficialMagpiePluginAdapter(
         adapterEntryPath: resolveEntryPath(),
         baseUrl: validation.normalizedBaseUrl,
         apiKey: targetKey,
-        credentialOrigin: targetKey ? extractOrigin(validation.normalizedBaseUrl) : '',
         cfClientId: targetCfId,
         cfClientSecret: targetCfSecret,
         methods: ['agenthub/probe', 'agenthub/models'],
@@ -612,7 +610,6 @@ export function createOfficialMagpiePluginAdapter(
         adapterEntryPath: resolveEntryPath(),
         baseUrl: validation.normalizedBaseUrl,
         apiKey: eff.apiKey,
-        credentialOrigin: eff.apiKey ? extractOrigin(validation.normalizedBaseUrl) : '',
         cfClientId: eff.cfClientId,
         cfClientSecret: eff.cfClientSecret,
         methods: ['agenthub/models'],

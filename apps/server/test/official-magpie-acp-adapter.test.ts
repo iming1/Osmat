@@ -139,6 +139,40 @@ describe('@osmat/server official P2 Magpie ACP adapter & lifecycle selection', (
     });
   });
 
+  it('keeps CF-only credentials on the configured origin and does not forward the relay token', async () => {
+    const dataDir = makeDir('osmat-cf-only-');
+    expect(resolveOfficialMagpieAdapterEntry(join(dataDir, 'missing.mjs'))).toBeUndefined();
+    const requests: Array<{ headers: Headers; redirect?: RequestRedirect }> = [];
+    const server = createOsmatServer({
+      port: 0, dataDir, workspaceDir: makeDir('osmat-cf-ws-'),
+      magpieAdapterMode: 'official-acp',
+      magpieOfficialAdapterPath: resolveAdapterEntry(),
+      autoStartRunner: false, skipAdbProbe: true,
+      fetchImpl: async (_, init) => {
+        requests.push({ headers: new Headers(init?.headers), redirect: init?.redirect });
+        return Response.json({ data: [{ id: 'test-model' }] });
+      },
+    });
+    servers.push(server);
+    const { url } = await server.start(0, '127.0.0.1');
+    server.magpieLifecycle.install({ enabled: true });
+    const endpoint = `${url}/v1/plugins/magpie`;
+    const config = await fetch(`${endpoint}/config`, {
+      method: 'PATCH', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        enabled: true, reusePrimaryEndpoint: false, baseUrl: 'https://gw.example.com',
+        cfClientId: 'test-id', cfClientSecret: 'test-secret',
+      }),
+    });
+    expect(config.status).toBe(200);
+    expect((await fetch(`${endpoint}/models`)).status).toBe(200);
+    const request = requests.at(-1);
+    expect(request?.redirect).toBe('error');
+    expect(request?.headers.get('CF-Access-Client-Secret')).toBe('test-secret');
+    expect(request?.headers.has('Authorization')).toBe(false);
+    expect(request?.headers.has('x-api-key')).toBe(false);
+  });
+
   it('defaults MagpiePluginLifecycleHost to builtin-magpie fallback when adapterMode is omitted', () => {
     const dataDir = makeDir('osmat-builtin-mp-data-');
     const wsDir = makeDir('osmat-builtin-mp-ws-');

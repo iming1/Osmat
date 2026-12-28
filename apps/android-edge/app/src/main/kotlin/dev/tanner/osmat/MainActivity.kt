@@ -646,7 +646,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun resolveActiveWebViewUrl(): String? = if (Looper.myLooper() == Looper.getMainLooper()) {
-        webView?.url ?: currentMainFrameUrl
+        webView?.url
     } else {
         val ref = AtomicReference<String?>(null)
         val latch = CountDownLatch(1)
@@ -654,12 +654,12 @@ class MainActivity : FragmentActivity() {
             ref.set(webView?.url)
             latch.countDown()
         }
-        if (latch.await(400L, TimeUnit.MILLISECONDS)) ref.get() ?: currentMainFrameUrl else currentMainFrameUrl
+        if (latch.await(400L, TimeUnit.MILLISECONDS)) ref.get() else null
     }
 
     internal fun retryWorkbenchLoadFromBridge(): Boolean {
         if (isFinishing || isDestroyed) return false
-        val activeUrl = resolveActiveWebViewUrl()
+        val activeUrl = resolveActiveWebViewUrl() ?: currentMainFrameUrl
         val service = keepAliveService
         val boundPort = service?.boundPort ?: 0
         if (!WebViewRecoveryHelper.isRetryAllowedOrigin(activeUrl, loadedLoopbackPort, boundPort)) return false
