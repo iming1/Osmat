@@ -18,15 +18,15 @@ import {
   validateJsonArray, validatePlainJsonObject,
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
-import { clearCleanSqliteClose, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
-export { closeSqliteWithWalTruncate } from './sqlite-quick-check.js';
 import { extractEntryContent, tokenizeForFts } from './product-sqlite-search.js';
+import { clearCleanSqliteClose, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export {
   buildFtsMatchQuery, buildSessionSearchPlan, escapeLikePattern, extractEntryContent, extractRawSnippet,
   requiresLikeFallback, rowToFtsSearchHit, rowToLikeSearchHit, tokenizeForFts,
   type SessionSearchHit, type SessionSearchPlan,
 } from './product-sqlite-search.js';
+export { closeSqliteWithWalTruncate } from './sqlite-quick-check.js';
 
 export interface SqliteStatementLike {
   run: (...params: unknown[]) => { changes?: number | bigint; lastInsertRowid?: number | bigint };
