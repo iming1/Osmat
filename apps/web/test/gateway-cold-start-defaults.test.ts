@@ -172,6 +172,9 @@ vi.mock('../src/lib/platformGateway', async (importOriginal) => {
 });
 
 import { DEFAULT_PRODUCT_SETTINGS, fetchProductBootstrap } from '../src/state/productApiClient';
+import { LS_PRODUCT_KEYS } from '../src/state/productAndroidBridge';
+import { usePromptSnippets } from '../src/state/promptSnippetsStore';
+import { clearPlatformTenantCaches } from '../src/lib/platformCacheReset';
 import { resolveInitialProductBootDefaults, useProductStore } from '../src/state/useProductStore';
 import {
   changedEndpoint,
@@ -223,6 +226,7 @@ function installFakeWindow(origin: string, search = '') {
     clear: () => { storage.clear(); },
   };
   vi.stubGlobal('window', fakeWindow);
+  Object.assign(fakeWindow, { localStorage: fakeLocalStorage });
   vi.stubGlobal('localStorage', fakeLocalStorage);
   vi.stubGlobal('navigator', { onLine: true });
   return { loc, history, storage };
@@ -244,6 +248,24 @@ describe('gateway cold-start synchronous defaults', () => {
     while (harnesses.length) cleanupHarness(harnesses.pop()!);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('restores local folders and snippets without inheriting server credentials, then clears on sign-out', async () => {
+    const { storage } = installFakeWindow('https://gateway.example.invalid');
+    storage.set(LS_PRODUCT_KEYS.settings, JSON.stringify({
+      upstreamApiKey: 'test-only',
+      sessionGroups: [{ id: 'group1', name: 'Work' }],
+      promptSnippets: [{ id: 'snippet1', title: 'Review', body: 'Review the draft' }],
+    }));
+    const boot = await fetchProductBootstrap();
+    expect(boot.settings.sessionGroups?.map(group => group.name)).toEqual(['Work']);
+    expect(boot.settings.upstreamApiKey).toBe('');
+    const harness = createHookHarness();
+    harnesses.push(harness);
+    expect(renderHook(harness, usePromptSnippets).map(snippet => snippet.title)).toEqual(['Review']);
+    clearPlatformTenantCaches();
+    expect(renderHook(harness, usePromptSnippets)).toEqual([]);
+    expect((await fetchProductBootstrap()).settings.sessionGroups).toEqual([]);
   });
 
   it('synchronously initializes gateway defaults in useProductStore before bootstrap resolves', async () => {

@@ -328,7 +328,11 @@ describe('Welcome setup banner and no_model error recovery', () => {
 
     const confirmed = { lastSyncedAt: 42, fromCache: false, snapshotPartial: false };
     expect(deriveWelcomeGatewayBannerState(false, { ...confirmed, loading: false, error: 'boom', runners: [], onlineRunners: [] })).toEqual({ kind: 'none' });
-    expect(deriveWelcomeGatewayBannerState(true, { ...confirmed, loading: true, error: 'boom', runners: [], onlineRunners: [] })).toEqual({ kind: 'none' });
+    expect(deriveWelcomeGatewayBannerState(true, { ...confirmed, loading: true, error: '', runners: [], onlineRunners: [] })).toEqual({ kind: 'none' });
+    expect(deriveWelcomeGatewayBannerState(true, { ...confirmed, loading: true, error: 'boom', runners: [], onlineRunners: [] })).toEqual({
+      kind: 'gateway-retrying',
+      error: 'boom',
+    });
     expect(deriveWelcomeGatewayBannerState(true, { ...confirmed, loading: false, error: '502 Bad Gateway', runners: [], onlineRunners: [] })).toEqual({
       kind: 'gateway-error',
       error: '502 Bad Gateway',
@@ -396,9 +400,25 @@ describe('Welcome setup banner and no_model error recovery', () => {
     expect(errZh).toContain('welcome-gateway-banner');
     expect(errZh).toContain('网关连接异常');
     expect(errZh).not.toContain('绑定电脑设备');
+    expect(errZh).not.toContain('aria-busy="true"');
+    expect(errZh).not.toContain('aria-disabled="true"');
     const errEn = renderGatewayWelcome('en', { error: 'Network offline', runners: [], onlineRunners: [] });
     expect(errEn).toContain('Gateway connection failed');
     expect(errEn).not.toContain('No paired workstation');
+
+    // (a2) Gateway retrying state keeps button mounted with inline busy semantics and no native disabled
+    const retryingZh = renderGatewayWelcome('zh', { loading: true, error: 'Network offline', runners: [], onlineRunners: [] });
+    expect(retryingZh).toContain('welcome-gateway-banner');
+    expect(retryingZh).toContain('网关连接异常 · 正在重试同步…');
+    expect(retryingZh).toContain('aria-busy="true"');
+    expect(retryingZh).toContain('aria-disabled="true"');
+    expect(retryingZh).toContain('aria-live="polite"');
+    expect(retryingZh).not.toMatch(/<button[^>]*welcome-gateway-banner[^>]*\sdisabled(?:=|\s|>)/);
+    const retryingEn = renderGatewayWelcome('en', { loading: true, error: 'Network offline', runners: [], onlineRunners: [] });
+    expect(retryingEn).toContain('Gateway connection failed · Retrying…');
+    expect(retryingEn).toContain('aria-busy="true"');
+    expect(retryingEn).toContain('aria-disabled="true"');
+    expect(retryingEn).not.toMatch(/<button[^>]*welcome-gateway-banner[^>]*\sdisabled(?:=|\s|>)/);
 
     // (b) Paired workstations offline state (zh & en)
     const offlineZh = renderGatewayWelcome('zh', { runners: [runner, runner], onlineRunners: [] });
@@ -470,6 +490,15 @@ describe('Welcome setup banner and no_model error recovery', () => {
     const onOpenWorkstationSettings = vi.fn();
     const onOpenModelSettings = vi.fn();
     const openFallbackSettings = vi.fn();
+
+    runWelcomeGatewayBannerAction(
+      { kind: 'gateway-retrying', error: 'timeout' },
+      { refreshSnapshot, onOpenWorkstationSettings, onOpenModelSettings, openFallbackSettings },
+    );
+    expect(refreshSnapshot).not.toHaveBeenCalled();
+    expect(onOpenWorkstationSettings).not.toHaveBeenCalled();
+    expect(onOpenModelSettings).not.toHaveBeenCalled();
+    expect(openFallbackSettings).not.toHaveBeenCalled();
 
     runWelcomeGatewayBannerAction(
       { kind: 'gateway-error', error: 'timeout' },

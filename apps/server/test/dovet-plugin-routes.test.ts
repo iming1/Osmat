@@ -493,6 +493,13 @@ describe('@osmat/server /v1/plugins/dovet/* & Osma native Dovet tools', () => {
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
+    const enableRes = await fetch(`${url}/v1/plugins/dovet/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(enableRes.status).toBe(200);
+
     const emptyProbe = await fetch(`${url}/v1/plugins/dovet/probe`, {
       method: 'POST',
       headers: JSON_HEADERS,

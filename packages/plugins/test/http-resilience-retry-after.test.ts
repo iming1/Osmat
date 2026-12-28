@@ -2,11 +2,12 @@
  * Unit tests for isomorphic RFC 9110 `parseRetryAfterMs` and `computeRetryDelayMs` (`http-resilience-retry-after.test.ts`).
  * Author: Tanner
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computeRetryDelayMs,
   DEFAULT_RETRY_AFTER_CAP_MS,
   describeFetchError,
+  fetchWithIdempotentRetry,
   parseRetryAfterMs,
 } from '../src/http-resilience.js';
 
@@ -80,5 +81,146 @@ describe('describeFetchError truncated gzip & stream drop classification', () =>
       retryable: false,
       timedOut: false,
     });
+  });
+});
+
+describe('fetchWithIdempotentRetry Retry-After budget and cap enforcement', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function spyRetryDelays(): number[] {
+    const recordedDelaysMs: number[] = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof ms === 'number') recordedDelaysMs.push(ms);
+      queueMicrotask(() => fn(...args));
+      return { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    return recordedDelaysMs;
+  }
+
+  it('returns 429 immediately without sleeping when Retry-After: 60 exceeds timeoutMs: 4000', async () => {
+    const recordedDelaysMs = spyRetryDelays();
+    let fetchCalls = 0;
+
+    const res = await fetchWithIdempotentRetry({
+      url: 'https://magpie.example.com/v1/magpie/usage',
+      init: { method: 'GET' },
+      timeoutMs: 4_000,
+      maxRetries: 1,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify({ error: 'rate_limited' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '60' },
+        });
+      }) as typeof fetch,
+    });
+
+    expect(res.status).toBe(429);
+    expect(fetchCalls).toBe(1);
+    expect(recordedDelaysMs).toEqual([]);
+    await expect(res.json()).resolves.toEqual({ error: 'rate_limited' });
+  });
+
+  it('returns 503 immediately when Retry-After exceeds the 10000ms max retry wait cap even with large timeoutMs', async () => {
+    const recordedDelaysMs = spyRetryDelays();
+    let fetchCalls = 0;
+
+    const res = await fetchWithIdempotentRetry({
+      url: 'https://magpie.example.com/v1/magpie/quotas/cards',
+      init: { method: 'GET' },
+      timeoutMs: 30_000,
+      maxRetries: 1,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify({ error: 'overloaded' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '15' },
+        });
+      }) as typeof fetch,
+    });
+
+    expect(res.status).toBe(503);
+    expect(fetchCalls).toBe(1);
+    expect(recordedDelaysMs).toEqual([]);
+    await expect(res.json()).resolves.toEqual({ error: 'overloaded' });
+  });
+
+  it('returns 429 immediately when Retry-After is <= 10000ms but exceeds remaining timeoutMs budget, including HTTP-date', async () => {
+    const recordedDelaysMs = spyRetryDelays();
+    let numericCalls = 0;
+
+    const numericRes = await fetchWithIdempotentRetry({
+      url: 'https://magpie.example.com/v1/magpie/accounts',
+      init: { method: 'GET' },
+      timeoutMs: 4_000,
+      maxRetries: 1,
+      fetchImpl: (async () => {
+        numericCalls += 1;
+        return new Response('slow down', {
+          status: 429,
+          headers: { 'Retry-After': '5' },
+        });
+      }) as typeof fetch,
+    });
+
+    expect(numericRes.status).toBe(429);
+    expect(numericCalls).toBe(1);
+    expect(recordedDelaysMs).toEqual([]);
+
+    let dateCalls = 0;
+    const futureDate = new Date(Date.now() + 60_000).toUTCString();
+    const dateRes = await fetchWithIdempotentRetry({
+      url: 'https://magpie.example.com/v1/magpie/accounts',
+      init: { method: 'GET' },
+      timeoutMs: 4_000,
+      maxRetries: 1,
+      fetchImpl: (async () => {
+        dateCalls += 1;
+        return new Response('slow down', {
+          status: 429,
+          headers: { 'Retry-After': futureDate },
+        });
+      }) as typeof fetch,
+    });
+
+    expect(dateRes.status).toBe(429);
+    expect(dateCalls).toBe(1);
+    expect(recordedDelaysMs).toEqual([]);
+  });
+
+  it('still retries once after bounded delay when short Retry-After fits within timeoutMs and 10000ms cap', async () => {
+    const recordedDelaysMs = spyRetryDelays();
+    let fetchCalls = 0;
+
+    const res = await fetchWithIdempotentRetry({
+      url: 'https://magpie.example.com/v1/magpie/statusline',
+      init: { method: 'GET' },
+      timeoutMs: 5_000,
+      maxRetries: 1,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          return new Response(JSON.stringify({ error: 'busy' }), {
+            status: 429,
+            headers: { 'Content-Type': 'application/json', 'Retry-After': '1' },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+
+    expect(res.status).toBe(200);
+    expect(fetchCalls).toBe(2);
+    expect(recordedDelaysMs).toEqual([1_000]);
+    await expect(res.json()).resolves.toEqual({ ok: true });
   });
 });
