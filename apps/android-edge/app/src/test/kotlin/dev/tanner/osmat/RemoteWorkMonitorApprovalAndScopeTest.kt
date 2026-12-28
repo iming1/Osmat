@@ -490,7 +490,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
                                "tool_name":"bash","command_preview":"npm test"}]}}],
                               "sessions":[{"runner_id":"pc","binding":{"hub_session_id":"hub","current_turn_id":"t1",
                               "host_generation":"g1","execution_state":"awaiting_permission"}}]}"""
-                            200 to RemoteWorkMonitor.reconcile(requested, snapshot)
+                            RemoteWorkMonitor.GatewayPollResult(200, RemoteWorkMonitor.reconcile(requested, snapshot))
                         }
                         2 -> throw IllegalStateException("transient poll failure")
                         else -> {
@@ -499,7 +499,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
                                "tool_name":"bash","command_preview":"npm run build"}]}}],
                               "sessions":[{"runner_id":"pc","binding":{"hub_session_id":"hub","current_turn_id":"t1",
                               "host_generation":"g1","execution_state":"awaiting_permission"}}]}"""
-                            200 to RemoteWorkMonitor.reconcile(requested, snapshot)
+                            RemoteWorkMonitor.GatewayPollResult(200, RemoteWorkMonitor.reconcile(requested, snapshot))
                         }
                     }
                 },
@@ -581,7 +581,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
                 pollGateway = { _, requested ->
                     pollCalls++
                     val payload = if (pollCalls == 1) releasingSnapshot else settledSnapshot
-                    200 to RemoteWorkMonitor.reconcile(requested, payload)
+                    RemoteWorkMonitor.GatewayPollResult(200, RemoteWorkMonitor.reconcile(requested, payload))
                 },
             )
 
