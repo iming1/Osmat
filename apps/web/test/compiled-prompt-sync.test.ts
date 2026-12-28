@@ -167,6 +167,28 @@ describe('useCompiledPromptSync', () => {
     expect(renderHook({ ...base, bootstrapped: true, activeSessionId: 'sess-b', activeLeafId: 'leaf-b1' }).compiledPrompt?.stablePrefixHash).toBe('hash-b');
   });
 
+  it('keeps paged history cold until requested, then follows branch and session changes', async () => {
+    compileProductPromptMock.mockResolvedValue(makePrompt('preview', 6804, 781));
+    const base = makeBaseParams({ bootstrapped: true });
+    const paged = { ...base, activeSessionId: 'long', deferInitialPreview: true };
+    renderHook(base);
+    renderHook(paged);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(compileProductPromptMock).not.toHaveBeenCalled();
+
+    await renderHook(paged).refreshCompiledPrompt();
+    expect(renderHook(paged).compiledPrompt?.stablePrefixHash).toBe('preview');
+    renderHook({ ...paged, activeLeafId: 'another-leaf' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(compileProductPromptMock).toHaveBeenCalledTimes(2);
+    renderHook({ ...paged, activeSessionId: 'another-long' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(compileProductPromptMock).toHaveBeenCalledTimes(2);
+    renderHook(base);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(compileProductPromptMock).toHaveBeenCalledTimes(3);
+  });
+
   it('drops stale in-flight compile results after resetCompiledPrompt (e.g. gateway URL change)', async () => {
     const stale = Promise.withResolvers<CompiledSystemPrompt>();
     compileProductPromptMock.mockReturnValueOnce(stale.promise);

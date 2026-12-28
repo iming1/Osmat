@@ -37,7 +37,8 @@ describe('Osmat v2.7.5 — Session Rendering, Sync Safety & UI Whitespace Cleanu
     }, createElement(LiveTurnProgress, { items: [{ ...task, background }], isTurnExecuting: true })));
     expect(render(true)).toContain('正在后台执行命令');
     expect(render(true)).not.toContain('JAVA_HOME');
-    expect(render(false)).toContain('正在执行命令');
+    expect(render(false)).toContain('运行 Bash');
+    expect(render(false)).not.toContain('JAVA_HOME');
     expect(render(false)).not.toContain('Running');
   });
 

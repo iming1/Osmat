@@ -178,6 +178,7 @@ vi.mock('../src/lib/agenthubRemoteClient', async (importOriginal) => {
 });
 
 import { useAgentHubStore } from '../src/state/useAgentHubStore';
+import { clearCachedRemoteSessionEvents, setCachedRemoteSessionEvents } from '../src/state/agentHubPreload';
 import {
   deriveGatewayPhase,
   readCachedAgentHubSnapshot,
@@ -293,6 +294,7 @@ function seedColdCache(cachedAt: number, cursor = 500) {
 describe('useAgentHubStore cold-cache refresh when SSE connects before live snapshot', () => {
   afterEach(() => {
     reactHarness.reset();
+    clearCachedRemoteSessionEvents();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     streamSpy.afterCursors = [];
@@ -303,6 +305,90 @@ describe('useAgentHubStore cold-cache refresh when SSE connects before live snap
     preloaderSpy.clear.mockClear();
     preloaderSpy.resync.mockClear();
     preloaderSpy.accept.mockClear();
+  });
+
+  it('reuses a just-finished history preload on first selection, but still refreshes on demand', async () => {
+    setupBrowserGlobals();
+    const live = makeUnchangedSnapshotPayload(500);
+    const binding = { ...live.sessions[0]!.binding, provider_session_id: 'provider-1' };
+    const frame = { runner_id: 'pc', cursor: 500, payload: { type: 'event', event: {
+      kind: 'history/snapshot', hub_session_id: 'hub-1', raw: { params: { items: [
+        { kind: 'message', role: 'assistant', text: 'preloaded reply', turn_id: 'turn-1' },
+      ] } },
+    } } };
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/sessions/pc/hub-1')) {
+        reads++;
+        return Response.json({ binding, cursor: 500, commands: [] });
+      }
+      if (url.includes('/events?')) return Response.json({ events: [frame] });
+      return Response.json({ ...live, sessions: [{ ...live.sessions[0], binding }] });
+    }));
+    const mounted = reactHarness.mount(() => useAgentHubStore({ ...BASE_SETTINGS, onToast: vi.fn() }));
+    await vi.waitFor(() => expect(mounted.get().sessions[0]?.providerSessionId).toBe('provider-1'));
+    setCachedRemoteSessionEvents('pc', 'hub-1', [frame], 500, {
+      cursorMeta: { cursor: 500, lastPolledGlobalCursor: 500 },
+      bindingSnapshot: { runnerId: 'pc', binding, requestedAt: Date.now(), cursor: 500 },
+    });
+    mounted.get().selectRemoteSession('pc', 'hub-1');
+    await vi.waitFor(() => expect(mounted.get().activeItems[0]?.text).toBe('preloaded reply'));
+    expect(reads).toBe(0);
+    await mounted.get().refreshActiveHistory(true);
+    expect(reads).toBe(1);
+  });
+
+  it.each([false, true])('waits for slow connect before reading once (leave and return: %s)', async (reopen) => {
+    setupBrowserGlobals();
+    const live = makeUnchangedSnapshotPayload();
+    const connect = Promise.withResolvers<Response>();
+    const calls: string[] = [];
+    let hubId = '';
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'https://osmat.test');
+      if (url.pathname.endsWith('/commands')) {
+        calls.push('connect');
+        hubId = JSON.parse(String(init?.body)).hub_session_id;
+        return connect.promise;
+      }
+      if (hubId && url.pathname.endsWith(`/sessions/pc/${hubId}`)) {
+        calls.push('detail');
+        return Response.json({ cursor: 501, commands: [], binding: { hub_session_id: hubId, provider_session_id: 'slow' }, resume: { transcript: null } });
+      }
+      if (url.pathname.endsWith('/events') && url.searchParams.get('hub') === hubId) {
+        calls.push('history');
+        return Response.json({ events: [{ cursor: 501, runner_id: 'pc', payload: { type: 'event', event: {
+          hub_session_id: hubId, kind: 'history/snapshot', raw: { params: { items: [{ kind: 'message', role: 'assistant', text: 'first read' }] } },
+        } } }] });
+      }
+      return Response.json(live);
+    }));
+    const mounted = reactHarness.mount(() => useAgentHubStore({ ...BASE_SETTINGS, onToast: vi.fn() }));
+    await vi.waitFor(() => expect(mounted.get().runners[0]?.online).toBe(true));
+    vi.useFakeTimers();
+    try {
+      const pending = mounted.get().resumeCandidate(mounted.get().runners[0]!, {
+        provider: 'codex', providerSessionId: 'slow', title: 'Slow', workspacePath: 'ws-1', resumable: false,
+      }, { onOptimisticOpen: mounted.get().selectRemoteSession });
+      if (reopen) {
+        await vi.advanceTimersByTimeAsync(100);
+        mounted.get().clearRemoteTarget();
+        await vi.advanceTimersByTimeAsync(100);
+        mounted.get().selectRemoteSession('pc', hubId);
+      }
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(mounted.get().loadingHistory).toBe(true);
+      expect(calls).toEqual(['connect']);
+      connect.resolve(Response.json({ hub_session_id: hubId, receipt: { status: 'succeeded' } }));
+      await pending;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toEqual(['connect', 'detail', 'history']);
+      expect(mounted.get().activeItems.map(item => item.text)).toEqual(['first read']);
+      expect(mounted.get().loadingHistory).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps fromCache true on SSE connect until an unchanged live snapshot commits and refreshes cachedAt', async () => {

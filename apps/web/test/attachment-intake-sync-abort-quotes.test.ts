@@ -95,7 +95,8 @@ vi.mock('../src/utils/useAccessibleOverlay', () => ({
   useComboboxAria: () => ({ inputProps: {}, listboxProps: {}, getOptionProps: () => ({}) }),
   buildMenuContainerProps: () => ({}),
 }));
-vi.mock('../src/utils/useImeCompositionGuard', () => ({
+vi.mock('../src/utils/useImeCompositionGuard', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/utils/useImeCompositionGuard')>(),
   useImeCompositionGuard: () => ({
     isComposing: () => false,
     reset: vi.fn(),

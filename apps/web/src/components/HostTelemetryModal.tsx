@@ -21,6 +21,7 @@ export interface HostTelemetryModalProps {
   remoteDesktop?: RemoteDesktopStore;
   onOpenAgentHubRunner?: () => void;
   onOpenSettingsHost?: () => void;
+  onBindWorkstation?: () => void;
 }
 
 export function HostTelemetryModal({
@@ -31,6 +32,7 @@ export function HostTelemetryModal({
   remoteDesktop,
   onOpenAgentHubRunner,
   onOpenSettingsHost,
+  onBindWorkstation,
 }: HostTelemetryModalProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
@@ -63,14 +65,7 @@ export function HostTelemetryModal({
             <span className="ctx-nav-tile" aria-hidden="true">
               <IconMonitor size={16} />
             </span>
-            <div className="host-telemetry-dialog-titles">
-              <h2 id={titleId}>{isEn ? 'PC & Workstation Status' : '本机电脑与工作站状态'}</h2>
-              <p>
-                {isEn
-                  ? 'Live CPU, memory, storage, Windows UIA & osmat-runner controls'
-                  : '实时查看 CPU、内存、磁盘负载，管理窗口巡检、远程操控与 osmat-runner'}
-              </p>
-            </div>
+            <h2 id={titleId}>{isEn ? 'Workstation status' : '工作站状态'}</h2>
           </div>
           <div className="host-telemetry-dialog-head-actions">
             {onOpenSettingsHost ? (
@@ -106,6 +101,7 @@ export function HostTelemetryModal({
             remoteDesktop={remoteDesktop}
             variant="spacious"
             onBeforeNavigate={onClose}
+            onBindWorkstation={onBindWorkstation}
             onOpenAgentHubRunner={
               onOpenAgentHubRunner
                 ? () => {

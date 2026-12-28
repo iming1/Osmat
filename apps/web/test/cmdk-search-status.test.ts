@@ -85,6 +85,7 @@ vi.mock('react', async () => {
     },
     useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
     useMemo: <T,>(fn: () => T) => fn(),
+    useContext: () => new Set<string>(),
     useId: () => 'cmdk-test-id',
     useEffect: scheduleEffect,
     useLayoutEffect: scheduleEffect,
@@ -215,9 +216,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 function createDeferred<T>() {
@@ -230,11 +229,11 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function mountPalette(store: OsmatProductStore) {
+function mountPalette(store: OsmatProductStore, isMobile = false) {
   const h = createHookHarness();
   const render = () => {
     const tree = renderWithHarness(h, () =>
-      CommandPaletteModal({ store, themeMode: 'light', onToggleQuickTheme: () => {} }),
+      CommandPaletteModal({ store, isMobile, themeMode: 'light', onToggleQuickTheme: () => {} }),
     );
     const root = buildTree(tree)!;
     flushEffects(h);
@@ -259,6 +258,26 @@ describe('CommandPaletteModal cross-session search loading & error states', () =
     vi.useRealTimers();
     vi.unstubAllGlobals();
     globalThis.fetch = originalFetch;
+  });
+
+  it('keeps the whole mobile catalog reachable in recency order without opening the keyboard', () => {
+    setupFakeEnv();
+    const sessions = Array.from({ length: 116 }, (_, index) => ({
+      sessionId: String(index), title: `Chat #${index}#`, modelId: 'model', updatedAt: new Date(index * 1000).toISOString(),
+    })) as OsmatProductStore['sessions'];
+    const { h, renderSettled } = mountPalette(makeStore({ sessions }), true);
+    const root = renderSettled();
+    const first = findNode(root, node => node.props.role === 'option')!;
+    expect(first.textContent).toContain('Chat #115#');
+    expect(first.props['aria-setsize']).toBe(116);
+    expect(findNode(root, node => node.tagName === 'INPUT')?.props.autoFocus).toBe(false);
+    expect(root.textContent).not.toContain('Chat #0#');
+    for (let page = 0; page < 2; page++) {
+      const list = findNode(renderSettled(), node => node.props.role === 'listbox')!;
+      (list.props.onScroll as (event: unknown) => void)({ currentTarget: { scrollTop: 800, clientHeight: 400, scrollHeight: 1200 } });
+    }
+    expect(renderSettled().textContent).toContain('Chat #0#');
+    unmountHarness(h);
   });
 
   it('shows loading state during debounce and pending fetch, and empty state only after settled zero matches', async () => {

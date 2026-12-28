@@ -32,7 +32,8 @@ import {
 import type { OsmatProductStore } from '../types/product';
 import { CdsSelect, type CdsSelectOption } from './CdsSelect';
 import { GenerationParamsFields } from './GenerationParamsFields';
-import { IconAlertFence, IconArrowLeft, IconCheck, IconEye, IconEyeOff, IconPlug, IconRefresh } from './Icons';
+import { IconAlertFence, IconCheck, IconEye, IconEyeOff, IconPlug, IconRefresh } from './Icons';
+import { DetailTitle } from './DetailTitle';
 import { ModelProviderProfileBar } from './ModelProviderProfileBar';
 import { ModelVendorIcon } from './ModelVendorIcon';
 import { ModalDialog, SettingsSection } from './Primitives';
@@ -499,13 +500,7 @@ export function SettingsModelConfigSubView({
 
   return (
     <div className="settings-pane-stack">
-      <div className="settings-sub-back-bar">
-        <button type="button" className="btn btn-compact btn-subtle" onClick={onBack}>
-          <IconArrowLeft size={14} />
-          <span>{isEn ? 'Back to Account & Models' : '返回账号与模型'}</span>
-        </button>
-        <strong>{isEn ? 'Model API & Default Model' : '模型接口与默认模型'}</strong>
-      </div>
+      <DetailTitle title={isEn ? 'Model API & Default Model' : '模型接口与默认模型'} onBack={onBack} />
 
       <SettingsSection title={isEn ? 'Model API Endpoint' : '模型接口配置'}>
         <form onSubmit={(e) => void handleSaveModel(e)} className="settings-inline-pad settings-inline-form">

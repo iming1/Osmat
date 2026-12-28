@@ -33,7 +33,6 @@ import { isEditableShortcutTarget } from '../utils/globalShortcutGuard';
 import { useAbortableProbe } from '../utils/useAbortableProbe';
 import {
   IconAlertFence,
-  IconArrowLeft,
   IconClose,
   IconMagpie,
   IconRefresh,
@@ -275,14 +274,6 @@ export function MagpieStage({
               </div>
 
               <div className="mp-stage-actions">
-                <button
-                  type="button"
-                  className="btn btn-compact btn-subtle"
-                  onClick={onBackToChat}
-                >
-                  <IconArrowLeft size={14} />
-                  <span>{isEn ? 'Back to Chat' : '返回对话'}</span>
-                </button>
                 {config.enabled ? (
                   <>
                     <button

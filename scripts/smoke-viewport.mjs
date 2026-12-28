@@ -395,7 +395,8 @@ async function runScenario(cdp, baseUrl, spec, failures) {
             const menu = document.querySelector(name === 'model' ? '.ah-effort-bar' : '[data-composer-popover="' + name + '"]');
             if (!menu) { issues.push(name + ' missing'); break; }
             await Promise.all(menu.getAnimations().map(animation => animation.finished));
-            const gap = () => card.getBoundingClientRect().top - menu.getBoundingClientRect().bottom;
+            const gap = () => card.getBoundingClientRect().bottom - menu.getBoundingClientRect().bottom;
+            if (document.activeElement.matches('input[type="search"], textarea')) issues.push(name + ' invoked input');
             const initial = gap();
             const top = card.getBoundingClientRect().top;
             window.dispatchEvent(new Event('resize'));

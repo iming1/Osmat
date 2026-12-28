@@ -24,7 +24,7 @@ import { isMobilePlatformContext } from '../utils/tauriHostBridge';
 import { useDraftPersistence, writeSessionDraft } from '../utils/experienceContinuity';
 import { useInterventionFocusHandoff } from '../utils/interventionFocus';
 import { useComboboxAria } from '../utils/useAccessibleOverlay';
-import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, keepComposerButtonTarget, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { useTextareaAutoResize } from '../utils/useTextareaAutoResize';
 import {
   ComposerApprovalBanner, ComposerDelegateFolderModal, ComposerDocumentTray,
@@ -360,12 +360,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       <>
         <ComposerApprovalBanner key={visibleApprovalKey || 'none'} approval={visibleApproval} queueCount={visibleApprovalQueueCount} onResolve={(ok, allow) => void store.resolvePendingApproval(ok, allow, visibleApprovalKey || undefined)} />
         <div className="composer-folded-row">
-          <ComposerFoldedPill
-            onExpand={() => {
-              onExpandFolded?.();
-              window.requestAnimationFrame(() => textareaRef.current?.focus());
-            }}
-          />
+          <ComposerFoldedPill onExpand={() => onExpandFolded?.()} />
         </div>
       </>
     );
@@ -496,7 +491,8 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
         onCancel={() => store.enqueuePrompt('', store.activeSession?.sessionId)}
       />
 
-      <div className={`remote-composer-shell${dragHover ? ' is-drag-hover' : ''}`}>
+      <div className={`remote-composer-shell${dragHover ? ' is-drag-hover' : ''}`}
+        onMouseDownCapture={keepComposerButtonTarget} onClickCapture={keepComposerButtonTarget}>
         <div className="composer-workspace-bar">
           <div ref={wsWrapRef} className="remote-attach-menu-wrap">
             <button
@@ -661,7 +657,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
           )}
           <ComposerInput suggestion={<ComposerPromptSuggestion
               text={resolveVisibleComposerPromptSuggestion({ suggestedReplies, stageVisible, blocked: Boolean(activeRemoteLaunch || composerText || canSendIdle || store.queuedPrompts?.length || isCurrentSessionRunning || voice.active), text: nativePromptSuggestion(store.activeSession, store.promptSuggestion) })}
-              isEn={isEn} onAccept={text => { store.setComposerText(text); textareaRef.current?.focus(); }} onDismiss={store.clearPromptSuggestion} />}
+              isEn={isEn} onAccept={text => { store.setComposerText(text); if (canAutoFocusInput()) textareaRef.current?.focus(); }} onDismiss={store.clearPromptSuggestion} />}
             attachments={(attachedDocuments.length > 0 || attachedImages.length > 0) && (
               <>
                 <ComposerDocumentTray documents={attachedDocuments} onRemove={id => store.removeDocumentAttachment?.(id)} />

@@ -13,7 +13,6 @@ import { EMPTY_RULES_SUMMARY } from '../state/productRulesApi';
 import type { OsmatProductStore } from '../types/product';
 import {
   IconAlertFence,
-  IconArrowLeft,
   IconChevronRight,
   IconEdit,
   IconFileText,
@@ -21,6 +20,7 @@ import {
 } from './Icons';
 import { InlineConfirmDelete } from './InlineConfirmDelete';
 import { ModernSwitch, registerOverlayBackHandler } from './Primitives';
+import { DetailTitle } from './DetailTitle';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export interface RulesHubTabProps {
@@ -209,13 +209,7 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
   if (creating) {
     return (
       <div className="rules-hub-panel" data-rules-hub-view="create">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => { setCreating(false); setCreateError(''); }}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Rules' : '返回规则列表'}</span>
-          </button>
-          <strong>{isEn ? 'New Rule File' : '新建规则文件'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'New Rule File' : '新建规则文件'} onBack={() => { setCreating(false); setCreateError(''); }} />
 
         <form onSubmit={(e) => void handleCreate(e)} className="rules-hub-form">
           <div className="grid-2" style={{ gap: 10 }}>
@@ -287,15 +281,7 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
     return (
       <div className="rules-hub-panel" data-rules-hub-view="detail">
         <div className="settings-sub-back-bar">
-          <button
-            type="button"
-            className="btn btn-compact btn-subtle"
-            onClick={() => { setSelectedId(null); setEditing(false); setEditError(''); setConfirmDelete(false); }}
-          >
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Rules' : '返回规则列表'}</span>
-          </button>
-          <strong className="mono">{selectedRule.name}</strong>
+          <DetailTitle title={selectedRule.name} onBack={() => { setSelectedId(null); setEditing(false); setEditError(''); setConfirmDelete(false); }} />
           <span className={badge.className}>{badge.label}</span>
           <span className="pill pill-muted tabular">{formatChars(selectedRule.charCount, isEn)}</span>
         </div>

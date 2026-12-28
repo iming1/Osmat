@@ -256,8 +256,7 @@ describe('ContextCollabPanel & Right Sidebar Collaboration Integration', () => {
 
     const sidebar = readRepo('apps/web/src/components/OsmatContextSidebar.tsx');
     expect(sidebar).toContain("preloadContextPanel('collab')");
-    expect(sidebar).toContain("mountedTab === 'collab'");
-    expect(sidebar).toContain('ContextCollabPanel');
+    expect(sidebar).toContain("tab === 'collab' && <ContextCollabPanel");
 
     const preloader = readRepo('apps/web/src/utils/viewPreloader.ts');
     expect(preloader).toContain("if (tab === 'collab')");
@@ -460,7 +459,7 @@ describe('ContextCollabPanel & Right Sidebar Collaboration Integration', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('wires sidebar header refresh and gates collab nav + active tab fallback on server-hub without activeRemoteSession', () => {
+  it('refreshes the collaboration tool and unmounts it when switching to a remote session', () => {
     const baseStore = {
       ...makeStore(),
       rightSidebarOpen: true,
@@ -471,16 +470,11 @@ describe('ContextCollabPanel & Right Sidebar Collaboration Integration', () => {
       activeSession: null,
       hostCapabilities: { workspaceRoot: '/repo', platform: 'win32' },
       setRightSidebarOpen: vi.fn(),
-      setRightSidebarTab: vi.fn(),
       refreshAgentHub: vi.fn(),
       refreshCompiledPrompt: vi.fn(),
     } as unknown as OsmatProductStore;
 
     const harness = createLifecycleHarness();
-    // 1. Local server-hub with collab tab open: initial render registers visitedTabs, next render mounts ContextCollabPanel
-    renderWithHarness(harness, () =>
-      OsmatContextSidebar({ store: baseStore, isMobile: false }),
-    );
     const localTree = renderWithHarness(harness, () =>
       OsmatContextSidebar({ store: baseStore, isMobile: false }),
     );
@@ -502,7 +496,6 @@ describe('ContextCollabPanel & Right Sidebar Collaboration Integration', () => {
     expect(collabEl1).not.toBeNull();
     expect(baseStore.refreshAgentHub).not.toHaveBeenCalled();
 
-    // 2. Remote session activates while tab === 'collab': falls back to overview, hides collab nav, sets active=false
     const remoteAgentHub = {
       activeSession: {
         runnerId: 'runner-1',
@@ -517,14 +510,9 @@ describe('ContextCollabPanel & Right Sidebar Collaboration Integration', () => {
     const remoteTree = renderWithHarness(harness, () =>
       OsmatContextSidebar({ store: baseStore, agentHub: remoteAgentHub, isMobile: false }),
     );
-    const collabInactive = findElement(remoteTree, (el) => el.props && 'store' in el.props && el.props.active === false && el.props.refresh === 1);
-    expect(collabInactive).not.toBeNull();
-    // Overview nav is rendered (back button for collab is gone) and collab nav entry is hidden
-    const navEl = findElement(remoteTree, (el) => el.type === 'nav');
-    expect(navEl).not.toBeNull();
-    const navHtml = renderToStaticMarkup(navEl!);
-    expect(navHtml).not.toContain(MESSAGES.zh.tabCollab);
-    expect(navHtml).not.toContain(MESSAGES.en.tabCollab);
+    expect(findElement(remoteTree, el => el.props && 'store' in el.props && 'refresh' in el.props)).toBeNull();
+    expect(findElement(remoteTree, el => el.type === 'nav')).toBeNull();
+    expect(findElement(remoteTree, el => el.props && 'remoteSessionDiffs' in el.props)).not.toBeNull();
   });
 
   it('clears stale overview/diffs/intents on workspace switch and shows loading instead of Non-Git flash', async () => {
