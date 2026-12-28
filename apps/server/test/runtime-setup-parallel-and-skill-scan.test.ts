@@ -248,6 +248,7 @@ describe('Parallel runtime setup & bounded-concurrency disk skill scan', () => {
       streamTurnOverride: mockSingleTurnStream,
     });
     servers.push(srv);
+    srv.productStore.updateSettings({ upstreamBaseUrl: 'http://127.0.0.1:3425' });
 
     testHooks.computeSigAsyncHook = async (dir) => {
       if (dir === projectSkillsDir) {
@@ -306,7 +307,7 @@ describe('Parallel runtime setup & bounded-concurrency disk skill scan', () => {
       streamTurnOverride: mockSingleTurnStream,
     });
     servers.push(srv);
-    srv.productStore.updateSettings({ defaultModelId: '' });
+    srv.productStore.updateSettings({ defaultModelId: '', upstreamBaseUrl: 'http://127.0.0.1:3425' });
 
     const { url } = await srv.start(0, '127.0.0.1');
     const res = await fetch(`${url}/v1/runs/stream`, {

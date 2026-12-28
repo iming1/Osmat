@@ -445,6 +445,7 @@ describe('Side-effect-free /v1/prompt/compile parity with /v1/runs/stream', () =
       fetchImpl: mockFetch,
       streamTurnOverride,
     });
+    server.productStore.updateSettings({ upstreamBaseUrl: 'https://proxy.example.com/v1' });
     const { url } = await server.start(0, '127.0.0.1');
 
     // 1. Explicit 128000/8192 limits from gateway must NOT be upgraded to builtin 200000/32000, while omitted modalities still backfill
@@ -541,6 +542,7 @@ describe('Side-effect-free /v1/prompt/compile parity with /v1/runs/stream', () =
       magpieUrl: 'https://proxy.example.com/v1',
       fetchImpl: mockFetch,
     });
+    server.productStore.updateSettings({ upstreamBaseUrl: 'https://proxy.example.com/v1' });
     const { url } = await server.start(0, '127.0.0.1');
 
     const runStream = async (sessionId: string, extra?: Record<string, unknown>): Promise<void> => {

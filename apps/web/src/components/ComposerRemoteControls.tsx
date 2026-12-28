@@ -13,6 +13,7 @@ import type { NativeSlashCommand } from '../lib/agentSlashCommands';
 import type { RunningSendMode } from '../state/uiPreferences';
 import type { RemoteDraft } from '../state/useRemotePromptQueue';
 import type { RemoteAttachmentPayload } from '../lib/agentHubAttachmentIntake';
+import type { QuotedSnippet } from '../types/product';
 import {
   formatRemoteModelTriggerLabel,
   type RemoteAgentModelChoice,
@@ -477,6 +478,7 @@ export interface AgentHubComposerProps {
   queuedPrompt: string;
   queuedAttachmentCount?: number;
   attachments: RemoteAttachmentPayload[];
+  quotes?: ReadonlyArray<QuotedSnippet>;
   hasQuotes?: boolean;
   setAttachments: Dispatch<SetStateAction<RemoteAttachmentPayload[]>>;
   onPromptDraftChange: (next: string) => void;

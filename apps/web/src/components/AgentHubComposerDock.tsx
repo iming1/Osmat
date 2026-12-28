@@ -756,6 +756,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         queuedPrompt={bufferedPayload?.command.text ?? ''}
         queuedAttachmentCount={bufferedPayload?.command.attachments?.length ?? 0}
         attachments={queue.attachments}
+        quotes={quotes}
         hasQuotes={quotes.length > 0}
         setAttachments={queue.setAttachments}
         onPromptDraftChange={handlePromptDraftChange}

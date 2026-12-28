@@ -250,16 +250,23 @@ function ContextReviewPanelImpl({
   const remoteSessionDiffs = precomputedRemoteSessionDiffs ?? fallbackRemoteSessionDiffs;
 
   // 2. Osmat native session checkpoints + inline tool diffs
+  const activeSessionId = store.activeSession?.sessionId ?? '';
   const osmatCheckpoints = useMemo(
     () =>
-      store.activeSession
-        ? store.checkpoints.filter((c) => c.sessionId === store.activeSession!.sessionId)
-        : store.checkpoints,
-    [store.activeSession, store.checkpoints],
+      activeSessionId
+        ? store.checkpoints.filter((c) => c.sessionId === activeSessionId)
+        : [],
+    [activeSessionId, store.checkpoints],
   );
 
-  const diffs = useCheckpointDiffs(osmatCheckpoints, store.activeSession?.sessionId ?? '',
-    !hasActiveRemote && sourceTab === 'session' && osmatCheckpoints.some(cp => cp.checkpointId === expandedId && cp.diffDeferred));
+  const diffs = useCheckpointDiffs(
+    osmatCheckpoints,
+    activeSessionId,
+    Boolean(activeSessionId) &&
+      !hasActiveRemote &&
+      sourceTab === 'session' &&
+      osmatCheckpoints.some((cp) => cp.checkpointId === expandedId && cp.diffDeferred),
+  );
 
   const fallbackOsmatToolDiffs = useMemo<ReadonlyArray<ParsedDiffStats>>(() => {
     if (precomputedNativeFallbackToolDiffs !== undefined || hasActiveRemote || !store.activeSession) {
@@ -438,17 +445,23 @@ function ContextReviewPanelImpl({
                           {file.removed > 0 ? <span className="diff-del">-{file.removed}</span> : null}
                         </span>
                       </div>
-                      {open && parsed ? (
-                        <UnifiedDiffViewer
-                          lines={parsed.lines}
-                          patch={file.patch}
-                          filePath={file.filePath}
-                          maxInitialLines={140}
-                          isEn={isEn}
-                          showCopy
-                          compact
-                          onCommentLine={handleCommentLine}
-                        />
+                      {open ? (
+                        parsed ? (
+                          <UnifiedDiffViewer
+                            lines={parsed.lines}
+                            patch={file.patch}
+                            filePath={file.filePath}
+                            maxInitialLines={140}
+                            isEn={isEn}
+                            showCopy
+                            compact
+                            onCommentLine={handleCommentLine}
+                          />
+                        ) : (
+                          <div className="ctx-muted-meta" style={{ padding: '8px 2px 2px' }}>
+                            {isEn ? 'No diff content available.' : '暂无可展示的差异内容。'}
+                          </div>
+                        )
                       ) : null}
                     </div>
                   );
@@ -487,6 +500,7 @@ function ContextReviewPanelImpl({
                     <button
                       type="button"
                       className="ctx-file-trigger"
+                      aria-expanded={open}
                       onClick={() => setExpandedId(open ? null : id)}
                     >
                       <span className={`ctx-diff-status-badge is-${diff.status}`}>
@@ -546,6 +560,7 @@ function ContextReviewPanelImpl({
                   <button
                     type="button"
                     className="ctx-file-trigger"
+                    aria-expanded={open}
                     onClick={() => setExpandedId(open ? null : cp.checkpointId)}
                   >
                     <IconLayers size={14} />
@@ -566,6 +581,7 @@ function ContextReviewPanelImpl({
                     <button
                       type="button"
                       className="remote-card-mini-copy"
+                      aria-expanded={open}
                       onClick={() => setExpandedId(open ? null : cp.checkpointId)}
                     >
                       <span>{open ? (isEn ? 'Hide diff' : '收起对比') : (isEn ? 'View diff' : '查看对比')}</span>
@@ -584,22 +600,28 @@ function ContextReviewPanelImpl({
                     />
                   </div>
                 </div>
-                {open && parsed ? (
-                  <UnifiedDiffViewer
-                    lines={parsed.lines}
-                    patch={patch}
-                    filePath={cp.filePath}
-                    maxInitialLines={140}
-                    isEn={isEn}
-                    showCopy
-                    compact
-                    onCommentLine={handleCommentLine}
-                  />
-                ) : open && cp.diffDeferred && !patch ? (
-                  diffs.loading ? <span role="status">{isEn ? 'Loading diff…' : '正在加载差异…'}</span> :
-                    <button type="button" className="btn btn-compact" onClick={diffs.retry}>
-                      {isEn ? 'Diff unavailable. Retry' : '差异加载失败，点击重试'}
-                    </button>
+                {open ? (
+                  parsed ? (
+                    <UnifiedDiffViewer
+                      lines={parsed.lines}
+                      patch={patch}
+                      filePath={cp.filePath}
+                      maxInitialLines={140}
+                      isEn={isEn}
+                      showCopy
+                      compact
+                      onCommentLine={handleCommentLine}
+                    />
+                  ) : cp.diffDeferred && !patch ? (
+                    diffs.loading ? <span role="status">{isEn ? 'Loading diff…' : '正在加载差异…'}</span> :
+                      <button type="button" className="btn btn-compact" onClick={diffs.retry}>
+                        {isEn ? 'Diff unavailable. Retry' : '差异加载失败，点击重试'}
+                      </button>
+                  ) : (
+                    <div className="ctx-muted-meta" style={{ padding: '8px 2px 2px' }}>
+                      {isEn ? 'No diff content available.' : '暂无可展示的差异内容。'}
+                    </div>
+                  )
                 ) : null}
               </div>
             );
@@ -613,6 +635,7 @@ function ContextReviewPanelImpl({
                   <button
                     type="button"
                     className="ctx-file-trigger"
+                    aria-expanded={open}
                     onClick={() => setExpandedId(open ? null : id)}
                   >
                     <span className={`ctx-diff-status-badge is-${diff.status}`}>

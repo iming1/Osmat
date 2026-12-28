@@ -502,7 +502,7 @@ pub async fn osmat_file_link(
                     run_on_main(&win, move |owner| prompt_save_as(owner, &prompt_path)).await
                 }
             },
-            save_copy_blocking: |source: PathBuf, target: PathBuf, appended| {
+            save_copy_blocking: |source: PathBuf, target: PathBuf, appended: bool| {
                 copy_saved_file(&source, &target, appended)
             },
             copy_text_blocking: |read_path: PathBuf| read_copyable_text(&read_path),

@@ -609,14 +609,16 @@ describe('Composer autocomplete boundaries, cache invalidation & target picker f
     expect(listTree).toHaveBeenCalledTimes(2);
     expect(cache.getFiles('/ws-a').map((f) => f.path)).toEqual(['src']);
 
-    // 2. Subdir fetch rejects -> fetchedSubDirs unlocks so next attempt retries and merges
-    const subTree = vi.fn<OsmatProductStore['listWorkspaceTree']>()
-      .mockRejectedValueOnce(new Error('timeout'))
-      .mockResolvedValueOnce([{ path: 'src/index.ts', name: 'index.ts', isDir: false, sizeBytes: 10, updatedAt: '' }]);
+    // 2. Subdir fetch rejects -> cached per epoch to stop keystroke spam, then retries after epoch bump
+    const subTree = vi.fn<OsmatProductStore['listWorkspaceTree']>(async (subPath) => {
+      if (!subPath) return [{ path: 'src', name: 'src', isDir: true, sizeBytes: 0, updatedAt: '' }];
+      if (subTree.mock.calls.filter(([p]) => p === 'src').length === 1) throw new Error('timeout');
+      return [{ path: 'src/index.ts', name: 'index.ts', isDir: false, sizeBytes: 10, updatedAt: '' }];
+    });
     await cache.ensureLoaded({ workspacePath: '/ws-a', cacheKey: '/ws-a|0', activeAtQuery: 'src/', listWorkspaceTree: subTree });
-    expect(cache.getFiles('/ws-a').map((f) => f.path)).toEqual(['src']);
-    await cache.ensureLoaded({ workspacePath: '/ws-a', cacheKey: '/ws-a|0', activeAtQuery: 'src/', listWorkspaceTree: subTree });
-    expect(subTree).toHaveBeenCalledTimes(2);
+    await cache.ensureLoaded({ workspacePath: '/ws-a', cacheKey: '/ws-a|0', activeAtQuery: 'src/a', listWorkspaceTree: subTree });
+    expect(subTree).toHaveBeenCalledTimes(1);
+    await cache.ensureLoaded({ workspacePath: '/ws-a', cacheKey: '/ws-a|1', activeAtQuery: 'src/', listWorkspaceTree: subTree });
     expect(cache.getFiles('/ws-a').map((f) => f.path)).toEqual(['src', 'src/index.ts']);
 
     // 3. Switching workspace clears immediately and ignores late resolution from previous workspace

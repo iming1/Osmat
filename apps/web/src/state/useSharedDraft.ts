@@ -7,10 +7,10 @@ import {
   classifyDraftError,
   clearScopedSessionDraft,
   draftAction,
+  getOrCreateDraftTabId,
   hasExplicitDraftAccount,
   hashDraftText,
   legacySessionDraftScopeKey,
-  makeDraftTabId,
   normalizeDraftAccount,
   normalizeDraftEndpoint,
   readDraftSyncState,
@@ -106,13 +106,21 @@ function bumpDraftEditGeneration(storageKey: string): number {
   return nextDraftEditGeneration;
 }
 
-function markStorageKeyDirty(storageKey: string, ensureEntry: boolean): void {
+function markStorageKeyDirty(
+  storageKey: string,
+  ensureEntry: boolean,
+  meta?: { ownerTabId?: string; textHash?: string },
+): void {
   bumpDraftEditGeneration(storageKey);
   const existing = readDraftSyncState(storageKey);
+  const nextMeta = {
+    ...(meta?.ownerTabId ? { ownerTabId: meta.ownerTabId } : {}),
+    ...(meta?.textHash ? { textHash: meta.textHash } : {}),
+  };
   if (existing) {
-    if (!existing.dirty) writeDraftSyncState(storageKey, { revision: existing.revision, dirty: true });
+    writeDraftSyncState(storageKey, { revision: existing.revision, dirty: true, ...nextMeta });
   } else if (ensureEntry) {
-    writeDraftSyncState(storageKey, { revision: 0, dirty: true });
+    writeDraftSyncState(storageKey, { revision: 0, dirty: true, ...nextMeta });
   }
 }
 
@@ -177,7 +185,7 @@ export function createSharedDraftSync(opts: SharedDraftSyncEngineOptions) {
     path, storageKey, endpoint, getText, setText, isInputActive, onConflict, onStatus,
     pollIntervalMs = DRAFT_POLL_INTERVAL_MS, debounceMs = DRAFT_DEBOUNCE_MS,
   } = opts;
-  const tabId = opts.tabId ?? makeDraftTabId();
+  const tabId = opts.tabId ?? getOrCreateDraftTabId();
   const request = opts.requestFn
     ?? ((reqPath: string, body: object, keepalive?: boolean) =>
       requestRemoteV3Json<SharedDraftSnapshot>(reqPath, body, undefined, undefined, AbortSignal.timeout(DRAFT_TIMEOUT_MS), keepalive));
@@ -374,9 +382,22 @@ export function createSharedDraftSync(opts: SharedDraftSyncEngineOptions) {
         return;
       }
       const latestSync = refreshFromStorage();
+      const otherTabDirty = !localDirty && isOtherTabDirty(latestSync);
+      if (otherTabDirty && initial !== remote.text) {
+        if (remote.revision === latestSync!.revision) {
+          onStatus('idle', null);
+          return;
+        }
+        if (latestSync!.textHash && latestSync!.textHash === hashDraftText(initial)) {
+          blocked = true;
+          onConflict(remote);
+          onStatus('conflict', null);
+          return;
+        }
+      }
       const effectiveSync: Sync | null = localDirty
         ? { revision: baseRevision ?? 0, dirty: true }
-        : isOtherTabDirty(latestSync)
+        : otherTabDirty
           ? { revision: latestSync!.revision, dirty: false }
           : latestSync;
       const action = draftAction(initial, remote, effectiveSync);
@@ -464,13 +485,14 @@ export function createSharedDraftSync(opts: SharedDraftSyncEngineOptions) {
     if (getText() !== '') return;
     clearDeferredPull();
     if (timer !== null) { clearTimeout(timer); timer = null; }
-    if (!localDirty) {
+    const clearHash = hashDraftText('');
+    if (!localDirty || sync?.ownerTabId !== tabId || sync?.textHash !== clearHash) {
       localEditGen += 1;
       bumpDraftEditGeneration(storageKey);
       const current = refreshFromStorage();
-      if (current && !isOtherTabDirty(current)) baseRevision = current.revision;
+      if (!localDirty && current && !isOtherTabDirty(current)) baseRevision = current.revision;
       localDirty = true;
-      remember(baseRevision ?? current?.revision ?? 0, true, { ownerTabId: tabId, textHash: hashDraftText('') });
+      remember(baseRevision ?? current?.revision ?? 0, true, { ownerTabId: tabId, textHash: clearHash });
     }
     void reconcile(true);
   };
@@ -599,7 +621,10 @@ export function useSharedDraft(
     latest.current = value;
     const engine = engineRef.current;
     if (!enabled || !engine) {
-      markStorageKeyDirty(storage, enabled);
+      markStorageKeyDirty(storage, enabled, {
+        ownerTabId: getOrCreateDraftTabId(),
+        textHash: hashDraftText(value),
+      });
       return;
     }
     engine.notifyLocalChange(Boolean(conflictRef.current));
@@ -617,7 +642,10 @@ export function useSharedDraft(
     latest.current = '';
     const engine = engineRef.current;
     if (!enabled || !engine) {
-      markStorageKeyDirty(storage, enabled);
+      markStorageKeyDirty(storage, enabled, {
+        ownerTabId: getOrCreateDraftTabId(),
+        textHash: hashDraftText(''),
+      });
       return;
     }
     engine.flushClear();

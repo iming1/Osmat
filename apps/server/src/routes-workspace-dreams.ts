@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { attachGatewayAdapterToStreamTurn, resolveGatewayAdapter } from './gateway-adapter-resolver.js';
+import {
+  attachGatewayAdapterToStreamTurn,
+  isFallbackMagpieAllowed,
+  resolveFallbackMagpieUrl,
+  resolveGatewayAdapter,
+} from './gateway-adapter-resolver.js';
 import { readJsonBody, sendJson } from './http-security.js';
 import { resolveEffectiveUpstreamBase, resolveModelDescriptor } from './magpie-model-discovery.js';
 import { createMultiProtocolWireStreamer } from './production-executors.js';
@@ -17,13 +22,15 @@ Return the complete updated list of up to 12 topics. Copy unchanged facts verbat
 export function dreamSummarizer(store: OsmatHubStore, options: OsmatProductRouteOptions, modelId: string) {
   return async (input: string, signal: AbortSignal) => {
     const settings = options.productStore.getSettings();
-    const endpointBase = resolveEffectiveUpstreamBase(settings.upstreamBaseUrl || options.magpieUrl);
+    const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, options.magpieUrl);
+    const fallbackMagpieUrl = resolveFallbackMagpieUrl(options.magpieLifecycle, options.magpieUrl);
+    const endpointBase = resolveEffectiveUpstreamBase(settings.upstreamBaseUrl?.trim() || fallbackMagpieUrl);
     const requestedModelId = settings.defaultModelId || modelId;
     if (!endpointBase || !requestedModelId) throw new Error('missing_model');
     const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, endpointBase, options.magpieLifecycle);
     const model = await resolveModelDescriptor({
       requestedModelId, store, upstreamBaseUrl: endpointBase, upstreamApiKey: settings.upstreamApiKey,
-      probeLiveMagpie: false, gatewayAdapter, fetchImpl: options.fetchImpl,
+      probeLiveMagpie: false, gatewayAdapter, skipEnvFallback: !allowFallbackMagpie, fetchImpl: options.fetchImpl,
     });
     const stream = attachGatewayAdapterToStreamTurn(
       createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl),
