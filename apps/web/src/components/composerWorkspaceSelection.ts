@@ -4,24 +4,60 @@
  */
 import type { WorkspaceDirectoryEntry } from '@osmat/protocol';
 
-export function normalizeWorkspacePathKey(rawPath?: string | null): string {
-  const trimmed = (rawPath ?? '').trim();
-  if (!trimmed) return '';
-  const slashes = trimmed.replace(/\\/g, '/');
-  if (/^\/+$/.test(slashes)) return '/';
-  const collapsed = /^\/\/[^/]/.test(slashes)
-    ? `//${slashes.slice(2).replace(/\/+/g, '/')}`
-    : slashes.replace(/\/+/g, '/');
-  const withDrive = /^[A-Z]:(?:\/|$)/.test(collapsed)
-    ? `${collapsed[0]!.toLowerCase()}${collapsed.slice(1)}`
-    : collapsed;
-  if (withDrive === '/' || /^[a-z]:\/$/.test(withDrive)) return withDrive;
-  return withDrive.replace(/\/+$/, '');
+function isWindowsWorkspacePlatform(platform?: string | null): boolean | null {
+  if (!platform) return null;
+  const normalized = platform.trim().toLowerCase();
+  if (normalized === 'windows' || normalized === 'win32') return true;
+  if (
+    normalized === 'linux' ||
+    normalized === 'darwin' ||
+    normalized === 'android' ||
+    normalized === 'macos' ||
+    normalized === 'posix'
+  ) {
+    return false;
+  }
+  return null;
 }
 
-export function isSameWorkspacePath(left?: string | null, right?: string | null): boolean {
-  const a = normalizeWorkspacePathKey(left);
-  const b = normalizeWorkspacePathKey(right);
+function looksLikeWindowsPath(rawPath: string): boolean {
+  return /^[a-zA-Z]:(?:[\\/]|$)/.test(rawPath) || /^\\\\[^\\]/.test(rawPath);
+}
+
+function normalizeForPlatform(rawPath: string, useWindows: boolean): string {
+  if (useWindows) {
+    const slashes = rawPath.replace(/\\/g, '/');
+    if (/^\/+$/.test(slashes)) return '/';
+    const collapsed = /^\/\/[^/]/.test(slashes)
+      ? `//${slashes.slice(2).replace(/\/+/g, '/')}`
+      : slashes.replace(/\/+/g, '/');
+    const lowered = collapsed.toLowerCase();
+    if (lowered === '/' || /^[a-z]:\/$/.test(lowered)) return lowered;
+    return lowered.replace(/\/+$/, '');
+  }
+  if (/^\/+$/.test(rawPath)) return '/';
+  const collapsed = rawPath.replace(/\/+/g, '/');
+  if (collapsed === '/') return '/';
+  return collapsed.replace(/\/+$/, '');
+}
+
+export function normalizeWorkspacePathKey(rawPath?: string | null, platform?: string | null): string {
+  if (!rawPath || !rawPath.trim()) return '';
+  const platformHint = isWindowsWorkspacePlatform(platform);
+  const useWindows = platformHint ?? looksLikeWindowsPath(rawPath);
+  return normalizeForPlatform(rawPath, useWindows);
+}
+
+export function isSameWorkspacePath(
+  left?: string | null,
+  right?: string | null,
+  platform?: string | null,
+): boolean {
+  if (!left || !right || !left.trim() || !right.trim()) return false;
+  const platformHint = isWindowsWorkspacePlatform(platform);
+  const useWindows = platformHint ?? (looksLikeWindowsPath(left) || looksLikeWindowsPath(right));
+  const a = normalizeForPlatform(left, useWindows);
+  const b = normalizeForPlatform(right, useWindows);
   return Boolean(a && b && a === b);
 }
 

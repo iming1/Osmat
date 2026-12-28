@@ -51,7 +51,7 @@ export async function fetchProductWorkspaceGit(
     return { ok: false, error: '本机服务未连接，无法刷新 Git 状态', aborted: false };
   }
   const params = new URLSearchParams();
-  if (path?.trim()) params.set('path', path.trim());
+  if (path && path.trim()) params.set('path', path);
   if (refresh) params.set('refresh', '1');
   const res = await fetchProductJson(
     resolveHubApiUrl(`/v1/workspaces/git?${params.toString()}`),

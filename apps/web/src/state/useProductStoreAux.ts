@@ -312,6 +312,7 @@ export function registerWakeFreshnessListeners(params: {
 export function useProductStoreAux(params: {
   connectionMode: ConnectionRuntimeMode;
   bootstrapSeq?: number;
+  hostPlatform?: string;
   selectedWorkspacePath: string;
   setSelectedWorkspacePathState: Dispatch<SetStateAction<string>>;
   workspaceExplicitlyClearedRef?: MutableRefObject<boolean>;
@@ -328,7 +329,7 @@ export function useProductStoreAux(params: {
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
 }) {
   const {
-    connectionMode, bootstrapSeq = 0, selectedWorkspacePath, setSelectedWorkspacePathState, workspaceExplicitlyClearedRef,
+    connectionMode, bootstrapSeq = 0, hostPlatform, selectedWorkspacePath, setSelectedWorkspacePathState, workspaceExplicitlyClearedRef,
     setSessions, sessionsRef, hydrateBranch, activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef: externalPatchSeqRef, setCompiledPrompt, refreshCompiledPromptRef,
     setHostCapabilities, addQuote, pushToast,
   } = params;
@@ -431,11 +432,11 @@ export function useProductStoreAux(params: {
 
   const gitRefreshSeqByWorkspaceRef = useRef<Map<string, number>>(new Map());
   const refreshWorkspaceGit = useCallback(async (path?: string, signal?: AbortSignal): Promise<WorkspaceGitRefreshResult> => {
-    const target = (path ?? selectedWorkspacePath).trim();
-    if (!target) return { ok: false, error: '未选择工作区', aborted: false };
+    const target = path ?? selectedWorkspacePath;
+    if (!target || !target.trim()) return { ok: false, error: '未选择工作区', aborted: false };
     if (signal?.aborted) return { ok: false, error: '', aborted: true };
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
-    const wsKey = normalizeWorkspacePathKey(target);
+    const wsKey = normalizeWorkspacePathKey(target, hostPlatform);
     const nextSeq = (gitRefreshSeqByWorkspaceRef.current.get(wsKey) ?? 0) + 1;
     gitRefreshSeqByWorkspaceRef.current.set(wsKey, nextSeq);
     const res = await fetchProductWorkspaceGit(target, true, signal);
@@ -446,13 +447,13 @@ export function useProductStoreAux(params: {
     if (res.ok) {
       const updated = res.workspace;
       setWorkspaces((prev) => {
-        const idx = prev.findIndex((w) => w.id === updated.id || isSameWorkspacePath(w.path, updated.path));
+        const idx = prev.findIndex((w) => w.id === updated.id || isSameWorkspacePath(w.path, updated.path, hostPlatform));
         if (idx === -1) return [updated, ...prev];
         return prev.map((w, i) => (i === idx ? updated : w));
       });
     }
     return res;
-  }, [gatewayScopeSeqRef, selectedWorkspacePath]);
+  }, [gatewayScopeSeqRef, hostPlatform, selectedWorkspacePath]);
 
   const browseWorkspaceDir = useCallback(
     (path?: string, signal?: AbortSignal) => browseProductDirectory(path, signal),

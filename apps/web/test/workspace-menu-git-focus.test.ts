@@ -223,15 +223,27 @@ afterEach(() => {
 });
 
 describe('1. Normalized workspace path comparison', () => {
-  it('normalizes trailing slashes, separators, and Windows drive-letter case', () => {
-    expect(isSameWorkspacePath('/Users/dev/Osmat/', '/Users/dev/Osmat')).toBe(true);
-    expect(isSameWorkspacePath('C:\\Users\\dev\\Osmat\\', 'c:/Users/dev/Osmat')).toBe(true);
-    expect(isSameWorkspacePath('D:\\\\Work\\\\Repo///', 'd:/Work/Repo')).toBe(true);
-    expect(isSameWorkspacePath('/', '///')).toBe(true);
-    expect(isSameWorkspacePath('C:\\', 'c:/')).toBe(true);
-    expect(isSameWorkspacePath('/Users/dev/notes', '/Users/dev/Osmat')).toBe(false);
-    expect(isSameWorkspacePath('', '/Users/dev/Osmat')).toBe(false);
+  it('normalizes trailing slashes, separators, and full path case on Windows', () => {
+    expect(isSameWorkspacePath('/Users/dev/Osmat/', '/Users/dev/Osmat', 'linux')).toBe(true);
+    expect(isSameWorkspacePath('C:\\Projects\\Repo', 'c:/projects/repo', 'windows')).toBe(true);
+    expect(isSameWorkspacePath('C:\\Users\\dev\\Osmat\\', 'c:/users/dev/osmat')).toBe(true);
+    expect(isSameWorkspacePath('D:\\\\Work\\\\Repo///', 'd:/work/repo', 'win32')).toBe(true);
+    expect(isSameWorkspacePath('\\\\Server\\Share\\Repo\\', '//server/share/repo', 'windows')).toBe(true);
+    expect(isSameWorkspacePath('/', '///', 'linux')).toBe(true);
+    expect(isSameWorkspacePath('C:\\', 'c:/', 'windows')).toBe(true);
+    expect(isSameWorkspacePath('/Users/dev/notes', '/Users/dev/Osmat', 'linux')).toBe(false);
+    expect(isSameWorkspacePath('', '/Users/dev/Osmat', 'linux')).toBe(false);
     expect(normalizeWorkspacePathKey('  ')).toBe('');
+  });
+
+  it('preserves POSIX literal backslashes, case, and trailing/leading spaces', () => {
+    expect(isSameWorkspacePath('/work/example\\folder', '/work/example/folder', 'linux')).toBe(false);
+    expect(isSameWorkspacePath('/work/example\\folder', '/work/example/folder')).toBe(false);
+    expect(isSameWorkspacePath('/work/example\\folder/', '/work/example\\folder', 'linux')).toBe(true);
+    expect(isSameWorkspacePath('/work/repo ', '/work/repo', 'linux')).toBe(false);
+    expect(isSameWorkspacePath('/work/repo /', '/work/repo ', 'linux')).toBe(true);
+    expect(isSameWorkspacePath(' /work/repo', '/work/repo', 'linux')).toBe(false);
+    expect(isSameWorkspacePath('/work/Repo', '/work/repo', 'linux')).toBe(false);
   });
 });
 
@@ -311,21 +323,21 @@ describe('2. Host Git fallback isolation and non-Git/unavailable card rendering'
     }
   });
 
-  it('preserves hostCapabilities fallback when active workspace matches host workspaceRoot across path formats', () => {
+  it('preserves hostCapabilities fallback when active workspace matches host workspaceRoot across Windows case and separators', () => {
     const hostWs: WorkspaceDirectoryEntry = {
       id: 'ws-host',
-      path: 'c:/Users/dev/Osmat',
-      label: 'Osmat',
+      path: 'c:/projects/repo',
+      label: 'repo',
       exists: true,
     };
     const store = makeStore({
       hostCapabilities: {
-        platform: 'win32',
-        workspaceRoot: 'C:\\Users\\dev\\Osmat\\',
+        platform: 'windows',
+        workspaceRoot: 'C:\\Projects\\Repo\\',
         gitBranch: 'main',
         gitDirtyCount: 7,
       },
-      selectedWorkspacePath: 'c:/Users/dev/Osmat',
+      selectedWorkspacePath: 'c:/projects/repo',
       workspaces: [hostWs],
     });
 
@@ -334,8 +346,8 @@ describe('2. Host Git fallback isolation and non-Git/unavailable card rendering'
       const tree = renderWithHarness(h, () =>
         ComposerWorkspaceMenu({
           store,
-          currentWsPath: 'c:/Users/dev/Osmat',
-          currentWsLabel: 'Osmat',
+          currentWsPath: 'c:/projects/repo',
+          currentWsLabel: 'repo',
           activeWorkspace: hostWs,
           initialMode: 'git',
           onClose: vi.fn(),
@@ -350,6 +362,54 @@ describe('2. Host Git fallback isolation and non-Git/unavailable card rendering'
       expect(html).toContain('7 changed');
     } finally {
       unmountHarness(h);
+    }
+  });
+
+  it('does not share hostCapabilities fallback on POSIX across literal backslash or trailing-space directories', () => {
+    const cases = [
+      { hostRoot: '/work/example/folder', activePath: '/work/example\\folder', label: 'example\\folder' },
+      { hostRoot: '/work/repo', activePath: '/work/repo ', label: 'repo ' },
+    ];
+    for (const c of cases) {
+      const ws: WorkspaceDirectoryEntry = {
+        id: `ws-${c.label}`,
+        path: c.activePath,
+        label: c.label,
+        exists: true,
+      };
+      const store = makeStore({
+        hostCapabilities: {
+          platform: 'linux',
+          workspaceRoot: c.hostRoot,
+          gitBranch: 'main',
+          gitDirtyCount: 7,
+        },
+        selectedWorkspacePath: c.activePath,
+        workspaces: [ws],
+      });
+
+      const h = createHookHarness();
+      try {
+        const tree = renderWithHarness(h, () =>
+          ComposerWorkspaceMenu({
+            store,
+            currentWsPath: c.activePath,
+            currentWsLabel: c.label,
+            activeWorkspace: ws,
+            initialMode: 'git',
+            onClose: vi.fn(),
+          }),
+        );
+        const gitCardEl = findElements(tree, (el) => el.type === ComposerWorkspaceGitCard)[0]!;
+        expect(gitCardEl.props.fallbackBranch).toBeNull();
+        expect(gitCardEl.props.dirtyCount).toBeNull();
+
+        const html = renderToStaticMarkup(createElement(ComposerWorkspaceGitCard, gitCardEl.props as never));
+        expect(html).toContain('Git status unavailable');
+        expect(html).not.toContain('7 changed');
+      } finally {
+        unmountHarness(h);
+      }
     }
   });
 });

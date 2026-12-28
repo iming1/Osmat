@@ -264,15 +264,20 @@ export function ComposerWorkspaceMenu({
     }
   };
 
+  const hostPlatform = store.hostCapabilities.platform;
   const resolvedActiveWs =
     activeWorkspace ??
-    store.workspaces.find((w) => isSameWorkspacePath(w.path, store.selectedWorkspacePath) || isSameWorkspacePath(w.path, currentWsPath)) ??
+    store.workspaces.find(
+      (w) =>
+        isSameWorkspacePath(w.path, store.selectedWorkspacePath, hostPlatform) ||
+        isSameWorkspacePath(w.path, currentWsPath, hostPlatform),
+    ) ??
     null;
 
   const activeWsPath = resolvedActiveWs?.path || currentWsPath || '';
   const canUseHostGitFallback =
     resolvedActiveWs?.isGitRepo !== false &&
-    isSameWorkspacePath(activeWsPath, store.hostCapabilities.workspaceRoot);
+    isSameWorkspacePath(activeWsPath, store.hostCapabilities.workspaceRoot, hostPlatform);
   const hostFallbackBranch = canUseHostGitFallback ? (store.hostCapabilities.gitBranch || null) : null;
   const dirtyCount =
     resolvedActiveWs?.isGitRepo === false
