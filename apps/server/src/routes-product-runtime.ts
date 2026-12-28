@@ -573,7 +573,7 @@ export async function handleProductRuntimeRoute(
       const mentionRes = !manual
         ? await waitSetup(resolvePromptMentions({
             prompt: effectivePrompt, workspaceRoot: effectiveWsRoot, hasWorkspace: Boolean(requestedWsPath),
-            signal: runSignal, fetchImpl: options.fetchImpl,
+            sessionId: session.sessionId, signal: runSignal, fetchImpl: options.fetchImpl,
           }))
         : null;
       if (runSignal.aborted) {

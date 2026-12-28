@@ -382,6 +382,7 @@ export async function handleCompareRuntimeRoute(
       prompt: effectivePrompt,
       workspaceRoot: effectiveWsRoot,
       hasWorkspace: Boolean(requestedWsPath),
+      sessionId: session.sessionId,
       fetchImpl: options.fetchImpl,
     }).catch(() => null),
   ]);

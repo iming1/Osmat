@@ -621,6 +621,8 @@ export class OsmatAcpServer {
         buildBgProcessToolsRuntime({
           workspaceRoot: prep.effectiveRoot,
           manager: this.bgProcessManager,
+          sessionId: session.sessionId,
+          scopeKey: prep.restricted ? (prep.slotId ? `${prep.mode}:${prep.slotId}` : prep.mode) : undefined,
           shellError: prep.shellError,
           readonly: prep.mode === 'readonly',
         }),

@@ -59,6 +59,8 @@ interface ManagedBackgroundTask {
   command: string;
   cwd: string;
   workspaceRoot: string;
+  ownerId?: string;
+  scopeKey?: string;
   child: ChildProcess;
   groupHandle: PosixProcessGroupHandle | null;
   shellExited: boolean;
@@ -179,6 +181,11 @@ function isTaskActive(task: ManagedBackgroundTask): boolean {
   return task.status === 'running' || Boolean(task.groupHandle?.isActive());
 }
 
+function normalizeOptionalTag(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 function normalizePositiveLimit(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
 }
@@ -233,6 +240,8 @@ export class BackgroundProcessManager {
     command: string;
     cwd?: string;
     label?: string;
+    ownerId?: string;
+    scopeKey?: string;
   }): { ok: true; task: BackgroundTaskSnapshot } | { ok: false; error: string } {
     const command = params.command.trim();
     if (!command) return { ok: false, error: 'Non-empty command is required.' };
@@ -285,12 +294,16 @@ export class BackgroundProcessManager {
 
     this.seq += 1;
     const taskId = `bg_${Date.now().toString(36)}_${this.seq}`;
+    const ownerId = normalizeOptionalTag(params.ownerId);
+    const scopeKey = normalizeOptionalTag(params.scopeKey);
     const managed: ManagedBackgroundTask = {
       taskId,
       label: (params.label?.trim() || command).slice(0, 80),
       command,
       cwd: cwdCheck.cwd,
       workspaceRoot,
+      ...(ownerId ? { ownerId } : {}),
+      ...(scopeKey ? { scopeKey } : {}),
       child,
       groupHandle: createPosixProcessGroupHandle(child, isWin),
       shellExited: false,
@@ -346,20 +359,29 @@ export class BackgroundProcessManager {
     return { ok: true, task: toSnapshot(managed) };
   }
 
-  private getOwnedTask(taskId: string, workspaceRoot?: string): ManagedBackgroundTask | null {
+  private getOwnedTask(taskId: string, workspaceRoot?: string, ownerId?: string): ManagedBackgroundTask | null {
     const task = this.tasks.get(taskId.trim());
-    if (!task || (workspaceRoot !== undefined && task.workspaceRoot !== normalizeWorkspaceRoot(workspaceRoot))) return null;
+    if (!task) return null;
+    if (workspaceRoot !== undefined && task.workspaceRoot !== normalizeWorkspaceRoot(workspaceRoot)) return null;
+    if (ownerId !== undefined) {
+      const filterOwner = normalizeOptionalTag(ownerId);
+      if (!filterOwner || task.ownerId !== filterOwner) return null;
+    }
     return task;
   }
 
-  listTasks(workspaceRoot?: string): BackgroundTaskSnapshot[] {
-    if (workspaceRoot === undefined) {
-      return Array.from(this.tasks.values()).map(toSnapshot);
-    }
-    const filterRoot = normalizeWorkspaceRoot(workspaceRoot);
-    if (!filterRoot) return [];
+  getTask(taskId: string, workspaceRoot?: string, ownerId?: string): BackgroundTaskSnapshot | null {
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
+    return task ? toSnapshot(task) : null;
+  }
+
+  listTasks(workspaceRoot?: string, ownerId?: string): BackgroundTaskSnapshot[] {
+    const filterRoot = workspaceRoot === undefined ? undefined : normalizeWorkspaceRoot(workspaceRoot);
+    if (workspaceRoot !== undefined && !filterRoot) return [];
+    const filterOwner = ownerId === undefined ? undefined : normalizeOptionalTag(ownerId);
+    if (ownerId !== undefined && !filterOwner) return [];
     return Array.from(this.tasks.values())
-      .filter((t) => t.workspaceRoot === filterRoot)
+      .filter((t) => (filterRoot === undefined || t.workspaceRoot === filterRoot) && (filterOwner === undefined || t.ownerId === filterOwner))
       .map(toSnapshot);
   }
 
@@ -367,15 +389,22 @@ export class BackgroundProcessManager {
     taskId: string,
     tailChars = 8_000,
     workspaceRoot?: string,
+    ownerId?: string,
   ): { ok: true; task: BackgroundTaskSnapshot; logs: string } | { ok: false; error: string } {
-    const task = this.getOwnedTask(taskId, workspaceRoot);
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
     if (!task) return { ok: false, error: `Unknown background taskId "${taskId}".` };
     const bounded = Math.max(200, Math.min(32_000, Math.floor(tailChars)));
     return { ok: true, task: toSnapshot(task), logs: readTaskLogTail(task, bounded) };
   }
 
-  writeStdin(taskId: string, text: string, appendNewline = true, workspaceRoot?: string): { ok: boolean; error?: string } {
-    const task = this.getOwnedTask(taskId, workspaceRoot);
+  writeStdin(
+    taskId: string,
+    text: string,
+    appendNewline = true,
+    workspaceRoot?: string,
+    ownerId?: string,
+  ): { ok: boolean; error?: string } {
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
     if (!task) return { ok: false, error: `Unknown background taskId "${taskId}".` };
     if (task.status !== 'running' || !task.child.stdin || task.child.stdin.destroyed) {
       return { ok: false, error: `Task "${taskId}" is not running or stdin is closed.` };
@@ -387,8 +416,9 @@ export class BackgroundProcessManager {
   async stopTask(
     taskId: string,
     workspaceRoot?: string,
+    ownerId?: string,
   ): Promise<{ ok: true; task: BackgroundTaskSnapshot } | { ok: false; error: string }> {
-    const task = this.getOwnedTask(taskId, workspaceRoot);
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
     if (!task) return { ok: false, error: `Unknown background taskId "${taskId}".` };
     const shouldKill = task.groupHandle ? task.groupHandle.isActive() : task.status === 'running';
     if (shouldKill) {
@@ -439,6 +469,8 @@ export async function stopAllBackgroundProcesses(): Promise<void> {
 export function buildBgProcessToolsRuntime(options: {
   workspaceRoot: string;
   manager?: BackgroundProcessManager;
+  sessionId?: string;
+  scopeKey?: string;
   shellError?: (command: string, cwd?: string) => string | undefined;
   readonly?: boolean;
 }): {
@@ -485,16 +517,18 @@ export function buildBgProcessToolsRuntime(options: {
         command,
         cwd,
         label: typeof call.input.label === 'string' ? call.input.label : undefined,
+        ownerId: options.sessionId,
+        scopeKey: options.scopeKey,
       });
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
     if (action === 'list') {
-      const tasks = manager.listTasks(options.workspaceRoot);
+      const tasks = manager.listTasks(options.workspaceRoot, options.sessionId);
       return { ok: true, isError: false, content: JSON.stringify({ ok: true, count: tasks.length, tasks }) };
     }
     if (action === 'logs') {
       const tailChars = typeof call.input.tailChars === 'number' ? call.input.tailChars : 8_000;
-      const res = manager.getLogs(String(call.input.taskId ?? ''), tailChars, options.workspaceRoot);
+      const res = manager.getLogs(String(call.input.taskId ?? ''), tailChars, options.workspaceRoot, options.sessionId);
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
     if (action === 'write_stdin') {
@@ -502,11 +536,22 @@ export function buildBgProcessToolsRuntime(options: {
         const error = 'BLOCKED (READONLY_MODE): Cannot write stdin in readonly mode.';
         return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
       }
+      const taskId = String(call.input.taskId ?? '');
+      const stdinInput = String(call.input.input ?? '');
+      if (options.shellError) {
+        const task = manager.getTask(taskId, options.workspaceRoot, options.sessionId);
+        if (!task) {
+          return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unknown background taskId "${taskId}".` }) };
+        }
+        const error = options.shellError(task.command, task.cwd) ?? options.shellError(stdinInput, task.cwd);
+        if (error) return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
+      }
       const res = manager.writeStdin(
-        String(call.input.taskId ?? ''),
-        String(call.input.input ?? ''),
+        taskId,
+        stdinInput,
         call.input.newline !== false,
         options.workspaceRoot,
+        options.sessionId,
       );
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
@@ -515,7 +560,16 @@ export function buildBgProcessToolsRuntime(options: {
         const error = 'BLOCKED (READONLY_MODE): Cannot stop background processes in readonly mode.';
         return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
       }
-      const res = await manager.stopTask(String(call.input.taskId ?? ''), options.workspaceRoot);
+      const taskId = String(call.input.taskId ?? '');
+      if (options.shellError) {
+        const task = manager.getTask(taskId, options.workspaceRoot, options.sessionId);
+        if (!task) {
+          return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unknown background taskId "${taskId}".` }) };
+        }
+        const error = options.shellError(task.command, task.cwd);
+        if (error) return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
+      }
+      const res = await manager.stopTask(taskId, options.workspaceRoot, options.sessionId);
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
     return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unsupported bg_process action "${action}".` }) };

@@ -38,7 +38,13 @@ export function sessionToolRuntimes(
       fetchImpl,
       signal,
     }),
-    buildBgProcessToolsRuntime({ workspaceRoot, shellError: lease?.shellError, readonly: lease?.mode === 'readonly' }),
+    buildBgProcessToolsRuntime({
+      workspaceRoot,
+      sessionId,
+      scopeKey: lease?.restricted ? (lease.slotId ? `${lease.mode}:${lease.slotId}` : lease.mode) : undefined,
+      shellError: lease?.shellError,
+      readonly: lease?.mode === 'readonly',
+    }),
     buildDovetAgentToolsRuntime({
       dovetPluginStore,
       workspaceRoot,
