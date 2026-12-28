@@ -255,6 +255,7 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
   const activeCompareRunRef = useRef<ActiveCompareRun | null>(null);
   activeCompareRunRef.current = activeCompareRun;
   const compareStreamAbortsRef = useRef<Set<AbortController>>(new Set());
+  const startingCompareCtrlRef = useRef<AbortController | null>(null);
 
   const updateActiveCompareRun = useCallback((next: SetStateAction<ActiveCompareRun | null>) => {
     const resolved = typeof next === 'function' ? next(activeCompareRunRef.current) : next;
@@ -267,9 +268,13 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
       ctrl.abort();
     }
     compareStreamAbortsRef.current.clear();
+    if (startingCompareCtrlRef.current) {
+      startingCompareCtrlRef.current = null;
+      startingRunRef.current = false;
+    }
     updateActiveCompareRun(null);
     setCompareModelIdsState([]);
-  }, [updateActiveCompareRun]);
+  }, [startingRunRef, updateActiveCompareRun]);
 
   const setCompareModelIds = useCallback((next: string[]) => {
     const seen = new Set<string>();
@@ -327,11 +332,12 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     if (!fullPrompt && !isSingleRetry) return false;
 
     const autoTitle = firstPromptTitle(rawBody || fullPrompt) || '模型对比';
+    const streamAbortCtrl = new AbortController();
+    startingCompareCtrlRef.current = streamAbortCtrl;
     startingRunRef.current = true;
     const entryEpoch = runEpochRef.current;
     let sid = initialSid;
     let response: Response;
-    const streamAbortCtrl = new AbortController();
 
     try {
       if (!sid) {
@@ -436,7 +442,10 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
       }
       return false;
     } finally {
-      startingRunRef.current = false;
+      if (startingCompareCtrlRef.current === streamAbortCtrl) {
+        startingCompareCtrlRef.current = null;
+        startingRunRef.current = false;
+      }
     }
 
     // Consume multiplexed SSE stream

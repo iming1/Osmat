@@ -560,6 +560,10 @@ describe('useCompareRunActions lifecycle hardening', () => {
     deps.runEpochRef.current += 1;
     actions.resetCompareRun();
     expect(capturedSignal?.aborted).toBe(true);
+    expect(deps.startingRunRef.current).toBe(false);
+
+    // A new request on the new gateway acquires startingRunRef before the old fetch settles
+    deps.startingRunRef.current = true;
 
     // Even if fetch resolves late, epoch fence must skip draft clear and activeCompareRun setup
     resolveFetch(createControlledSseStream().response);
@@ -567,6 +571,7 @@ describe('useCompareRunActions lifecycle hardening', () => {
     actions = render();
 
     expect(ok).toBe(false);
+    expect(deps.startingRunRef.current).toBe(true);
     expect(ephemeralMod.getComposerText()).toBe('Unsent compare draft');
     expect(actions.activeCompareRun).toBeNull();
     expect(sessionFetchUrls).toEqual([]);
