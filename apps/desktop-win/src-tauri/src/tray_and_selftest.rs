@@ -74,13 +74,46 @@ pub(crate) fn parse_launch_options_from(args: &[String]) -> HostLaunchOptions {
 #[serde(rename_all = "camelCase")]
 pub struct SelfTestBenchmarkReport {
     pub ok: bool,
-    pub idle_tray_working_set_mb: f64,
-    pub idle_tray_private_mb: f64,
-    pub windowed_shell_working_set_mb: f64,
-    pub windowed_shell_private_mb: f64,
-    pub post_release_tray_working_set_mb: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_tray_working_set_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_tray_private_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windowed_shell_working_set_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windowed_shell_private_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_release_tray_working_set_mb: Option<f64>,
     pub remaining_webview_children_after_close: usize,
     pub cloak_verified: bool,
+}
+
+pub(crate) fn build_self_test_benchmark_report(
+    idle_memory_mb: Option<(f64, f64)>,
+    windowed_memory_mb: Option<(f64, f64)>,
+    post_release_memory_mb: Option<(f64, f64)>,
+    remaining_webview_children_after_close: usize,
+    cloak_verified: bool,
+) -> SelfTestBenchmarkReport {
+    let (idle_tray_working_set_mb, idle_tray_private_mb) = idle_memory_mb.unzip();
+    let (windowed_shell_working_set_mb, windowed_shell_private_mb) = windowed_memory_mb.unzip();
+    let post_release_tray_working_set_mb = post_release_memory_mb.map(|(ws, _)| ws);
+    let ok = cloak_verified
+        && remaining_webview_children_after_close == 0
+        && idle_memory_mb.is_some()
+        && windowed_memory_mb.is_some()
+        && post_release_memory_mb.is_some();
+
+    SelfTestBenchmarkReport {
+        ok,
+        idle_tray_working_set_mb,
+        idle_tray_private_mb,
+        windowed_shell_working_set_mb,
+        windowed_shell_private_mb,
+        post_release_tray_working_set_mb,
+        remaining_webview_children_after_close,
+        cloak_verified,
+    }
 }
 
 #[cfg(windows)]
@@ -285,7 +318,7 @@ pub(crate) fn spawn_self_test_runner(app: AppHandle, out_path: Option<PathBuf>, 
     thread::spawn(move || {
         let host_pid = std::process::id();
         thread::sleep(Duration::from_millis(150));
-        let (idle_ws, idle_priv) = get_own_memory_mb();
+        let idle_memory_mb = get_own_memory_mb();
 
         let cloak_verified = open_or_focus_main_window(&app, false).unwrap_or(false);
         let wait_ms = std::env::var("OSMAT_SELF_TEST_WAIT_MS")
@@ -294,7 +327,7 @@ pub(crate) fn spawn_self_test_runner(app: AppHandle, out_path: Option<PathBuf>, 
             .unwrap_or(1500)
             .clamp(1500, 120_000);
         thread::sleep(Duration::from_millis(wait_ms));
-        let (win_ws, win_priv) = get_own_memory_mb();
+        let windowed_memory_mb = get_own_memory_mb();
 
         let _ = release_main_webview(&app);
         thread::sleep(Duration::from_millis(600));
@@ -304,19 +337,16 @@ pub(crate) fn spawn_self_test_runner(app: AppHandle, out_path: Option<PathBuf>, 
             thread::sleep(Duration::from_millis(50));
             remaining = count_descendant_processes_by_name(host_pid, "msedgewebview2.exe");
         }
-        let (post_ws, _) = get_own_memory_mb();
+        let post_release_memory_mb = get_own_memory_mb();
 
-        let ok = cloak_verified && remaining == 0;
-        let report = SelfTestBenchmarkReport {
-            ok,
-            idle_tray_working_set_mb: idle_ws,
-            idle_tray_private_mb: idle_priv,
-            windowed_shell_working_set_mb: win_ws,
-            windowed_shell_private_mb: win_priv,
-            post_release_tray_working_set_mb: post_ws,
-            remaining_webview_children_after_close: remaining,
+        let report = build_self_test_benchmark_report(
+            idle_memory_mb,
+            windowed_memory_mb,
+            post_release_memory_mb,
+            remaining,
             cloak_verified,
-        };
+        );
+        let ok = report.ok;
 
         if let Ok(mut json) = serde_json::to_string_pretty(&report) {
             json.push('\n');
@@ -356,5 +386,94 @@ mod tests {
         assert!(!opts.headless_tray);
         assert!(!opts.quit_running);
         assert_eq!(opts.self_test_out, Some(PathBuf::from("report.json")));
+    }
+
+    #[test]
+    fn self_test_benchmark_report_serializes_present_memory_readings() {
+        let report = build_self_test_benchmark_report(
+            Some((12.5, 6.25)),
+            Some((48.0, 24.5)),
+            Some((14.0, 7.0)),
+            0,
+            true,
+        );
+        let value = serde_json::to_value(&report).expect("serialize benchmark report");
+
+        assert!(report.ok);
+        assert_eq!(value.get("ok"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            value.get("idleTrayWorkingSetMb"),
+            Some(&serde_json::json!(12.5))
+        );
+        assert_eq!(
+            value.get("idleTrayPrivateMb"),
+            Some(&serde_json::json!(6.25))
+        );
+        assert_eq!(
+            value.get("windowedShellWorkingSetMb"),
+            Some(&serde_json::json!(48.0))
+        );
+        assert_eq!(
+            value.get("windowedShellPrivateMb"),
+            Some(&serde_json::json!(24.5))
+        );
+        assert_eq!(
+            value.get("postReleaseTrayWorkingSetMb"),
+            Some(&serde_json::json!(14.0))
+        );
+    }
+
+    #[test]
+    fn self_test_benchmark_report_fails_and_omits_missing_memory_readings() {
+        let cases = [
+            (
+                None,
+                Some((48.0, 24.5)),
+                Some((14.0, 7.0)),
+                &["idleTrayWorkingSetMb", "idleTrayPrivateMb"][..],
+                &[
+                    "windowedShellWorkingSetMb",
+                    "windowedShellPrivateMb",
+                    "postReleaseTrayWorkingSetMb",
+                ][..],
+            ),
+            (
+                Some((12.5, 6.25)),
+                None,
+                Some((14.0, 7.0)),
+                &["windowedShellWorkingSetMb", "windowedShellPrivateMb"][..],
+                &[
+                    "idleTrayWorkingSetMb",
+                    "idleTrayPrivateMb",
+                    "postReleaseTrayWorkingSetMb",
+                ][..],
+            ),
+            (
+                Some((12.5, 6.25)),
+                Some((48.0, 24.5)),
+                None,
+                &["postReleaseTrayWorkingSetMb"][..],
+                &[
+                    "idleTrayWorkingSetMb",
+                    "idleTrayPrivateMb",
+                    "windowedShellWorkingSetMb",
+                    "windowedShellPrivateMb",
+                ][..],
+            ),
+        ];
+
+        for (idle, windowed, post_release, omitted_keys, present_keys) in cases {
+            let report = build_self_test_benchmark_report(idle, windowed, post_release, 0, true);
+            let value = serde_json::to_value(&report).expect("serialize benchmark report");
+
+            assert!(!report.ok);
+            assert_eq!(value.get("ok"), Some(&serde_json::json!(false)));
+            for key in omitted_keys {
+                assert!(value.get(*key).is_none(), "expected {key} to be omitted");
+            }
+            for key in present_keys {
+                assert!(value.get(*key).is_some(), "expected {key} to be present");
+            }
+        }
     }
 }

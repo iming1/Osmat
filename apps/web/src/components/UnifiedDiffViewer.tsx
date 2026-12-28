@@ -93,7 +93,6 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
   const [activeComment, setActiveComment] = useState<DiffLineCommentTarget | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const copyCtrlRef = useRef<ReturnType<typeof createCopyFeedbackController> | null>(null);
-  const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const ctrl = createCopyFeedbackController(setCopied);
@@ -166,8 +165,9 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
   };
 
   const handleCloseComment = () => {
+    wrapRef.current?.querySelector<HTMLButtonElement>('.ah-diff-comment-trigger[aria-expanded="true"]')
+      ?.focus({ preventScroll: true });
     setActiveComment(null);
-    lastTriggerRef.current?.focus({ preventScroll: true });
   };
 
   const handleSubmitComment = (note: string) => {
@@ -253,9 +253,9 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
         ) : (
           visibleLines.map((line, idx) => {
             const isCommentable = canComment && (line.kind === 'add' || line.kind === 'del' || line.kind === 'ctx');
-            const lineNumber = resolveUnifiedLineNumber(line);
-            const side: 'old' | 'new' = line.kind === 'del' ? 'old' : 'new';
             const isSelected = activeComment !== null && activeComment.sourceIndex === idx;
+            const lineNumber = isSelected ? activeComment.lineNumber : resolveUnifiedLineNumber(line);
+            const side = isSelected ? activeComment.side : line.kind === 'del' ? 'old' : 'new';
             const targetBase = resolvedFilePath || (isEn ? 'diff' : '代码差异');
             const targetLabel = lineNumber !== undefined ? `${targetBase}:L${lineNumber}` : targetBase;
 
@@ -269,8 +269,7 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
                     : (isEn ? 'Comment on this line' : '评论此行')
                 }
                 aria-expanded={isSelected}
-                onClick={(e) => {
-                  lastTriggerRef.current = e.currentTarget;
+                onClick={() => {
                   handleOpenComment({
                     sourceIndex: idx,
                     side,
