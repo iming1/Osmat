@@ -357,6 +357,9 @@ export function SettingsNotificationsPanel({
         isEn ? 'Alerts & push channel are working properly.' : '提醒与推送通道工作正常。',
         prepared.nextNotif,
         true,
+        undefined,
+        false,
+        mode === 'ntfy' ? { type: 'test', skipLocalAlerts: true } : { type: 'test' },
       );
       store.pushToast(resolveTestPushToast({ mode, res, inTauriDesktop, showMobileOnly, isEn }));
     } finally {
@@ -532,7 +535,7 @@ export function SettingsNotificationsPanel({
           checked={masterNotifChecked}
           onChange={(on) => void handleToggleMasterNotifications(on)}
         />
-        {showMobileOnly || inTauriDesktop || effectivePermState === 'granted' || effectivePermState === 'prompt' ? (
+        {showMobileOnly || inTauriDesktop || effectivePermState === 'granted' || effectivePermState === 'prompt' || effectivePermState === 'blocked' ? (
           <>
             <SettingsDivider />
             <div className="settings-inline-pad">
@@ -573,7 +576,7 @@ export function SettingsNotificationsPanel({
                     <IconSend size={13} />
                     <span>{inTauriDesktop ? (isEn ? 'Test Alert' : '发送测试提醒') : (isEn ? 'Test Alert' : '发送测试通知')}</span>
                   </button>
-                ) : effectivePermState !== 'unsupported' ? (
+                ) : effectivePermState !== 'unsupported' && (effectivePermState !== 'blocked' || isAndroidBridge) ? (
                   <button
                     type="button"
                     className="btn btn-compact btn-primary"
