@@ -21,6 +21,7 @@ import {
   type LocalMcpImportSelection,
   type LocalMcpScope,
   type LocalMcpServerStatus,
+  type LocalMcpStatusSnapshot,
 } from '../state/localMcpApi';
 import { editLocalMcpJson, type LocalMcpDraft, type LocalMcpEdit } from '../state/localMcpEdit';
 import type { OsmatProductStore } from '../types/product';
@@ -37,7 +38,12 @@ export interface SettingsLocalMcpPanelProps {
   onBack: () => void;
 }
 
-type LoadedStatus = { workspace: string; servers: LocalMcpServerStatus[]; configErrors: LocalMcpConfigError[] };
+type LoadedStatus = {
+  workspace: string;
+  servers: LocalMcpServerStatus[];
+  configErrors: LocalMcpConfigError[];
+  configuredNamesByScope?: LocalMcpStatusSnapshot['configuredNamesByScope'];
+};
 const NO_STATUS: Omit<LoadedStatus, 'workspace'> = { servers: [], configErrors: [] };
 
 export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelProps) {
@@ -54,7 +60,7 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
 
   const [loadedStatus, setLoadedStatus] = useState<LoadedStatus | null>(null);
   // Row buttons write to the active workspace, so rows probed for another one must not be shown.
-  const { servers, configErrors } = loadedStatus?.workspace === activeWorkspace ? loadedStatus : NO_STATUS;
+  const { servers, configErrors, configuredNamesByScope } = loadedStatus?.workspace === activeWorkspace ? loadedStatus : NO_STATUS;
   const [loadingStatus, setLoadingStatus] = useState<boolean>(false);
   const [statusError, setStatusError] = useState<string>('');
   const [reconnectingMap, setReconnectingMap] = useState<Record<string, boolean>>({});
@@ -78,6 +84,12 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
   const [removing, setRemoving] = useState<LocalMcpServerStatus | null>(null);
 
   const existingNamesByScope = useMemo(() => {
+    if (configuredNamesByScope) {
+      return {
+        global: new Set(configuredNamesByScope.global.map((name) => name.trim()).filter(Boolean)),
+        workspace: new Set(configuredNamesByScope.workspace.map((name) => name.trim()).filter(Boolean)),
+      };
+    }
     const global = new Set<string>();
     const workspace = new Set<string>();
     for (const srv of servers) {
@@ -86,7 +98,7 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
       else global.add(name);
     }
     return { global, workspace };
-  }, [servers]);
+  }, [configuredNamesByScope, servers]);
 
   const mountedRef = useRef(true);
   const scopeRef = useRef<LocalMcpScope>(scope);
@@ -125,7 +137,12 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
       const res = await fetchLocalMcpStatus(activeWorkspace || undefined, ctrl.signal);
       if (ctrl.signal.aborted || seq !== statusSeqRef.current) return;
       if (res.ok) {
-        setLoadedStatus({ workspace: activeWorkspace, servers: res.servers, configErrors: res.configErrors });
+        setLoadedStatus({
+          workspace: activeWorkspace,
+          servers: res.servers,
+          configErrors: res.configErrors,
+          configuredNamesByScope: res.configuredNamesByScope,
+        });
       } else {
         setLoadedStatus(null);
         setStatusError(res.error || (isEn ? 'Failed to probe local MCP servers.' : '探测本地 MCP 服务状态失败。'));
@@ -198,6 +215,7 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
             ? (isEn ? `Reconnected "${updated.name}" (${updated.toolCount} tools)` : `已重连 "${updated.name}"（发现 ${updated.toolCount} 个工具）`)
             : (isEn ? `Reconnect failed for "${updated.name}"` : `"${updated.name}" 重连失败`),
         );
+        void store.refreshCompiledPrompt(true);
       } else {
         store.pushToast(res.message || (isEn ? `Failed to reconnect "${serverName}"` : `重连 "${serverName}" 失败`));
       }
@@ -218,7 +236,12 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
       if (!mountedRef.current) return;
       if (res.ok && res.servers) {
         if (workspaceRef.current === targetWorkspace && statusSeqRef.current === startStatusSeq) {
-          setLoadedStatus({ workspace: targetWorkspace, servers: res.servers, configErrors: res.configErrors ?? [] });
+          setLoadedStatus({
+            workspace: targetWorkspace,
+            servers: res.servers,
+            configErrors: res.configErrors ?? [],
+            configuredNamesByScope: res.configuredNamesByScope,
+          });
           setStatusError('');
         }
         store.pushToast(isEn ? 'Approved workspace .Osmat/mcp.json' : '已信任当前工作区 .Osmat/mcp.json');
@@ -261,7 +284,12 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
         setEditorContext({ scope: scopeRef.current, workspace: targetWorkspace });
       }
       if (res.servers && workspaceRef.current === targetWorkspace && statusSeqRef.current === startStatusSeq) {
-        setLoadedStatus({ workspace: targetWorkspace, servers: res.servers, configErrors: res.configErrors ?? [] });
+        setLoadedStatus({
+          workspace: targetWorkspace,
+          servers: res.servers,
+          configErrors: res.configErrors ?? [],
+          configuredNamesByScope: res.configuredNamesByScope,
+        });
         setStatusError('');
       }
       const hasUnapprovedWorkspace = Boolean(
@@ -358,7 +386,12 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
         setEditorContext({ scope: scopeRef.current, workspace: targetWorkspace });
       }
       if (res.servers && workspaceRef.current === targetWorkspace && statusSeqRef.current === startStatusSeq) {
-        setLoadedStatus({ workspace: targetWorkspace, servers: res.servers, configErrors: res.configErrors ?? [] });
+        setLoadedStatus({
+          workspace: targetWorkspace,
+          servers: res.servers,
+          configErrors: res.configErrors ?? [],
+          configuredNamesByScope: res.configuredNamesByScope,
+        });
         setStatusError('');
       }
       const appliedCount = (res.imported?.length ?? 0) + (res.overwritten?.length ?? 0);

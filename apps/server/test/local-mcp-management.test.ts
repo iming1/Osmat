@@ -754,6 +754,38 @@ describe('Local MCP HTTP Management API (/v1/mcp/local/*)', () => {
         ]),
       );
       expect(snapshot.servers.filter((s) => s.name === 'sharedUnapproved')).toHaveLength(1);
+      expect(snapshot.configuredNamesByScope).toEqual({
+        global: ['sharedDisabled', 'sharedUnapproved'],
+        workspace: ['sharedDisabled', 'sharedUnapproved', 'projOnly'],
+      });
+    } finally {
+      if (prevEnvMcp === undefined) delete process.env.OSMAT_MCP_CONFIG;
+      else process.env.OSMAT_MCP_CONFIG = prevEnvMcp;
+    }
+  });
+
+  it('returns configuredNamesByScope with trimmed raw keys including shadowed active workspace servers', async () => {
+    const root = makeTempDir('osmat-mcp-scope-names-');
+    const homeDir = join(root, 'home');
+    const wsDir = join(root, 'ws');
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(join(wsDir, '.Osmat'), { recursive: true });
+    const prevEnvMcp = process.env.OSMAT_MCP_CONFIG;
+    delete process.env.OSMAT_MCP_CONFIG;
+    try {
+      writeFileSync(join(homeDir, 'mcp.json'), JSON.stringify({ mcpServers: { ' github ': { url: 'http://127.0.0.1:9100/g' } } }), 'utf8');
+      writeFileSync(
+        join(wsDir, '.Osmat', 'mcp.json'),
+        JSON.stringify({ mcpServers: { github: { url: 'http://127.0.0.1:9200/w' }, ' wsOnly ': { url: 'http://127.0.0.1:9201/w' } } }),
+        'utf8',
+      );
+      const snapshot = await probeLocalMcpServersStatus({
+        osmatHomeDir: homeDir,
+        workspaceRoot: wsDir,
+        fetchImpl: (async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }), { status: 200 })) as typeof fetch,
+      });
+      expect(snapshot.servers.filter((s) => s.name === 'github')).toHaveLength(1);
+      expect(snapshot.configuredNamesByScope).toEqual({ global: ['github'], workspace: ['github', 'wsOnly'] });
     } finally {
       if (prevEnvMcp === undefined) delete process.env.OSMAT_MCP_CONFIG;
       else process.env.OSMAT_MCP_CONFIG = prevEnvMcp;
