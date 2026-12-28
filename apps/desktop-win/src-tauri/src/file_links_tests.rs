@@ -305,7 +305,7 @@ fn dispatch_file_action_routes_choose_and_save_prompt_to_main_dispatcher() {
                     save_prompt_flag.store(true, Ordering::SeqCst);
                     Ok(Some(PathBuf::from(r"D:\out\copy")))
                 },
-                save_copy_blocking: move |source, target, appended| {
+                save_copy_blocking: move |source: PathBuf, target: PathBuf, appended: bool| {
                     assert_eq!(source, PathBuf::from(r"D:\reports\index.html"));
                     assert_eq!(target, PathBuf::from(r"D:\out\copy.html"));
                     assert!(appended);
