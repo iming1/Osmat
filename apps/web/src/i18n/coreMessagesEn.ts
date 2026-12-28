@@ -42,8 +42,7 @@ export const CORE_MESSAGES_EN = {
   exportShort: 'Export',
   switchToLight: 'Switch to light mode',
   switchToDark: 'Switch to dark mode',
-  openAuxPanel: 'Open context panel',
-  closeAuxPanel: 'Close context panel',
+  remoteControl: 'Remote Control & Devices',
   minimizeTray: 'Minimize to tray',
   awaitingConfirm: 'Awaiting Approval',
   confirmPromptPrefix: 'Approve: ',
@@ -180,8 +179,6 @@ export const CORE_MESSAGES_EN = {
     'Recommend the cleanest next step',
   ],
 
-  // Auxiliary Panel
-  auxTitle: 'Context Panel',
   tabCollab: 'Parallel Collab',
   tabTeam: 'Agent team',
   tabBoard: 'Task board',
@@ -363,7 +360,7 @@ export const CORE_MESSAGES_EN = {
   lazyLoadingSession: 'Loading session…',
   lazyLoadingDovet: 'Loading Dovet…',
   lazyLoadingMagpie: 'Loading Magpie…',
-  lazyLoadingSidebar: 'Loading sidebar…',
+  lazyLoadingSidebar: 'Loading tool…',
   lazyLoadingCommandPalette: 'Loading command palette…',
   lazyLoadingCheckpoints: 'Loading checkpoints…',
   lazyLoadingSettings: 'Loading settings…',

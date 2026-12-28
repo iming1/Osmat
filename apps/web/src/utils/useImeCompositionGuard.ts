@@ -9,6 +9,19 @@
  * Author: Tanner
  */
 import { useEffect, useRef } from 'react';
+import type { MouseEvent } from 'react';
+
+export function canAutoFocusInput() {
+  return typeof window === 'undefined' || !window.matchMedia?.('(max-width: 700px), (pointer: coarse)').matches;
+}
+
+export function keepComposerButtonTarget(event: MouseEvent) {
+  if (event.button !== 0 || !(event.target instanceof Element)) return;
+  const button = event.target.closest('button');
+  if (!button || button.disabled || document.activeElement?.tagName !== 'TEXTAREA' || canAutoFocusInput()) return;
+  if (event.type === 'mousedown') event.preventDefault();
+  else button.focus({ preventScroll: true });
+}
 
 export const DEFAULT_IME_POST_END_WINDOW_MS = 100;
 const POST_END_SUPPRESSED_KEYS = new Set(['Enter', 'Escape', 'Tab']);

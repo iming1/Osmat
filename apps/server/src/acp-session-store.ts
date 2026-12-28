@@ -263,14 +263,13 @@ export function settleCompletedAcpTurn(params: {
   loopEntries: SessionTreeEntry[];
   resolvedMode: ResolvedHarnessMode;
   fallbackModelId: string;
-  userHistoryItem: AcpHistoryItem;
   wasCancelled: boolean;
   currentTurn: number;
   pendingTurnText: string;
   pendingTurnThinking: string;
   settledAt: string;
 }): void {
-  const { session, store, snap, loopEntries, resolvedMode, fallbackModelId, userHistoryItem, wasCancelled, currentTurn, pendingTurnText, pendingTurnThinking, settledAt } = params;
+  const { session, store, snap, loopEntries, resolvedMode, fallbackModelId, wasCancelled, currentTurn, pendingTurnText, pendingTurnThinking, settledAt } = params;
   if (loopEntries.length > snap.priorEntryCount) {
     session.entries = loopEntries;
   }
@@ -293,10 +292,10 @@ export function settleCompletedAcpTurn(params: {
       newEntries.push(partialEntry);
     }
   }
+  if (!newEntries.length) session.history.length = snap.priorHistoryCount;
   if (newEntries.length > 0) {
     session.title = snap.nextTitle;
     session.modelId = snap.requestedModelId;
-    session.history.push(userHistoryItem);
     appendLoopEntriesToAcpHistory({
       history: session.history,
       entries: newEntries,
@@ -363,18 +362,7 @@ export function recoverCaughtAcpTurn(params: {
     session.cancelled = wasCancelled;
     session.updatedAt = caughtAt;
     session.entries = [...session.entries.slice(0, snap.priorEntryCount), userEntry, partialEntry];
-    session.history.length = snap.priorHistoryCount;
-    session.history.push({
-      id: `usr_${randomUUID().slice(0, 8)}`,
-      role: 'user',
-      kind: 'message',
-      text: promptText,
-      content: promptText,
-      status: 'completed',
-      timestamp: caughtAt,
-      harnessMode: resolvedMode,
-      modelId,
-    });
+    session.history.length = snap.priorHistoryCount + 1;
     appendLoopEntriesToAcpHistory({
       history: session.history,
       entries: [partialEntry],

@@ -25,7 +25,8 @@ import {
 } from '../state/localMcpApi';
 import { editLocalMcpJson, type LocalMcpDraft, type LocalMcpEdit } from '../state/localMcpEdit';
 import type { OsmatProductStore } from '../types/product';
-import { IconAlertFence, IconArrowLeft, IconCheck, IconDownload, IconLayers, IconPlug, IconPlus, IconRefresh, IconTrash } from './Icons';
+import { IconAlertFence, IconCheck, IconDownload, IconLayers, IconPlug, IconPlus, IconRefresh, IconTrash } from './Icons';
+import { DetailTitle } from './DetailTitle';
 import { LocalMcpCatalogDialog } from './LocalMcpCatalogDialog';
 import { LocalMcpAddDialog, LocalMcpImportDialog, LocalMcpRemoveDialog } from './LocalMcpDialogs';
 import { ModernSwitch, SegmentedControl, SettingsDivider, SettingsSection } from './Primitives';
@@ -424,13 +425,7 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
   return (
     <div className="settings-pane-stack" data-testid="local-mcp-panel">
       <div className="settings-sub-back-bar" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-          <button type="button" className="btn btn-compact btn-subtle" onClick={onBack}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Plugins' : '返回执行器与插件'}</span>
-          </button>
-          <strong>{isEn ? 'Local MCP' : '本地 MCP 服务'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'Local MCP' : '本地 MCP 服务'} onBack={onBack} />
         {isServerHub ? (
           <div className="local-mcp-server-meta">
             <button
@@ -467,7 +462,7 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
       </div>
 
       {!isServerHub ? (
-        <SettingsSection title={isEn ? 'Local MCP Servers' : '本地 MCP 服务'}>
+        <SettingsSection>
           <div className="settings-inline-pad">
             <p className="muted-text" style={{ margin: 0, fontSize: '0.84375rem', lineHeight: 1.55 }}>
               {isEn

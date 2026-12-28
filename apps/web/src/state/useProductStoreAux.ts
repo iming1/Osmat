@@ -5,6 +5,7 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { canAutoFocusInput } from '../utils/useImeCompositionGuard';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { composerKey } from './composerPreferences';
@@ -145,7 +146,7 @@ export function readInitialRightSidebarOpen(): boolean {
 }
 
 export function summarizeToolArgs(input: Record<string, unknown>): string {
-  for (const k of ['path', 'command', 'pattern', 'query', 'packageName', 'package_name', 'url', 'action']) {
+  for (const k of ['command', 'cmd', 'CommandLine', 'path', 'pattern', 'query', 'packageName', 'package_name', 'url', 'action']) {
     if (typeof input[k] === 'string' && String(input[k]).trim()) return String(input[k]).trim().slice(0, 80);
   }
   const raw = JSON.stringify(input);
@@ -314,7 +315,7 @@ export function useProductStoreAux(params: {
   workspaceExplicitlyClearedRef?: MutableRefObject<boolean>;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
   sessionsRef?: MutableRefObject<PersistentChatSession[]>;
-  hydrateBranch?: (sessionId: string) => Promise<PersistentChatSession | null | void>;
+  hydrateBranch?: BranchSwitcherHooks['hydrateBranch'];
   activeSessionIdRef: MutableRefObject<string>;
   gatewayScopeSeqRef?: MutableRefObject<number>;
   sessionPatchSeqRef?: MutableRefObject<SessionPatchSequence>;
@@ -582,7 +583,7 @@ export function useProductStoreAux(params: {
         `$ ${item.command}${output ? `\n${output}` : ''}`,
       );
       window.requestAnimationFrame(() => {
-        document.getElementById('osmat-remote-prompt')?.focus();
+        if (canAutoFocusInput()) document.getElementById('osmat-remote-prompt')?.focus();
       });
     },
     [addQuote],
@@ -678,7 +679,7 @@ export function useProductLayoutState() {
   const [sidebarWidth, setSidebarWidthState] = useState<number>(readInitialSidebarWidth);
   const [rightSidebarOpen, setRightSidebarOpenState] = useState<boolean>(readInitialRightSidebarOpen);
   const [rightSidebarWidth, setRightSidebarWidthState] = useState<number>(readInitialRightSidebarWidth);
-  const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTabId>('overview');
+  const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTabId>('review');
   const sidebarCollapsedRef = useRef<boolean>(sidebarCollapsed);
   sidebarCollapsedRef.current = sidebarCollapsed;
 
@@ -686,9 +687,10 @@ export function useProductLayoutState() {
     setRightSidebarOpenState(open);
     try { localStorage.setItem(RIGHT_SIDEBAR_OPEN_KEY, String(open)); } catch { /* ignore */ }
   }, []);
-  const openContextSidebar = useCallback((tab?: RightSidebarTabId) => {
-    if (tab) setRightSidebarTab(tab);
-    setRightSidebarOpen(true);
+  const openContextSidebar = useCallback((tab: RightSidebarTabId) => {
+    setRightSidebarTab(tab);
+    if (tab === 'host') setRightSidebarOpenState(true);
+    else setRightSidebarOpen(true);
   }, [setRightSidebarOpen]);
   const setSidebarWidth = useCallback((width: number) => {
     const clamped = Math.min(400, Math.max(248, Math.round(width)));
@@ -710,7 +712,7 @@ export function useProductLayoutState() {
   return {
     sidebarCollapsed, toggleSidebarCollapsed, sidebarWidth, setSidebarWidth,
     rightSidebarOpen, setRightSidebarOpen, rightSidebarWidth, setRightSidebarWidth,
-    rightSidebarTab, setRightSidebarTab, openContextSidebar,
+    rightSidebarTab, openContextSidebar,
     modals, setDrawerOpen, setCommandPaletteOpen, setCheckpointsModalOpen, setSettingsOpen, setLaunchModalOpen,
     findInChatQuery, setFindInChatQuery, setFindInChatOpen,
   };

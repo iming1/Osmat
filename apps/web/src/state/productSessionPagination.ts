@@ -208,6 +208,7 @@ export function useProductSessionPagination(deps: {
   } = deps;
 
   const selectSessionAbortRef = useRef<AbortController | null>(null);
+  const pendingTail = useRef<{ id: string; seq: number; result: Promise<PersistentChatSession | null> } | null>(null);
   const hydratedSessionLruRef = useRef<string[]>([]);
   const olderLoadSeqRef = useRef<number>(0);
   const getLiveEntriesRef = useRef(getLiveEntries);
@@ -267,7 +268,7 @@ export function useProductSessionPagination(deps: {
     [sessionsRef, setHistory, setSessions, streamingRunRef, updatePagination],
   );
 
-  const loadHistory = useCallback(async (id: string): Promise<PersistentChatSession | null> => {
+  const readTail = useCallback(async (id: string, expectedLeafId?: string): Promise<PersistentChatSession | null> => {
     const seq = ++selectSessionSeqRef.current;
     olderLoadSeqRef.current += 1;
     selectSessionAbortRef.current?.abort();
@@ -283,7 +284,8 @@ export function useProductSessionPagination(deps: {
     if (seq !== selectSessionSeqRef.current || activeSessionIdRef.current !== id || deletedSessionIdsRef.current.has(id)) {
       return null;
     }
-    if (!page || page.session.sessionId !== id || !Array.isArray(page.session.entries)) {
+    if (!page || page.session.sessionId !== id || !Array.isArray(page.session.entries) ||
+        (expectedLeafId && page.session.activeLeafId !== expectedLeafId)) {
       setHistory({ id, state: 'failed' });
       return null;
     }
@@ -295,6 +297,18 @@ export function useProductSessionPagination(deps: {
       ...(page.siblingBranches ? { siblingBranches: page.siblingBranches } : {}),
     });
   }, [activeSessionIdRef, commitLoadedSession, deletedSessionIdsRef, selectSessionSeqRef, sessionsRef, setHistory]);
+
+  const loadHistory = useCallback((id: string, expectedLeafId?: string) => {
+    const pending = pendingTail.current;
+    if (!expectedLeafId && pending?.id === id && pending.seq === selectSessionSeqRef.current && !selectSessionAbortRef.current?.signal.aborted) {
+      return pending.result;
+    }
+    const result = readTail(id, expectedLeafId).finally(() => {
+      if (pendingTail.current?.result === result) pendingTail.current = null;
+    });
+    pendingTail.current = { id, seq: selectSessionSeqRef.current, result };
+    return result;
+  }, [readTail, selectSessionSeqRef]);
 
   const loadFullHistory = useCallback(async (id: string): Promise<PersistentChatSession | null> => {
     const seq = ++selectSessionSeqRef.current;

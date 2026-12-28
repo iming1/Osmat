@@ -298,12 +298,6 @@ export function ComposerAddMenuPopover({
         </div>
       ) : (
         <>
-          <div className="composer-ctx-head">
-            <span className="composer-tier-section-label" style={{ padding: 0 }}>
-              {isEn ? 'Add Context' : '添加上下文'}
-            </span>
-          </div>
-
           {onStop && <button type="button" className="remote-attach-menu-item" onClick={() => { onClose(); onStop(); }}>
             <IconStop size={15} />
             <span>{isEn ? 'Stop current task' : '停止当前任务'}</span>
@@ -327,7 +321,6 @@ export function ComposerAddMenuPopover({
           >
             <IconPaperclip size={15} />
             <span style={{ flex: 1 }}>{isEn ? 'Files' : '上传文件'}</span>
-            <span className="composer-add-hint">{isEn ? 'Attach' : '本地附件'}</span>
           </button>
 
           <button

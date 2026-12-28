@@ -586,7 +586,7 @@ export class OsmatAcpServer {
       release = prep.release;
       session.cancelled = false;
       const userTimestamp = nowIso();
-      const userHistoryItem: AcpHistoryItem = {
+      session.history.push({
         id: `usr_${randomUUID().slice(0, 8)}`,
         role: 'user',
         kind: 'message',
@@ -596,7 +596,7 @@ export class OsmatAcpServer {
         timestamp: userTimestamp,
         harnessMode: decision.resolvedMode,
         modelId: model.id,
-      };
+      });
       session.memoryStore = session.context.reloadMemoryFromDisk();
       session.context.refreshDiskSkills(prep.workspace.rootDir);
       const refreshed = session.context.refreshWorkspaceContext(prep.workspace.rootDir);
@@ -681,7 +681,6 @@ export class OsmatAcpServer {
         loopEntries: loopRes.entries,
         resolvedMode: decision.resolvedMode,
         fallbackModelId: loopRes.resolvedModel || model.id,
-        userHistoryItem,
         wasCancelled,
         currentTurn,
         pendingTurnText,

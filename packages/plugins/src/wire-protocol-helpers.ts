@@ -28,6 +28,37 @@ export function isSseDoneSentinel(data: string): boolean {
   return data.length <= 16 && (data === '[DONE]' || data.trim() === '[DONE]');
 }
 
+export function createResponseTextCollector(emit: (text: string) => void) {
+  const byId = new Map<string, string>();
+  const byIndex = new Map<number, string>();
+  const append = (id: unknown, index: unknown, text: string, final: boolean) => {
+    const key = typeof id === 'string' && id ? id : undefined;
+    const position = typeof index === 'number' ? index : key ? undefined : 0;
+    const previous = (key && byId.get(key)) ?? (position !== undefined ? byIndex.get(position) : undefined) ?? '';
+    if (final && !text.startsWith(previous)) return;
+    const delta = final ? text.slice(previous.length) : text;
+    const next = final ? text : previous + delta;
+    if (key) byId.set(key, next);
+    if (position !== undefined) byIndex.set(position, next);
+    if (delta) emit(delta);
+  };
+  return {
+    delta(payload: Record<string, unknown>) {
+      if (typeof payload.delta === 'string') append(payload.item_id, payload.output_index, payload.delta, false);
+    },
+    complete(item: Record<string, unknown>, index: unknown) {
+      if (!Array.isArray(item.content)) return;
+      const text = item.content.map(raw => {
+        const part = asPlainObject(raw);
+        if (part?.type === 'refusal' && typeof part.refusal === 'string') return part.refusal;
+        return (part?.type === 'output_text' || part?.type === 'text' || part?.type === 'refusal') &&
+          typeof part.text === 'string' ? part.text : '';
+      }).join('');
+      append(item.id, index, text, true);
+    },
+  };
+}
+
 /**
  * Parses an SSE frame's `data` payload as a JSON object, preserving valid
  * multi-line pretty-printed JSON. When joined parsing fails and `data`

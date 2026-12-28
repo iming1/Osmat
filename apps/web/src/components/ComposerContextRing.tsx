@@ -349,7 +349,7 @@ export function ContextUsageButton({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const style = useComposerPopoverStyle({
-    open, anchorRef: card, isMobile, desiredDesktopWidth: 352, align: 'end',
+    open, anchorRef: card, composerCardRef: card, isMobile, desiredDesktopWidth: 352, align: 'end',
   });
   useComposerPopoverFocus({
     open,
@@ -489,6 +489,12 @@ export function ComposerContextRing({
   const footnote = formatContextFootnote(summary.pct, thresholdPct, isEn);
 
   const isLocalSession = store.connectionMode !== 'platform-gateway';
+  const toggleDetails = () => {
+    onToggle();
+    if (!open && isLocalSession && !isStreamingActive && store.activeSessionPagination?.hasMoreOlder && !store.compiledPrompt) {
+      void store.refreshCompiledPrompt(false);
+    }
+  };
   const compactDisabled = isStreamingActive || !hasConversationMessages;
   const footerActions = isLocalSession ? (
     <button
@@ -507,7 +513,7 @@ export function ComposerContextRing({
   ) : undefined;
 
   return (
-    <ContextUsageButton open={open} onToggle={onToggle} isEn={isEn} isMobile={isMobile} card={composerCardRef}
+    <ContextUsageButton open={open} onToggle={toggleDetails} isEn={isEn} isMobile={isMobile} card={composerCardRef}
       value={compactLabel} pct={summary.pct} hasQuotes={store.quotes.length > 0} footnote={footnote}
       footerActions={footerActions}
       model={summary.modelLabel} icon={<ModelVendorIcon modelId={activeModel?.id || store.selectedModelId}

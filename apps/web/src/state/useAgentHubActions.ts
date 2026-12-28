@@ -330,6 +330,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       const navEpoch = navigationEpochRef.current === prevEpoch ? ++navigationEpochRef.current : navigationEpochRef.current;
 
       let succeeded = false;
+      let readConnectedHistory = false;
       try {
         const outcome = await executeCandidateConnect({
           runner, cand, targetHubId, planCommand: plan.command, initialSession: initialOptimisticSession,
@@ -338,32 +339,30 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           dispatchCommand: dispatch,
         });
         if (!outcome) return null;
+        const stillSelected = navEpoch === navigationEpochRef.current || isSameActiveRemoteTarget(currentTargetRef.current, runner.id, targetHubId);
         if (outcome.status === 'connected') {
           succeeded = true;
           triggerTactileFeedback('confirm');
           updateSessions((prev) => upsertCandidateSession(prev, outcome.resolvedSession, targetHubId, candPidLower));
           migrateCandidateHubWithDockHandoff({
-            runnerId: runner.id,
-            fromHubSessionId: targetHubId,
-            toHubSessionId: outcome.authoritativeHubId,
-            draftScope,
-            migrateAttachments,
+            runnerId: runner.id, fromHubSessionId: targetHubId, toHubSessionId: outcome.authoritativeHubId,
+            draftScope, migrateAttachments,
           });
           scheduleSnap();
-          if (navEpoch !== navigationEpochRef.current) return null;
-          if (outcome.authoritativeHubId !== targetHubId) {
+          if (!stillSelected) return null;
+          readConnectedHistory = outcome.authoritativeHubId === targetHubId;
+          if (!readConnectedHistory) {
             setActiveTarget({ runnerId: runner.id, hubSessionId: outcome.authoritativeHubId });
             opts?.onOptimisticOpen?.(runner.id, outcome.authoritativeHubId);
-          } else {
-            void refreshActiveHistory(false, { background: false });
           }
           return outcome.authoritativeHubId;
         }
         if (outcome.status === 'unknown') {
+          readConnectedHistory = stillSelected;
           scheduleSnap();
         } else {
           updateSessions((prev) => prev.filter((s) => !(s.runnerId === runner.id && s.hubSessionId === targetHubId)));
-          if (navEpoch === navigationEpochRef.current) {
+          if (stillSelected) {
             setActiveTarget((prev) => (prev && prev.runnerId === runner.id && prev.hubSessionId === targetHubId ? null : prev));
           }
         }
@@ -373,6 +372,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       } finally {
         if (connEpoch === activeConnectionEpochRef.current) {
           idempotencyRef.current.release(guardKey, succeeded);
+          if (readConnectedHistory) void refreshActiveHistory(false, { background: false });
           setLaunchingKey((prev) => (prev === cand.providerSessionId ? null : prev));
         }
       }
