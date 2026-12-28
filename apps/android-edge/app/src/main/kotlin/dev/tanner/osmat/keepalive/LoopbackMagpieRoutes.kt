@@ -101,6 +101,7 @@ internal class LoopbackMagpieRoutes(
                 clearCfSecret = clearCfSecret,
                 pinnedAccount = body["pinnedAccount"].strOrNull(),
                 enabledMcpServers = mcpList,
+                pinnedAccountExplicit = body["pinnedAccountExplicit"].boolOrNull() == true,
             )
             magpieClient.clearDashboardCache()
             val payload = buildJsonObject {

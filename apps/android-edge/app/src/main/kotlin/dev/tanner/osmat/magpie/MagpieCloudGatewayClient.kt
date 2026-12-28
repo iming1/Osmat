@@ -111,14 +111,14 @@ class MagpieCloudGatewayClient(
             apiKey = apiKey,
             cfClientId = if (storedCredsMatchOrigin) pluginCfg.cfClientId.trim() else "",
             cfClientSecret = if (storedCredsMatchOrigin) pluginCfg.cfClientSecret.trim() else "",
-            pinnedAccount = pluginCfg.pinnedAccount.trim(),
+            pinnedAccount = if (storedCredsMatchOrigin) pluginCfg.pinnedAccount.trim() else "",
         )
     }
 
     fun publicConfigJson(): JsonObject {
         val cfg = configStore.getMagpiePluginConfig()
         val eff = resolveEffectiveConnectionFromSnapshots(cfg, configStore.getGatewayConfig())
-        return cfg.toPublicJson(eff.baseUrl, eff.apiKey, eff.cfClientId, eff.cfClientSecret.isNotBlank())
+        return cfg.toPublicJson(eff.baseUrl, eff.apiKey, eff.cfClientId, eff.cfClientSecret.isNotBlank(), eff.pinnedAccount)
     }
 
     fun probeModelsWithMetadata(

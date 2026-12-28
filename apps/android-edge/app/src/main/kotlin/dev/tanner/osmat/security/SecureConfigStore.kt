@@ -143,13 +143,14 @@ class SecureConfigStore private constructor(
             effectiveApiKey: String,
             effectiveCfClientId: String = cfClientId,
             effectiveHasCfSecret: Boolean = cfClientSecret.isNotBlank(),
+            effectivePinnedAccount: String = pinnedAccount,
         ): JsonObject = buildJsonObject {
             put("enabled", enabled); put("reusePrimaryEndpoint", reusePrimaryEndpoint)
             put("baseUrl", HttpOriginGuard.stripEmbeddedUrlCredentials(baseUrl))
             put("effectiveBaseUrl", HttpOriginGuard.stripEmbeddedUrlCredentials(effectiveBaseUrl))
             put("hasApiKey", effectiveApiKey.isNotBlank())
             put("apiKeyMasked", maskApiKey(effectiveApiKey)); put("cfClientId", effectiveCfClientId)
-            put("hasCfSecret", effectiveHasCfSecret); put("pinnedAccount", pinnedAccount)
+            put("hasCfSecret", effectiveHasCfSecret); put("pinnedAccount", effectivePinnedAccount)
             put("enabledMcpServers", buildJsonArray { enabledMcpServers.forEach { add(JsonPrimitive(it)) } })
         }
     }
@@ -371,12 +372,13 @@ class SecureConfigStore private constructor(
         clearCfSecret: Boolean = false,
         pinnedAccount: String? = null,
         enabledMcpServers: List<String>? = null,
+        pinnedAccountExplicit: Boolean = false,
     ): MagpiePluginConfig = synchronized(configLock) {
         secrets.requireReadable(*magpieKeys.allKeys())
         MagpiePluginConfigSupport.saveConfig(
             ::getSecret, ::putSecret, ::removeSecret, ::unmaskedSecret, magpieKeys,
             enabled, reusePrimaryEndpoint, baseUrl, apiKey, clearApiKey,
-            cfClientId, cfClientSecret, clearCfSecret, pinnedAccount, enabledMcpServers,
+            cfClientId, cfClientSecret, clearCfSecret, pinnedAccount, enabledMcpServers, pinnedAccountExplicit,
         )
     }
 
@@ -388,18 +390,13 @@ class SecureConfigStore private constructor(
         putSecret(KEY_LEGACY_DEFAULT_CLEANED, "true")
         secrets.requireReadable(
             KEY_MODEL_PROFILES, KEY_ACTIVE_MODEL_PROFILE_ID, KEY_API_BASE_URL, KEY_API_KEY, KEY_DEFAULT_MODEL,
-            KEY_MAGPIE_REUSE_PRIMARY, KEY_MAGPIE_BASE_URL, KEY_MAGPIE_API_KEY, KEY_MAGPIE_CF_ID, KEY_MAGPIE_CF_SECRET, KEY_MAGPIE_CREDENTIAL_ORIGIN,
+            KEY_MAGPIE_REUSE_PRIMARY, KEY_MAGPIE_BASE_URL, KEY_MAGPIE_API_KEY, KEY_MAGPIE_CF_ID, KEY_MAGPIE_CF_SECRET, KEY_MAGPIE_PINNED_ACCOUNT, KEY_MAGPIE_CREDENTIAL_ORIGIN,
         )
         val current = getGatewayConfig()
         val prevPrimaryBase = current.apiBaseUrl
-        fun handleOriginChange(nextBase: String): Boolean {
-            val changed = prevPrimaryBase.isNotEmpty() && !HttpOriginGuard.isSameOrigin(prevPrimaryBase, nextBase)
-            val m = if (changed) readMagpiePluginConfigUnlocked() else null
-            if (m != null && GatewayModelProfiles.shouldClearBoundMagpieCredentials(prevPrimaryBase, nextBase, m.reusePrimaryEndpoint, m.baseUrl, m.credentialOrigin)) {
-                removeSecret(KEY_MAGPIE_API_KEY); removeSecret(KEY_MAGPIE_CF_ID); removeSecret(KEY_MAGPIE_CF_SECRET); removeSecret(KEY_MAGPIE_CREDENTIAL_ORIGIN)
-            }
-            return changed
-        }
+        fun handleOriginChange(nextBase: String): Boolean = MagpiePluginConfigSupport.handlePrimaryOriginChange(
+            ::getSecret, ::putSecret, ::removeSecret, magpieKeys, prevPrimaryBase, nextBase,
+        )
         if (modelProfiles != null || activeModelProfileId != null) {
             GatewayModelProfiles.applyProfileGatewaySave(
                 current, modelProfiles, activeModelProfileId, wireProtocol, startInstruction,
