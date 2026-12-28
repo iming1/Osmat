@@ -18,6 +18,7 @@ import {
   estimateEntryPayloadTokens,
   projectSessionBranch,
 } from './pi-sovereign.js';
+import { normalizeWorkspacePath } from './workspace-path.js';
 
 export {
   CATASTROPHIC_SHELL_RE,
@@ -433,14 +434,19 @@ export function rehydratePriorReadState(
   if (leafId === null) return { readPaths, readTokens, modifiedPaths };
   const { activeEntries } = projectSessionBranch(priorEntries, leafId);
 
-  const norm = (raw: string) => raw.replace(/\\/g, '/').trim().replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
   for (const entry of activeEntries) {
     if (entry.compaction) {
-      for (const file of entry.compaction.readFiles) readPaths.add(file);
-      for (const file of entry.compaction.modifiedFiles) modifiedPaths.add(file);
+      for (const file of entry.compaction.readFiles) {
+        const normalized = normalizeWorkspacePath(file);
+        if (normalized) readPaths.add(normalized);
+      }
+      for (const file of entry.compaction.modifiedFiles) {
+        const normalized = normalizeWorkspacePath(file);
+        if (normalized) modifiedPaths.add(normalized);
+      }
     }
     if (entry.kind !== 'tool_call' || entry.toolStatus !== 'completed') continue;
-    const p = typeof entry.toolInput?.path === 'string' ? norm(entry.toolInput.path) : '';
+    const p = typeof entry.toolInput?.path === 'string' ? normalizeWorkspacePath(entry.toolInput.path) : '';
     if (!p) continue;
     if (entry.toolName === 'delete_file') {
       readPaths.delete(p);

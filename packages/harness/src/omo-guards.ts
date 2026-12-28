@@ -3,6 +3,7 @@ import type {
   HashlinePreview,
   SessionTreeEntry
 } from '@osmat/protocol';
+import { normalizeWorkspacePath } from './workspace-path.js';
 
 const HASHLINE_ALPHABET = 'BCDFGHJKLMNPQRST';
 
@@ -388,7 +389,7 @@ export function verifyReadBeforeWriteLock(
   targetFilePath: string,
   entries: SessionTreeEntry[]
 ): { allowed: boolean; reason: string } {
-  const normalizedTarget = targetFilePath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').trim();
+  const normalizedTarget = normalizeWorkspacePath(targetFilePath);
   let hasPriorRead = false;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
@@ -401,13 +402,11 @@ export function verifyReadBeforeWriteLock(
       continue;
     }
     const rawPath = String(entry.toolInput?.filePath ?? entry.toolInput?.path ?? '');
-    const readPath = (rawPath.indexOf('\\') === -1 ? rawPath : rawPath.replace(/\\/g, '/'))
-      .replace(/^(?:\.\/)+/, '')
-      .trim();
+    const readPath = normalizeWorkspacePath(rawPath);
     const headerMatch = entry.kind === 'tool_result' && typeof entry.content === 'string'
       ? /^\[([^\s\]]+)\s+lines\s+\d+-\d+\/\d+/.exec(entry.content)
       : null;
-    const headerPath = headerMatch?.[1]?.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').trim() ?? '';
+    const headerPath = headerMatch?.[1] ? normalizeWorkspacePath(headerMatch[1]) : '';
     if ((readPath && readPath === normalizedTarget) || (headerPath && headerPath === normalizedTarget)) {
       hasPriorRead = true;
       break;
