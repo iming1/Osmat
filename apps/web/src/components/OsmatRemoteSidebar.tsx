@@ -12,7 +12,7 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import { formatGatewayPhaseLabel, formatLocalizedConnectionLabel } from '../utils/copyLabels';
-import { scheduleRemoteInterventionFocus } from '../utils/interventionFocus';
+import { jumpToUrgentIntervention } from '../utils/interventionFocus';
 import { handleDesktopDragMouseDown, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { intentPreloadHandlers, preloadCommandPalette, preloadSettingsPage } from '../utils/viewPreloader';
 import { BrandLogo } from './BrandLogo';
@@ -26,13 +26,14 @@ export interface OsmatRemoteSidebarProps {
   primaryStage?: PrimaryStageId;
   onSwitchStage?: (next: PrimaryStageId, opts?: { clearRemote?: boolean }) => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onForkSession?: (sessionId: string) => void;
   isMobile: boolean;
 }
 
 const clampWidth = (width: number) => Math.max(248, Math.min(400, Math.round(width)));
 
 export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
-  store, agentHub, primaryStage = 'local', onSwitchStage, onOpenRemoteSession, isMobile,
+  store, agentHub, primaryStage = 'local', onSwitchStage, onOpenRemoteSession, onForkSession, isMobile,
 }: OsmatRemoteSidebarProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -200,11 +201,12 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                     <button
                       type="button"
                       className="remote-attention-decline"
-                      onClick={() => {
-                        openLocal(approval.sessionId);
-                        setReviewedNativeApprovalKey(approvalKey);
-                        scheduleRemoteInterventionFocus('native-approval', approvalKey);
-                      }}
+                      onClick={() =>
+                        jumpToUrgentIntervention(
+                          { kind: 'native-approval', item: approval },
+                          { openLocalSession: openLocal },
+                        )
+                      }
                     >
                       {isEn ? 'Review' : '查看审批'}
                     </button>
@@ -231,11 +233,12 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
           onOpenLocalSession={openLocal}
           onOpenLocalSessionEntry={openLocalEntry}
           onOpenRemoteSession={onOpenRemoteSession}
+          onForkSession={onForkSession}
         />
         <div className="remote-sidebar-footer">
           <div className="sidebar-footer-row">
             <button type="button" className="sidebar-quiet-status"
-              onClick={() => void (isPlatformGateway ? agentHub.refreshSnapshot({ forceHello: true }) : store.refreshBootstrap())}
+              onClick={() => void ((isPlatformGateway || isConfiguredServerHub) ? agentHub.refreshSnapshot({ forceHello: true }) : store.refreshBootstrap())}
               title={connection}>
               <span className={`remote-status-dot ${online ? 'online' : ''}`} /><span>{connection}</span>
             </button>

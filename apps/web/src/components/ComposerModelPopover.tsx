@@ -6,6 +6,7 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { isSamplingLockedForModel } from '@osmat/plugins';
 import type { ModelStrengthProfile } from '@osmat/protocol';
 import { getModelProviderPreset } from '../constants/modelProviderPresets';
 import { useI18n } from '../i18n/messages';
@@ -15,6 +16,7 @@ import type { OsmatProductStore } from '../types/product';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
 import { createImeCompositionGuard, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { intentPreloadHandlers, preloadSettingsPage } from '../utils/viewPreloader';
+import { GenerationParamsFields } from './GenerationParamsFields';
 import { IconCheck, IconChevronRight, IconClose, IconSearch, IconSliders } from './Icons';
 import { ModelVendorIcon } from './ModelVendorIcon';
 
@@ -679,6 +681,26 @@ export function ComposerModelList({
                 );
               })}
             </div>
+          </div>
+
+          <div className="composer-adv-group">
+            {(() => {
+              const activeModel = store.models.find((m) => m.id === (store.selectedModelId || store.models[0]?.id));
+              const activeProfile = (store.settings.modelProfiles ?? []).find(
+                (p) => p.id === (store.settings.activeModelProfileId ?? store.settings.modelProfiles?.[0]?.id),
+              );
+              const lock = isSamplingLockedForModel(activeModel, store.effortLevel);
+              return (
+                <GenerationParamsFields
+                  variant="composer"
+                  value={store.generationParams}
+                  fallbackParams={activeProfile?.generationParams}
+                  modelMaxOutputTokens={activeModel?.maxOutputTokens}
+                  samplingLockedReason={lock.reason}
+                  onChange={(next) => store.setGenerationParams?.(next)}
+                />
+              );
+            })()}
           </div>
 
           {magpiePlugin?.config.enabled ? (

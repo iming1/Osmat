@@ -379,3 +379,181 @@ describe('HostTelemetryModal mobile settings button accessible name', () => {
     expect(onOpenSettingsHost).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('DevicesAndNodesPage observe fence, error fallback, and independent busy states', () => {
+  beforeEach(() => {
+    resetHarness('zh');
+  });
+
+  afterEach(() => {
+    unmountHarness();
+  });
+
+  it('never carries over prior screenshot onto fenced responses and preserves stale carryover on non-fenced responses', async () => {
+    const zh = getMessages('zh');
+    const invokeShizukuAction = vi
+      .fn()
+      // 1. Initial normal observe with screenshot
+      .mockResolvedValueOnce({
+        ok: true,
+        screen: { packageName: 'com.example.reader', displayId: 0, width: 1080, height: 2400 },
+        elements: [{ id: 1, text: 'Continue', clickable: true }],
+        screenshotBase64: 'PREV_SHOT_DATA',
+        screenshotMime: 'image/jpeg',
+      })
+      // 2. Non-fenced observe omitting screenshotBase64 -> carries over stale screenshot
+      .mockResolvedValueOnce({
+        ok: true,
+        screen: { packageName: 'com.example.reader', displayId: 0 },
+        elements: [{ id: 2, text: 'Next Page', clickable: true }],
+      })
+      // 3. Fenced observe via fenceBlocked: true without screenshot -> must drop prior screenshot
+      .mockResolvedValueOnce({
+        ok: false,
+        fenceBlocked: true,
+        screen: { packageName: 'com.eg.android.AlipayGphone', displayId: 0 },
+        elements: [],
+      })
+      // 4. Normal observe again to re-establish screenshot
+      .mockResolvedValueOnce({
+        ok: true,
+        screen: { packageName: 'com.example.reader', displayId: 0 },
+        elements: [],
+        screenshotBase64: 'SECOND_SHOT_DATA',
+        screenshotMime: 'image/png',
+      })
+      // 5. Fenced observe via code === CASHIER_HARD_FENCE_BLOCKED (even with screenshotBase64 defense-in-depth)
+      .mockResolvedValueOnce({
+        ok: false,
+        code: 'CASHIER_HARD_FENCE_BLOCKED',
+        screen: { packageName: 'com.tencent.mm', displayId: 0 },
+        elements: [],
+        screenshotBase64: 'SHOULD_NOT_RENDER',
+      });
+
+    const store = makeDeviceStore({ invokeShizukuAction });
+    let view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+    flushEffects();
+
+    const clickRefresh = async () => {
+      const btn = findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devRefreshPhoneScreen));
+      expect(btn).not.toBeNull();
+      btn!.props.onClick?.();
+      await flushMicrotasks();
+      view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+    };
+
+    // 1. Initial normal screenshot renders
+    await clickRefresh();
+    expect(view.html).toContain('data:image/jpeg;base64,PREV_SHOT_DATA');
+    expect(view.html).not.toContain(zh.devFenceBlockedAlert);
+
+    // 2. Non-fenced response omitting screenshot carries over stale screenshot
+    await clickRefresh();
+    expect(view.html).toContain('data:image/jpeg;base64,PREV_SHOT_DATA');
+    expect(view.html).toContain('role="status"');
+    expect(view.html).not.toContain(zh.devFenceBlockedAlert);
+
+    // 3. Fenced response (fenceBlocked: true) renders fence alert and drops prior screenshot
+    await clickRefresh();
+    expect(view.html).toContain(zh.devFenceBlockedAlert);
+    expect(view.html).not.toContain('<img');
+    expect(view.html).not.toContain('PREV_SHOT_DATA');
+
+    // 4. Re-establish normal screenshot
+    await clickRefresh();
+    expect(view.html).toContain('data:image/png;base64,SECOND_SHOT_DATA');
+
+    // 5. Fenced response (code: CASHIER_HARD_FENCE_BLOCKED) omits screenshot even if payload includes one
+    await clickRefresh();
+    expect(view.html).toContain(zh.devFenceBlockedAlert);
+    expect(view.html).not.toContain('<img');
+    expect(view.html).not.toContain('SECOND_SHOT_DATA');
+    expect(view.html).not.toContain('SHOULD_NOT_RENDER');
+  });
+
+  it('keeps devObserveHint visible without an empty wrapper when initial observe returns a bare error', async () => {
+    const zh = getMessages('zh');
+    const pushToast = vi.fn();
+    const invokeShizukuAction = vi.fn().mockResolvedValueOnce({ ok: false, error: 'adb_timeout' });
+
+    const store = makeDeviceStore({ pushToast, invokeShizukuAction });
+    let view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+    flushEffects();
+
+    expect(view.html).toContain(zh.devObserveHint);
+
+    const refreshBtn = findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devRefreshPhoneScreen));
+    expect(refreshBtn).not.toBeNull();
+    refreshBtn!.props.onClick?.();
+    await flushMicrotasks();
+
+    view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+    expect(view.html).toContain('role="alert"');
+    expect(view.html).toContain('adb_timeout');
+    expect(view.html).toContain(zh.devObserveHint);
+    expect(view.html).not.toContain('<div style="display:flex;flex-direction:column;gap:12px"></div>');
+    expect(pushToast).toHaveBeenLastCalledWith('adb_timeout');
+  });
+
+  it('tracks screen and media busy states independently during concurrent handleObserve and handleMedia calls', async () => {
+    const zh = getMessages('zh');
+    let resolveObserve!: (v: Record<string, unknown>) => void;
+    let resolveMedia!: (v: Record<string, unknown>) => void;
+
+    const invokeShizukuAction = vi.fn(
+      () => new Promise<Record<string, unknown>>((resolve) => { resolveObserve = resolve; }),
+    );
+    const invokeMediaAction = vi.fn(
+      () => new Promise<Record<string, unknown>>((resolve) => { resolveMedia = resolve; }),
+    );
+
+    const store = makeDeviceStore({ invokeShizukuAction, invokeMediaAction });
+    let view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+    flushEffects();
+
+    // Start slow screen observe
+    findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devRefreshPhoneScreen))!.props.onClick?.();
+    view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+
+    // Screen buttons are disabled and in reading state; media buttons remain enabled
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devReading))?.props.disabled).toBe(true);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devKeyBack))?.props.disabled).toBe(true);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devKeyHome))?.props.disabled).toBe(true);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devMediaPlayPause))?.props.disabled).toBe(false);
+
+    // Start concurrent media action while screen observe is still in flight
+    findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devMediaPlayPause))!.props.onClick?.();
+    view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devMediaPlayPause))?.props.disabled).toBe(true);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devMediaNext))?.props.disabled).toBe(true);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devReading))?.props.disabled).toBe(true);
+
+    // Faster media action resolves first -> media buttons re-enable, screen buttons stay disabled in reading state
+    resolveMedia({ ok: true, trackTitle: 'Nocturne' });
+    await flushMicrotasks();
+    view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+
+    expect(view.html).toContain('Nocturne');
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devMediaPlayPause))?.props.disabled).toBe(false);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devMediaNext))?.props.disabled).toBe(false);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devReading))?.props.disabled).toBe(true);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devKeyBack))?.props.disabled).toBe(true);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devKeyHome))?.props.disabled).toBe(true);
+
+    // Slow screen observe finally resolves -> screen buttons re-enable
+    resolveObserve({
+      ok: true,
+      screen: { packageName: 'com.example.app', displayId: 0 },
+      elements: [{ id: 1, text: 'Open', clickable: true }],
+    });
+    await flushMicrotasks();
+    view = renderWithHarness(() => DevicesAndNodesPage({ store }));
+
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devRefreshPhoneScreen))?.props.disabled).toBe(false);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devKeyBack))?.props.disabled).toBe(false);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devKeyHome))?.props.disabled).toBe(false);
+    expect(findButton(view.tree, (b) => extractText(b.props.children).includes(zh.devTapBtn))?.props.disabled).toBe(false);
+  });
+});

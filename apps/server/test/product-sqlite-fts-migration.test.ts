@@ -77,6 +77,29 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     likeSpy.mockRestore();
   });
 
+  it.each(['generation_params_json', 'group_id'])('upgrades v11 databases missing %s', async (missing) => {
+    const sqliteMod = tryLoadNodeSqlite();
+    if (!sqliteMod) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-session-v11-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    new ProductSqliteEngine(dataDir, { debounceMs: 0 }).close();
+    const legacy = new sqliteMod.DatabaseSync(join(dataDir, 'osmat-product.db'));
+    try {
+      legacy.exec(`ALTER TABLE sessions DROP COLUMN ${missing}; PRAGMA user_version = 11;`);
+    } finally {
+      legacy.close();
+    }
+    const upgraded = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    try {
+      const { db } = upgraded as unknown as InternalSqlite;
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);
+      expect(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name))
+        .toEqual(expect.arrayContaining(['generation_params_json', 'group_id']));
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it('adds turn columns before creating the checkpoint index for an existing v9 database', async () => {
     const sqliteMod = tryLoadNodeSqlite();
     if (!sqliteMod) return;
@@ -96,7 +119,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     const upgraded = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
     try {
       const { db } = upgraded as unknown as InternalSqlite;
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(11);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);
       expect(db.prepare('PRAGMA table_info(checkpoints)').all().map(column => column.name))
         .toEqual(expect.arrayContaining(['turn_id', 'entry_id']));
       expect(db.prepare('PRAGMA index_info(idx_checkpoints_session_turn)').all().map(column => column.name))
@@ -133,7 +156,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     engine2.flushSync();
 
     const internal = engine2 as unknown as InternalSqlite;
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(11);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(12);
     const titleMaps = internal.db.prepare('SELECT session_id, fts_rowid FROM session_title_fts_map ORDER BY session_id ASC').all();
     expect(titleMaps.map((r) => r.session_id)).toEqual(['sess_post_v8', 'sess_pre_v3']);
     expect(titleMaps.every((r) => Number(r.fts_rowid) < 0)).toBe(true);
@@ -174,7 +197,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
 
     const repaired = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
     const internal = repaired as unknown as InternalSqlite;
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(11);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(12);
 
     const likeSpy = vi.spyOn(internal.stSearchLike, 'all');
     expect(repaired.searchSessions('旧版遗留标题', 10).map((h) => h.sessionId)).toEqual(['sess_legacy']);

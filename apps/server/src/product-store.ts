@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { deriveBranchPreview, hasTodoWriteEntries, projectActiveBranchEntries, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
+import { deriveBranchPreview, hasTodoWriteEntries, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
 import type {
   DeclarativeMemoryState, FileCheckpointRecord,
   MemoryMutationResult, MemoryTargetFile, PersistentChatSession, RunStreamSseEvent,
@@ -47,6 +47,10 @@ import {
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
 import { DiskSkillSynchronizer } from './skill-sync.js';
+import {
+  buildSessionPageFromFull, clampSessionPageLimit, clampSessionPageOffset,
+  type SessionPageOptions, type SessionPageResult,
+} from './session-page-helpers.js';
 import type { NodeWorkspaceOperations } from './workspace-ops.js';
 
 export { maskSecretKey };
@@ -343,30 +347,26 @@ export class ProductStore {
     return found ? this.cloneSessionWithBranchTodos(found) : undefined;
   }
 
-  /** Paginated window access for very long sessions. */
-  getSessionPage(
-    id: string,
-    opts?: { offset?: number; limit?: number; activeBranchOnly?: boolean },
-  ): { session: PersistentChatSession; totalEntries: number } | undefined {
+  /** Paginated window access for very long sessions (head-first and tail-first). */
+  getSessionPage(id: string, opts?: SessionPageOptions): SessionPageResult | undefined {
     const cleanId = id.trim();
     const meta = this.sessionMeta.get(cleanId);
     if (!meta) return undefined;
-    if (this.sqlite && !this.hotSessions.has(cleanId) && opts?.limit !== undefined && !opts.activeBranchOnly) {
-      const pageEntries = this.sqlite.getSessionEntries(cleanId, opts);
-      return { session: summaryRowToSession(meta, pageEntries, false), totalEntries: meta.entryCount };
+    if (this.sqlite && !this.hotSessions.has(cleanId) && opts?.limit !== undefined && !opts.activeBranchOnly && !opts.tail) {
+      const offset = clampSessionPageOffset(opts.offset);
+      const limit = clampSessionPageLimit(opts.limit);
+      const pageEntries = this.sqlite.getSessionEntries(cleanId, { offset, limit });
+      return {
+        session: { ...summaryRowToSession(meta, pageEntries, false), entryCount: meta.entryCount },
+        totalEntries: meta.entryCount,
+        offset,
+        limit,
+        hasMore: offset + pageEntries.length < meta.entryCount,
+      };
     }
     const full = this.getOrLoadSessionRef(cleanId);
     if (!full) return undefined;
-    const sourceEntries = opts?.activeBranchOnly
-      ? projectActiveBranchEntries(full.entries, full.activeLeafId)
-      : full.entries;
-    const totalEntries = sourceEntries.length;
-    const offset = Math.max(0, opts?.offset ?? 0);
-    const slice = opts?.limit !== undefined ? sourceEntries.slice(offset, offset + Math.max(1, opts.limit)) : sourceEntries;
-    return {
-      session: { ...full, entries: slice.map(cloneEntry), todos: resolveBranchTodos(full.entries, full.activeLeafId, full.todos) },
-      totalEntries,
-    };
+    return buildSessionPageFromFull(full, opts);
   }
 
   /** Sub-millisecond cross-session full-text search via SQLite FTS5 unicode61 index (with safe LIKE and in-memory fallback). */
@@ -386,8 +386,8 @@ export class ProductStore {
   getSessionRunSettings(id: string): SessionRunSettings | null {
     const meta = this.sessionMeta.get(id.trim());
     if (!meta) return null;
-    const { modelId, workspacePath, agentId, strengthProfile, effort, harnessMode, executionPlane } = meta;
-    return { modelId, workspacePath, agentId, strengthProfile, effort, harnessMode, executionPlane };
+    const { modelId, workspacePath, agentId, strengthProfile, effort, generationParams, harnessMode, executionPlane } = meta;
+    return { modelId, workspacePath, agentId, strengthProfile, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane };
   }
 
   /** Undefined for an unknown conversation; never loads its entries. */
@@ -461,6 +461,7 @@ export class ProductStore {
     incomingEntries: SessionTreeEntry[],
     todos?: TodoChecklistItem[],
     expectedEpoch?: number,
+    preserveActiveLeaf = false,
   ): boolean {
     const cleanId = id.trim();
     if (expectedEpoch !== undefined && this.getSessionEpoch(cleanId) !== expectedEpoch) {
@@ -487,7 +488,7 @@ export class ProductStore {
         deltaRows.push({ seq: nextSeq, entry: cloned });
       }
     }
-    if (incomingEntries.length > 0) {
+    if (incomingEntries.length > 0 && !preserveActiveLeaf) {
       const lastAppendedId = incomingEntries[incomingEntries.length - 1]!.id;
       existing.activeLeafId = lastAppendedId;
       meta.activeLeafId = lastAppendedId;
@@ -526,10 +527,10 @@ export class ProductStore {
     return found ? cloneSession(found) : undefined;
   }
 
-  branchSession(sessionId: string, entryId?: string, newTitle?: string): PersistentChatSession | undefined {
+  branchSession(sessionId: string, entryId?: string, newTitle?: string, opts?: { beforeEntryId?: string }): PersistentChatSession | undefined {
     const source = this.getOrLoadSessionRef(sessionId.trim());
     if (!source) return undefined;
-    const input = buildBranchedSessionInput(source, entryId, newTitle);
+    const input = buildBranchedSessionInput(source, entryId, newTitle, opts);
     return input ? this.createSession(input) : undefined;
   }
 
@@ -732,8 +733,8 @@ export class ProductStore {
     return this.getSettings();
   }
 
-  registerRun(runId: string | undefined, sessionId: string): ActiveRunController {
-    return this.runRegistry.registerRun(runId, sessionId);
+  registerRun(runId: string | undefined, sessionId: string, opts?: { compareGroupId?: string }): ActiveRunController {
+    return this.runRegistry.registerRun(runId, sessionId, opts);
   }
 
   finishRun(runId: string, expectedCtrl?: ActiveRunController): void {
@@ -779,6 +780,7 @@ export class ProductStore {
   abortRun(runId: string): { ok: boolean; sessionId?: string } {
     return this.runRegistry.abortRun(runId);
   }
+  abortCompareGroup(compareGroupId: string) { return this.runRegistry.abortCompareGroup(compareGroupId); }
 
   abortAllActiveRuns(): void {
     this.runRegistry.abortAllActiveRuns();

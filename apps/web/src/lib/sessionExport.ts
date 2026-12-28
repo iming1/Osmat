@@ -25,10 +25,16 @@ import { getAgentBrandMeta } from './agenthubSessionTree';
 import { hasLoadedHistory, readRemoteHistory, type HistorySource } from '../state/agentHubHistory';
 import { peekRemoteSession } from '../state/agentHubPreload';
 import { fetchProductSession } from '../state/productApiClient';
+import {
+  printSessionExportHtml,
+  renderExportCardPngBlob,
+  renderSessionExportHtml,
+  type PngCardRenderResult,
+} from './sessionVisualExport';
 
 export const SESSION_EXPORT_SCHEMA_VERSION = 1 as const;
 
-export type SessionExportAction = 'markdown' | 'json' | 'copy-markdown';
+export type SessionExportAction = 'markdown' | 'json' | 'copy-markdown' | 'html' | 'print' | 'png';
 export type SessionExportSource = 'local' | 'remote';
 
 export interface SessionExportChecklistItem {
@@ -85,6 +91,8 @@ export interface FormattedSessionExport {
   document: SessionExportDocument;
   mdFilename: string;
   jsonFilename: string;
+  htmlFilename: string;
+  pngFilename: string;
 }
 
 export function sanitizeExportSlug(title: string, fallback = 'session'): string {
@@ -103,7 +111,7 @@ export function buildExportFilename(
   prefix: 'osmat' | 'agenthub',
   title: string,
   sessionId: string,
-  ext: 'md' | 'json',
+  ext: 'md' | 'json' | 'html' | 'png',
 ): string {
   const slug = sanitizeExportSlug(title);
   const shortId = (sessionId || 'export').replace(/[^a-zA-Z0-9_-]/g, '').slice(-6) || 'export';
@@ -288,6 +296,8 @@ export function formatLocalSessionExport(
     document,
     mdFilename: buildExportFilename('osmat', session.title, session.sessionId, 'md'),
     jsonFilename: buildExportFilename('osmat', session.title, session.sessionId, 'json'),
+    htmlFilename: buildExportFilename('osmat', session.title, session.sessionId, 'html'),
+    pngFilename: buildExportFilename('osmat', session.title, session.sessionId, 'png'),
   };
 }
 
@@ -400,14 +410,16 @@ export function formatRemoteSessionExport(input: {
     document,
     mdFilename: buildExportFilename('agenthub', session.title, session.hubSessionId, 'md'),
     jsonFilename: buildExportFilename('agenthub', session.title, session.hubSessionId, 'json'),
+    htmlFilename: buildExportFilename('agenthub', session.title, session.hubSessionId, 'html'),
+    pngFilename: buildExportFilename('agenthub', session.title, session.hubSessionId, 'png'),
   };
 }
 
-export function triggerFileDownload(content: string, filename: string, mimeType: string): boolean {
+export function triggerBlobDownload(blob: Blob, filename: string): boolean {
   if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
     return false;
   }
-  const url = URL.createObjectURL(new Blob([content], { type: mimeType }));
+  const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement('a'), { href: url, download: filename });
   document.body.appendChild(a);
   a.click();
@@ -416,16 +428,35 @@ export function triggerFileDownload(content: string, filename: string, mimeType:
   return true;
 }
 
+export function triggerFileDownload(content: string, filename: string, mimeType: string): boolean {
+  return triggerBlobDownload(new Blob([content], { type: mimeType }), filename);
+}
+
+export function getSessionExportFailureToast(action: SessionExportAction): string {
+  const m = getActiveStoreMessages();
+  if (action === 'copy-markdown') return m.toastSessionCopyFailed;
+  if (action === 'print') return m.toastSessionPrintUnavailable;
+  if (action === 'png') return m.toastSessionPngUnavailable;
+  return m.toastSessionExportFailed;
+}
+
 export async function deliverSessionExport(
   action: SessionExportAction,
-  payload: Pick<FormattedSessionExport, 'markdown' | 'json' | 'mdFilename' | 'jsonFilename'>,
+  payload: Pick<FormattedSessionExport, 'markdown' | 'json' | 'mdFilename' | 'jsonFilename'> &
+    Partial<Pick<FormattedSessionExport, 'document' | 'htmlFilename' | 'pngFilename'>>,
   opts?: {
     copyText?: (text: string, label?: string) => Promise<boolean>;
     downloadFile?: (content: string, filename: string, mimeType: string) => boolean;
+    downloadBlob?: (blob: Blob, filename: string) => boolean;
+    printHtml?: (html: string) => Promise<{ ok: boolean }>;
+    renderPngBlob?: (doc: SessionExportDocument) => Promise<PngCardRenderResult>;
   },
 ): Promise<{ ok: boolean; filename?: string }> {
   const copy = opts?.copyText ?? copyTextUniversal;
   const download = opts?.downloadFile ?? triggerFileDownload;
+  const downloadBlob = opts?.downloadBlob ?? triggerBlobDownload;
+  const printHtml = opts?.printHtml ?? printSessionExportHtml;
+  const renderPng = opts?.renderPngBlob ?? renderExportCardPngBlob;
   if (action === 'copy-markdown') {
     const ok = await copy(payload.markdown, 'Osmat Session Markdown');
     return { ok };
@@ -433,6 +464,27 @@ export async function deliverSessionExport(
   if (action === 'json') {
     const ok = download(payload.json, payload.jsonFilename, 'application/json;charset=utf-8');
     return { ok, filename: payload.jsonFilename };
+  }
+  if (action === 'html') {
+    if (!payload.document) return { ok: false };
+    const filename = payload.htmlFilename ?? payload.mdFilename.replace(/\.md$/i, '.html');
+    const html = renderSessionExportHtml(payload.document);
+    const ok = download(html, filename, 'text/html;charset=utf-8');
+    return { ok, filename };
+  }
+  if (action === 'print') {
+    if (!payload.document) return { ok: false };
+    const html = renderSessionExportHtml(payload.document);
+    const printed = await printHtml(html);
+    return { ok: printed.ok };
+  }
+  if (action === 'png') {
+    if (!payload.document) return { ok: false };
+    const filename = payload.pngFilename ?? payload.mdFilename.replace(/\.md$/i, '.png');
+    const rendered = await renderPng(payload.document);
+    if (!rendered.ok) return { ok: false };
+    const ok = downloadBlob(rendered.blob, filename);
+    return { ok, filename };
   }
   const ok = download(payload.markdown, payload.mdFilename, 'text/markdown;charset=utf-8');
   return { ok, filename: payload.mdFilename };
@@ -575,6 +627,9 @@ export async function runRemoteSessionExport(
     isEn?: boolean;
     copyText?: (text: string, label?: string) => Promise<boolean>;
     downloadFile?: (content: string, filename: string, mimeType: string) => boolean;
+    downloadBlob?: (blob: Blob, filename: string) => boolean;
+    printHtml?: (html: string) => Promise<{ ok: boolean }>;
+    renderPngBlob?: (doc: SessionExportDocument) => Promise<PngCardRenderResult>;
     peekCache?: typeof peekRemoteSession;
     readHistory?: typeof readRemoteHistory;
   },
@@ -621,13 +676,20 @@ export async function runRemoteSessionExport(
   const delivered = await deliverSessionExport(action, formatted, {
     copyText: params.copyText,
     downloadFile: params.downloadFile,
+    downloadBlob: params.downloadBlob,
+    printHtml: params.printHtml,
+    renderPngBlob: params.renderPngBlob,
   });
   if (action === 'copy-markdown') {
     params.pushToast(delivered.ok ? m.toastSessionCopiedMarkdown : m.toastSessionCopyFailed);
     return delivered.ok;
   }
-  if (delivered.ok && delivered.filename) {
+  if (!delivered.ok) {
+    params.pushToast(getSessionExportFailureToast(action));
+    return false;
+  }
+  if (delivered.filename) {
     params.pushToast(m.toastSessionExported(delivered.filename));
   }
-  return delivered.ok;
+  return true;
 }

@@ -9,133 +9,9 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-type Cleanup = (() => void) | void;
-interface EffectSlot {
-  deps?: unknown[];
-  cleanup?: Cleanup;
-}
-
-function depsChanged(prev?: unknown[], next?: unknown[]): boolean {
-  if (!prev || !next || prev.length !== next.length) return true;
-  for (let i = 0; i < prev.length; i += 1) {
-    if (!Object.is(prev[i], next[i])) return true;
-  }
-  return false;
-}
-
-const reactHarness = vi.hoisted(() => {
-  let states: unknown[] = [];
-  let refs: Array<{ current: unknown }> = [];
-  let memos: Array<{ deps?: unknown[]; value: unknown }> = [];
-  let effects: EffectSlot[] = [];
-  let pendingEffects: Array<{ idx: number; fn: () => Cleanup; deps?: unknown[] }> = [];
-  let stateIdx = 0;
-  let refIdx = 0;
-  let memoIdx = 0;
-  let effectIdx = 0;
-  let renderFn: (() => unknown) | null = null;
-  let renderScheduled = false;
-  let latestResult: unknown = null;
-
-  const flushEffects = () => {
-    const batch = pendingEffects;
-    pendingEffects = [];
-    for (const item of batch) {
-      const slot = effects[item.idx];
-      if (slot?.cleanup) slot.cleanup();
-      effects[item.idx] = { deps: item.deps, cleanup: item.fn() };
-    }
-  };
-
-  const render = () => {
-    renderScheduled = false;
-    if (!renderFn) return latestResult;
-    stateIdx = 0;
-    refIdx = 0;
-    memoIdx = 0;
-    effectIdx = 0;
-    latestResult = renderFn();
-    flushEffects();
-    return latestResult;
-  };
-
-  const scheduleRender = () => {
-    if (renderScheduled || !renderFn) return;
-    renderScheduled = true;
-    queueMicrotask(() => {
-      if (renderScheduled) render();
-    });
-  };
-
-  return {
-    reset() {
-      for (const slot of effects) {
-        if (slot?.cleanup) slot.cleanup();
-      }
-      states = [];
-      refs = [];
-      memos = [];
-      effects = [];
-      pendingEffects = [];
-      renderFn = null;
-      renderScheduled = false;
-      latestResult = null;
-    },
-    mount<T>(fn: () => T): { get: () => T; rerender: () => T; unmount: () => void } {
-      this.reset();
-      renderFn = fn;
-      render();
-      return {
-        get: () => latestResult as T,
-        rerender: () => render() as T,
-        unmount: () => this.reset(),
-      };
-    },
-    useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
-      const idx = stateIdx++;
-      if (!(idx in states)) {
-        states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
-      }
-      const setState = (next: T | ((prev: T) => T)) => {
-        const prev = states[idx] as T;
-        const resolved = typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
-        if (Object.is(prev, resolved)) return;
-        states[idx] = resolved;
-        scheduleRender();
-      };
-      return [states[idx] as T, setState];
-    },
-    useRef<T>(initial: T): { current: T } {
-      const idx = refIdx++;
-      if (!(idx in refs)) refs[idx] = { current: initial };
-      return refs[idx] as { current: T };
-    },
-    useMemo<T>(factory: () => T, deps?: unknown[]): T {
-      const idx = memoIdx++;
-      const slot = memos[idx];
-      if (!slot || depsChanged(slot.deps, deps)) {
-        const value = factory();
-        memos[idx] = { deps, value };
-        return value;
-      }
-      return slot.value as T;
-    },
-    useCallback<T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]): T {
-      return this.useMemo(() => fn, deps);
-    },
-    useEffect(fn: () => Cleanup, deps?: unknown[]) {
-      const idx = effectIdx++;
-      const slot = effects[idx];
-      if (!slot || depsChanged(slot.deps, deps)) {
-        pendingEffects.push({ idx, fn, deps });
-      }
-    },
-    useSyncExternalStore<T>(subscribe: (onStoreChange: () => void) => () => void, getSnapshot: () => T): T {
-      const snap = getSnapshot();
-      this.useEffect(() => subscribe(() => scheduleRender()), [subscribe]);
-      return snap;
-    },
-  };
+const { reactHarness } = await vi.hoisted(async () => {
+  const { createReactHookHarness } = await import('./helpers/reactHookHarness');
+  return { reactHarness: createReactHookHarness() };
 });
 
 const preloaderSpy = vi.hoisted(() => ({
@@ -188,6 +64,7 @@ vi.mock('../src/state/agentHubWake', () => ({
 const streamSpy = vi.hoisted(() => ({
   onEvent: null as ((env: Record<string, unknown>) => void) | null,
   onReady: null as ((runnerIds: readonly string[]) => void) | null,
+  subscribeCount: 0,
   revive: vi.fn(() => true),
   resetAuthBlocks: vi.fn(),
 }));
@@ -204,6 +81,7 @@ vi.mock('../src/lib/agenthubRemoteClient', async (importOriginal) => {
       _onBindings?: unknown,
       onReady?: (runnerIds: readonly string[]) => void,
     ) => {
+      streamSpy.subscribeCount += 1;
       streamSpy.onEvent = onEvent;
       streamSpy.onReady = onReady ?? null;
       return () => {
@@ -216,7 +94,7 @@ vi.mock('../src/lib/agenthubRemoteClient', async (importOriginal) => {
   };
 });
 
-import { setupBrowserGlobals } from './helpers/agentHubAuthBrowser';
+import { flapNetworkOnline, setupBrowserGlobals } from './helpers/agentHubAuthBrowser';
 import { useAgentHubStore } from '../src/state/useAgentHubStore';
 
 describe('useAgentHubStore auth-expired polling pause', () => {
@@ -227,6 +105,7 @@ describe('useAgentHubStore auth-expired polling pause', () => {
     preloaderSpy.update.mockReset();
     wakeSpy.trigger = null;
     streamSpy.onReady = null;
+    streamSpy.subscribeCount = 0;
     streamSpy.revive.mockClear();
     streamSpy.resetAuthBlocks.mockClear();
     vi.useRealTimers();
@@ -794,5 +673,119 @@ describe('useAgentHubStore auth-expired polling pause', () => {
 
       mounted.unmount();
     }
+  });
+
+  it('suppresses 0/5 SSE reconnects across 5 offline/online flaps during 401 pause and starts SSE reactively on osmat:hub-token-ready or live 200 recovery for both platform-gateway and server-hub', async () => {
+    vi.useFakeTimers();
+    const mockWin = setupBrowserGlobals();
+    const navState = { onLine: true };
+    vi.stubGlobal('navigator', navState);
+
+    for (const cfg of [
+      { label: 'server-hub', agentHubBaseUrl: 'https://hub-flap-401.example.test', gatewayBaseUrl: undefined },
+      { label: 'platform-gateway', agentHubBaseUrl: 'https://gw-flap-401.example.test', gatewayBaseUrl: 'https://gw-flap-401.example.test' },
+    ] as const) {
+      let mode: '401' | '200' = '401';
+      streamSpy.subscribeCount = 0;
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (
+        String(input).includes('/v3/remote/sessions')
+          ? (mode === '401'
+            ? Response.json({ error: 'unauthorized' }, { status: 401 })
+            : Response.json({ ok: true, cursor: 50, runners: [], sessions: [] }, { status: 200 }))
+          : Response.json({ ok: true }, { status: 200 })
+      )));
+
+      const mounted = reactHarness.mount(() => useAgentHubStore({
+        agentHubBaseUrl: cfg.agentHubBaseUrl,
+        gatewayBaseUrl: cfg.gatewayBaseUrl,
+        hasAgentHubAuth: true,
+        agentHubAuthFingerprint: `fp-${cfg.label}`,
+        onToast: () => {},
+      }));
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mounted.get().gatewayPhase).toBe('auth_required');
+      const subscribesAfter401 = streamSpy.subscribeCount;
+
+      // 5 offline/online flaps over 15s -> 0/5 SSE reconnects
+      await flapNetworkOnline(mockWin, navState, 5, 1_500);
+      expect(streamSpy.subscribeCount).toBe(subscribesAfter401);
+      expect(mounted.get().streamState).toBe('disconnected');
+      expect(mounted.get().gatewayPhase).toBe('auth_required');
+
+      // Reactive SSE startup on osmat:hub-token-ready without page reload
+      mode = '200';
+      mockWin.dispatchEvent(new Event('osmat:hub-token-ready'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(streamSpy.subscribeCount).toBe(subscribesAfter401 + 1);
+
+      // Re-enter 401 pause, flap once (0 subscribes), then verify live 200 cookie recovery starts SSE reactively
+      mode = '401';
+      await mounted.get().refreshSnapshot({ silent: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const subscribesBeforeCookieFlap = streamSpy.subscribeCount;
+      await flapNetworkOnline(mockWin, navState, 1, 100);
+      expect(streamSpy.subscribeCount).toBe(subscribesBeforeCookieFlap);
+
+      mode = '200';
+      await mounted.get().refreshSnapshot({ silent: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(streamSpy.subscribeCount).toBe(subscribesBeforeCookieFlap + 1);
+      mounted.unmount();
+    }
+  });
+
+  it('keeps authGuardRef paused and emits 0 idle polls / 0 preloader resyncs when a transient 503 arrives during active auth pause', async () => {
+    vi.useFakeTimers();
+    const mockWin = setupBrowserGlobals();
+    const navState = { onLine: true };
+    vi.stubGlobal('navigator', navState);
+
+    let mode: '401' | '503' | '200' = '401';
+    let sessionFetchCount = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/v3/remote/sessions')) {
+        sessionFetchCount += 1;
+        if (mode === '401') return Response.json({ error: 'unauthorized' }, { status: 401 });
+        if (mode === '503') return Response.json({ error: 'service_unavailable' }, { status: 503 });
+        return Response.json({ ok: true, cursor: 101, runners: [], sessions: [] }, { status: 200 });
+      }
+      return Response.json({ ok: true }, { status: 200 });
+    }));
+
+    const mounted = reactHarness.mount(() => useAgentHubStore({
+      agentHubBaseUrl: 'https://hub-503-during-auth.example.test', hasAgentHubAuth: true, onToast: () => {},
+    }));
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.get().gatewayPhase).toBe('auth_required');
+
+    // Transient 503 while already auth-paused must NOT clear auth pause
+    mode = '503';
+    await mounted.get().refreshSnapshot({ silent: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.get().gatewayPhase).toBe('auth_required');
+
+    const fetchesAfter503 = sessionFetchCount;
+    const subscribesAfter503 = streamSpy.subscribeCount;
+    preloaderSpy.resync.mockClear();
+
+    // 60s idle + offline/online flap -> 0 idle /v3/remote/sessions polls, 0 preloader resyncs, 0 SSE subscribes
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flapNetworkOnline(mockWin, navState, 1, 50);
+    expect(sessionFetchCount).toBe(fetchesAfter503);
+    expect(preloaderSpy.resync).not.toHaveBeenCalled();
+    expect(streamSpy.subscribeCount).toBe(subscribesAfter503);
+    expect(mounted.get().gatewayPhase).toBe('auth_required');
+
+    // Live 200 OK snapshot clears auth pause, starts SSE, and resumes preloader resync
+    mode = '200';
+    await mounted.get().refreshSnapshot({ silent: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.get().gatewayPhase).not.toBe('auth_required');
+    expect(streamSpy.subscribeCount).toBe(subscribesAfter503 + 1);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(preloaderSpy.resync).toHaveBeenCalled();
+    mounted.unmount();
   });
 });

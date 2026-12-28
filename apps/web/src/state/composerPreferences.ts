@@ -1,6 +1,6 @@
 import {
   isHarnessMode, isModelStrengthProfile, isReasoningEffort, supportedReasoningEffort,
-  type HarnessMode, type ModelDescriptor, type ModelStrengthProfile,
+  type HarnessMode, type ModelDescriptor, type ModelStrengthProfile, type PermissionPolicy,
 } from '@osmat/protocol';
 import type { BootstrapRefreshResult, OsmatProductStore, ProductEffortLevel } from '../types/product';
 import { safeGetStorage, safeSetStorage } from '../utils/experienceContinuity';
@@ -16,6 +16,14 @@ export function rememberLocalModel(agent: string, model: string, effort: Product
 export function rememberLocalMode(agent: string, workspace: string, mode: HarnessMode, profile: ModelStrengthProfile) {
   safeSetStorage('local', composerKey('mode', agent, workspace), mode);
   safeSetStorage('local', composerKey('profile', agent, workspace), profile);
+}
+
+export function rememberLocalPermissionPolicy(agent: string, workspace: string, policy: PermissionPolicy | null) {
+  safeSetStorage('local', composerKey('permissionPolicy', agent, workspace), policy === 'plan' ? 'plan' : '');
+}
+
+export function readLocalPermissionPolicy(agent: string, workspace: string): PermissionPolicy | null {
+  return safeGetStorage('local', composerKey('permissionPolicy', agent, workspace)) === 'plan' ? 'plan' : null;
 }
 
 export function readLocalMode(agent: string, workspace: string, defaultMode: HarnessMode) {
@@ -213,6 +221,7 @@ export function localComposerDefaults(
   return {
     agentId, workspacePath, modelId, effort,
     ...readLocalMode(agentId, workspacePath, settings.defaultHarnessMode),
+    permissionPolicy: readLocalPermissionPolicy(agentId, workspacePath),
   };
 }
 
