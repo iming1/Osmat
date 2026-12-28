@@ -6,9 +6,9 @@ import { supportedReasoningEffort } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
-  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText, isWithinLocalImageBudget,
-  resolveComposerGitBadgeState, resolveComposerWorkspaceInfo, resolveRemoteLaunchReservedSlashCommandIds,
-  submitMidRunPrompt, submitRemoteWorkspaceLaunch,
+  buildStrengthItems, buildTargetScopeKey, checkLocalModelSubmitReadiness, clearSubmittedComposerText, focusQuickProviderSetupCard,
+  isWithinLocalImageBudget, resolveComposerGitBadgeState, resolveComposerWorkspaceInfo,
+  resolveRemoteLaunchReservedSlashCommandIds, submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { buildCleanRunnerWorkspaces, formatRemoteAgentDisplayName, normalizeReadableWorkspacePath, resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
@@ -415,6 +415,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       return;
     }
     if (!checkLocalImages()) return;
+    if (!checkLocalModelSubmitReadiness(store).ready) {
+      store.pushToast(t.composerSetupRequiredToast);
+      focusQuickProviderSetupCard();
+      return;
+    }
     submitLocalOrComparePrompt({
       store, compareModelIds: compareTargets.modelIds, cleanedPrompt: alreadyExpanded ? rawText : compareTargets.cleanedPrompt,
       expandedPrompt: alreadyExpanded ? rawText : undefined,
