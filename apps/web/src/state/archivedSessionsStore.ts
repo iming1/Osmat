@@ -55,6 +55,7 @@ const unsupportedNotifiedScopes = new Set<string>();
 const capabilityListeners = new Set<() => void>();
 let capabilityResetGen = 0;
 const pendingKey = () => storageKey + '.pending';
+const OFFLINE_PENDING_KEY = LEGACY_KEY + '.offlinePending';
 const MAX_STORED_KEYS = 4000;
 const MAX_UNDO_STACK = 20;
 
@@ -242,10 +243,22 @@ export function writeArchivedRemoteSessionKeys(next: ReadonlySet<string>): void 
     return;
   }
   const previous = readArchivedRemoteSessionKeys();
-  const changes = readPendingMap();
-  for (const key of previous) if (!next.has(key)) changes[key] = { archived: false, seq: allocateSeq(changes) };
-  for (const key of next) if (!previous.has(key)) changes[key] = { archived: true, seq: allocateSeq(changes) };
-  if (storageKey !== LEGACY_KEY) writeLocalJson(pendingKey(), changes);
+  const targetPendingKey = storageKey === LEGACY_KEY ? OFFLINE_PENDING_KEY : pendingKey();
+  const changes = readPendingMap(targetPendingKey);
+  let mutated = false;
+  for (const key of previous) {
+    if (!next.has(key)) {
+      changes[key] = { archived: false, seq: allocateSeq(changes) };
+      mutated = true;
+    }
+  }
+  for (const key of next) {
+    if (!previous.has(key)) {
+      changes[key] = { archived: true, seq: allocateSeq(changes) };
+      mutated = true;
+    }
+  }
+  if (mutated) writeLocalJson(targetPendingKey, changes);
   cacheKeys(next);
   void flushArchiveChanges();
 }
@@ -357,6 +370,31 @@ export async function flushArchiveChanges(): Promise<ArchiveFlushStatus> {
   return 'synced';
 }
 
+function matchesRunnerKey(key: string, runners: readonly { id: string }[]): boolean {
+  return runners.some((r) => key.startsWith('h:' + r.id + ':') || key.startsWith('p:' + r.id + ':'));
+}
+
+function mergeOfflinePendingIntoScope(runners: readonly { id: string }[]): void {
+  const offline = readPendingMap(OFFLINE_PENDING_KEY);
+  const entries = Object.entries(offline);
+  if (!entries.length) return;
+  const scoped = readPendingMap();
+  let scopedChanged = false;
+  let offlineChanged = false;
+  for (const [key, entry] of entries) {
+    if (!matchesRunnerKey(key, runners)) continue;
+    const existing = scoped[key];
+    if (!existing || entry.seq > existing.seq) {
+      scoped[key] = { archived: entry.archived, seq: allocateSeq(scoped) };
+      scopedChanged = true;
+    }
+    delete offline[key];
+    offlineChanged = true;
+  }
+  if (scopedChanged) writeLocalJson(pendingKey(), scoped);
+  if (offlineChanged) writeLocalJson(OFFLINE_PENDING_KEY, offline);
+}
+
 function importLegacyKeysFrom(
   sourceKey: string,
   runners: readonly { id: string }[],
@@ -365,9 +403,7 @@ function importLegacyKeysFrom(
   if (!sourceKey || sourceKey === storageKey) return;
   const legacy = readLocalJson<string[]>(sourceKey, []);
   if (!Array.isArray(legacy) || !legacy.length) return;
-  const matched = legacy.filter(
-    (key) => typeof key === 'string' && runners.some((r) => key.startsWith('h:' + r.id + ':') || key.startsWith('p:' + r.id + ':')),
-  );
+  const matched = legacy.filter((key) => typeof key === 'string' && matchesRunnerKey(key, runners));
   if (!matched.length) return;
   const matchedSet = new Set(matched);
   if (enqueue) {
@@ -446,6 +482,7 @@ export function syncRemoteArchives(
   // on the same gateway and scope), prune superseded legacy keys without re-queueing.
   const effectiveRevision = shared ? Math.max(shared.revision, snapshot.revision) : snapshot.revision;
   if (effectiveRevision >= 0) {
+    mergeOfflinePendingIntoScope(runners);
     const enqueueLegacy = effectiveRevision === 0;
     importLegacyKeysFrom(LEGACY_KEY, runners, enqueueLegacy);
     if (nextOrigin || nextAccount) {
@@ -463,6 +500,7 @@ export function syncRemoteArchives(
 export function resetArchiveCapabilities(): void {
   capabilityResetGen += 1;
   sending.clear();
+  applying.clear();
   if (capabilityByScope.size === 0 && unsupportedNotifiedScopes.size === 0) return;
   capabilityByScope.clear();
   unsupportedNotifiedScopes.clear();
@@ -565,6 +603,13 @@ export function syncMirroredArchives(
 ) {
   if (!shared) return;
   const scope = shared.scope;
+  const origin = activeGatewayOrigin;
+  const resetGen = capabilityResetGen;
+  const isSameContext = () => (
+    resetGen === capabilityResetGen
+    && shared?.scope === scope
+    && activeGatewayOrigin === origin
+  );
   const previousKey = storageKey + '.native';
   const previous = new Set(readLocalJson<string[]>(previousKey, []));
   const next = new Set(keys);
@@ -572,7 +617,7 @@ export function syncMirroredArchives(
   for (const item of items) {
     if (item.kind !== 'local' || !item.mirror) continue;
     const id = item.session.sessionId;
-    const applyingKey = `${scope}:${id}`;
+    const applyingKey = `${resetGen}:${origin}:${scope}:${id}`;
     if (applying.has(applyingKey)) continue;
     const local = Boolean(item.session.archived);
     const remote = isRemoteItemArchived(item.mirror, keys);
@@ -586,7 +631,7 @@ export function syncMirroredArchives(
       applying.add(applyingKey);
       void archiveSession(id, remote, true).then(saved => {
         applying.delete(applyingKey);
-        if (shared?.scope !== scope) return;
+        if (!isSameContext()) return;
         if (!saved) {
           retryMirror = true;
           return;
@@ -597,7 +642,7 @@ export function syncMirroredArchives(
         writeLocalJson(previousKey, [...confirmed]);
       }).catch(() => {
         applying.delete(applyingKey);
-        if (shared?.scope === scope) retryMirror = true;
+        if (isSameContext()) retryMirror = true;
       });
       continue;
     } else continue;
