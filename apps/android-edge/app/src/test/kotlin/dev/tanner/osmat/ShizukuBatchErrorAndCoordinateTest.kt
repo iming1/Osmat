@@ -293,29 +293,22 @@ class ShizukuBatchErrorAndCoordinateTest {
     @Test
     fun executeActions_allowsPostMutationCoordinateSwipeInSameBatchAfterCachedScreenCleared() = runTest {
         val controller = generateArmedController()
-        var topComponent = "com.taobao.taobao/.TBMainActivity"
         val inputCalls = ArrayList<List<String>>()
         val backend = fakeBackend(
             controller = controller,
             xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml) },
             onExec = { argv ->
                 if (argv.firstOrNull() == "dumpsys") {
-                    ShizukuBinderManager.ShizukuExecResult(
-                        0,
-                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 $topComponent t10}",
-                    )
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = taobaoDumpsys)
                 } else {
                     inputCalls.add(argv)
-                    if (inputCalls.size == 1) {
-                        // Step 1 navigates to another activity; onMutated clears cachedScreen before step 2.
-                        topComponent = "com.taobao.taobao/.DetailActivity"
-                    }
                     ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
                 }
             },
         )
         val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
 
+        // Step 1 clears cachedScreen via onMutated; step 2 still succeeds on the same Activity and display bounds.
         assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
         val res = executor.executeActions(listOf("tap 200 240", "swipe 100 500 900 500 300"))
         assertEquals(true, res["ok"]?.jsonPrimitive?.booleanOrNull)
@@ -449,5 +442,113 @@ class ShizukuBatchErrorAndCoordinateTest {
         assertEquals(true, staleSwipe["recoverable"]?.jsonPrimitive?.booleanOrNull)
         assertEquals("STALE_ELEMENT", staleSwipe["code"]?.jsonPrimitive?.contentOrNull)
         assertTrue(inputCalls.isEmpty())
+    }
+
+    @Test
+    fun executeActions_returnsStaleElementOnMidBatchActivityNavigationBeforeCoordinateTapAndSwipe() = runTest {
+        val controller = generateArmedController()
+        var topComponent = "com.taobao.taobao/.TBMainActivity"
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(
+                        0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 $topComponent t10}",
+                    )
+                } else {
+                    inputCalls.add(argv)
+                    topComponent = "com.taobao.taobao/.DetailActivity"
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        // 1. Observed batch: step 1 mutates and navigates to DetailActivity; step 2 tap x y fails closed.
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val staleTap = executor.executeActions(listOf("tap 200 240", "tap 300 400"))
+        assertEquals(false, staleTap["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", staleTap["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, staleTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(listOf("input", "tap", "200", "240")), inputCalls)
+        assertRecordedStep1Tap(staleTap["steps"]?.jsonArray)
+
+        // 2. Observed batch: step 1 mutates and navigates to DetailActivity; step 2 swipe fails closed.
+        topComponent = "com.taobao.taobao/.TBMainActivity"
+        inputCalls.clear()
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val staleSwipe = executor.executeActions(listOf("tap 200 240", "swipe 100 500 900 500 300"))
+        assertEquals(false, staleSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", staleSwipe["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, staleSwipe["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(listOf("input", "tap", "200", "240")), inputCalls)
+        assertRecordedStep1Tap(staleSwipe["steps"]?.jsonArray)
+
+        // 3. Unobserved batch (cachedScreen == null): batchBaselineScreen falls back to initial live screen.
+        topComponent = "com.taobao.taobao/.TBMainActivity"
+        inputCalls.clear()
+        executor.resetCachedState()
+        val unobservedDrift = executor.executeActions(listOf("tap 200 240", "swipe 100 500 900 500 300"))
+        assertEquals(false, unobservedDrift["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", unobservedDrift["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, unobservedDrift["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(listOf("input", "tap", "200", "240")), inputCalls)
+        assertRecordedStep1Tap(unobservedDrift["steps"]?.jsonArray)
+    }
+
+    @Test
+    fun executeActions_returnsStaleElementOnMidBatchDisplayRotationBeforeCoordinateTapAndSwipe() = runTest {
+        val controller = generateArmedController()
+        var currentSize = 1080 to 2400
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            displaySizeProvider = { currentSize },
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = taobaoDumpsys)
+                } else {
+                    inputCalls.add(argv)
+                    currentSize = 2400 to 1080
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        // 1. Mid-batch rotation invalidates step 2 tap x y
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val rotatedTap = executor.executeActions(listOf("tap 200 240", "tap 0.5 0.5"))
+        assertEquals(false, rotatedTap["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", rotatedTap["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, rotatedTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(listOf("input", "tap", "200", "240")), inputCalls)
+        assertRecordedStep1Tap(rotatedTap["steps"]?.jsonArray)
+
+        // 2. Mid-batch rotation invalidates step 2 swipe
+        currentSize = 1080 to 2400
+        inputCalls.clear()
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val rotatedSwipe = executor.executeActions(listOf("tap 200 240", "swipe 100 500 900 500 300"))
+        assertEquals(false, rotatedSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", rotatedSwipe["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, rotatedSwipe["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(listOf("input", "tap", "200", "240")), inputCalls)
+        assertRecordedStep1Tap(rotatedSwipe["steps"]?.jsonArray)
+
+        // 3. Malformed syntax in step 2 still fails with INVALID_ACTION before drift check
+        currentSize = 1080 to 2400
+        inputCalls.clear()
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val invalidAfterRotate = executor.executeActions(listOf("tap 200 240", "tap onlyOneArg"))
+        assertEquals(false, invalidAfterRotate["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("INVALID_ACTION", invalidAfterRotate["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, invalidAfterRotate["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(listOf("input", "tap", "200", "240")), inputCalls)
+        assertRecordedStep1Tap(invalidAfterRotate["steps"]?.jsonArray)
     }
 }
