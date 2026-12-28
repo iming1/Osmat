@@ -78,7 +78,10 @@ internal class RemoteWorkMonitor(
     private val onRetractNotification: (Int) -> Unit = {},
     scope: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val pollGateway: (AgentHubGatewayClient, Map<String, RemoteWork>) -> GatewayPollResult = ::defaultPollGateway,
+    internal val previewExpiryTracker: DesktopPreviewExpiryTracker = DesktopPreviewExpiryTracker(),
+    private val pollGateway: (AgentHubGatewayClient, Map<String, RemoteWork>) -> GatewayPollResult = { gateway, requested ->
+        defaultPollGateway(gateway, requested, previewExpiryTracker)
+    },
 ) {
     internal data class GatewayPollResult(
         val status: Int,
@@ -144,6 +147,7 @@ internal class RemoteWorkMonitor(
             watching.clear()
             notifiedApprovalIds.clear()
             notifiedQuestionIds.clear()
+            previewExpiryTracker.clear()
             refreshJob?.cancel()
             refreshJob = null
         }
@@ -155,6 +159,7 @@ internal class RemoteWorkMonitor(
         watching.clear()
         notifiedApprovalIds.clear()
         notifiedQuestionIds.clear()
+        previewExpiryTracker.clear()
         previousEntries.forEach { retractClearedInterventions(it, null) }
         checkJob?.cancel()
         checkJob = null
@@ -188,6 +193,7 @@ internal class RemoteWorkMonitor(
         if (work.reset) {
             val previousEntries = watching.values.toList()
             watching.clear()
+            previewExpiryTracker.clear()
             previousEntries.forEach { retractClearedInterventions(it, null) }
         } else {
             if (work.runnerId.isBlank() || work.hubSessionId.isBlank()) return
@@ -258,7 +264,7 @@ internal class RemoteWorkMonitor(
                 work.approval?.id?.trim() == cleanId
         }
         if (matching.isEmpty()) return
-        if (cleanSession.isEmpty() && matching.size > 1) {
+        if (matching.size > 1) {
             refreshAuthoritativeState()
             return
         }
@@ -294,8 +300,12 @@ internal class RemoteWorkMonitor(
                 work.approval == null
         }
         if (eligible.isEmpty()) return
-        if (cleanSession.isEmpty()) {
-            val exactMatches = eligible.filter { (_, work) -> work.questionId.trim() == cleanId }
+        if (cleanSession.isEmpty() || isRunnerlessAgentHubSessionKey(cleanSession)) {
+            val exactMatches = if (cleanId.isNotEmpty()) {
+                eligible.filter { (_, work) -> work.questionId.trim() == cleanId }
+            } else {
+                emptyList()
+            }
             val hasBlankQuestionId = eligible.any { (_, work) -> work.questionId.trim().isEmpty() }
             if (exactMatches.size == 1 && !hasBlankQuestionId) {
                 val (key, work) = exactMatches.single()
@@ -303,7 +313,7 @@ internal class RemoteWorkMonitor(
                 watching[key] = updated
                 retractClearedInterventions(work, updated)
                 sync()
-            } else if (exactMatches.size > 1 || hasBlankQuestionId) {
+            } else if (cleanId.isEmpty() || exactMatches.size > 1 || hasBlankQuestionId) {
                 refreshAuthoritativeState()
             }
             return
@@ -539,6 +549,7 @@ internal class RemoteWorkMonitor(
         internal fun defaultPollGateway(
             gateway: AgentHubGatewayClient,
             requested: Map<String, RemoteWork>,
+            previewExpiryTracker: DesktopPreviewExpiryTracker = DesktopPreviewExpiryTracker(),
         ): GatewayPollResult {
             val response = gateway.proxyJson("GET", "/v3/remote/sessions", null, STATUS_CHECK_MS.toInt())
             if (response.status == 429) {
@@ -548,7 +559,7 @@ internal class RemoteWorkMonitor(
                     retryAfter = response.retryAfter,
                 )
             }
-            val updates = reconcile(requested, if (response.ok) response.bodyJson else null) { runner ->
+            val updates = reconcile(requested, if (response.ok) response.bodyJson else null, previewExpiryTracker) { runner ->
                 val path = "/v3/remote/runners/${MobileNodeRelayWorker.encodeSegment(runner)}/hello"
                 gateway.proxyJson("GET", path, null, STATUS_CHECK_MS.toInt()).takeIf { it.ok }?.bodyJson
             }
@@ -633,7 +644,13 @@ internal class RemoteWorkMonitor(
             else -> state
         }
 
-        private fun desktopState(hello: JsonObject, id: String, controlled: Boolean): String {
+        private fun desktopState(
+            runnerId: String,
+            hello: JsonObject,
+            id: String,
+            controlled: Boolean,
+            previewExpiryTracker: DesktopPreviewExpiryTracker,
+        ): String {
             val discovery = hello["discovery"] as? JsonObject ?: return "unknown"
             val sessions = discovery["candidates"] as? JsonArray ?: return "unknown"
             val candidate = sessions.filterIsInstance<JsonObject>().firstOrNull {
@@ -642,13 +659,19 @@ internal class RemoteWorkMonitor(
             val state = executionState(candidate.text("execution_state"))
             if (controlled && state != "idle") return state
             val active = candidate.flag("desktop_active")
-            val lastActivity = candidate.text("last_activity_at_ms").toLongOrNull() ?: 0
-            val expired = !controlled && candidate.text("provider") == "codex" && lastActivity > 0 &&
-                System.currentTimeMillis() - lastActivity >= 30 * 60_000L
+            if (state != "idle" && state != "unknown" && state != "running") return state
+            if (active == false) return "idle"
+            val lastActivity = candidate.text("last_activity_at_ms").toLongOrNull() ?: 0L
+            val expired = !controlled && candidate.text("provider") == "codex" && lastActivity > 0L &&
+                (active == true || state == "running") &&
+                previewExpiryTracker.isExpired(
+                    runnerId = runnerId,
+                    providerSessionId = candidate.text("provider_session_id"),
+                    activityAtMs = lastActivity,
+                    runnerLatestActivityMs = computeRunnerLatestActivityMs(hello),
+                )
             return when {
-                state != "idle" && state != "unknown" && state != "running" -> state
-                active == false -> "idle"
-                expired && (active == true || state == "running") -> "unknown"
+                expired -> "unknown"
                 active == true -> "running"
                 controlled -> "unknown"
                 else -> state
@@ -658,6 +681,7 @@ internal class RemoteWorkMonitor(
         internal fun reconcile(
             requested: Map<String, RemoteWork>,
             payload: String?,
+            previewExpiryTracker: DesktopPreviewExpiryTracker = DesktopPreviewExpiryTracker(),
             fetchHello: (String) -> String? = { null },
         ): List<RemoteWork> {
             val snapshot = parseObject(payload)?.takeIf { it.flag("ok") != false }
@@ -694,7 +718,7 @@ internal class RemoteWorkMonitor(
                                     (parseObject(fetchHello(work.runnerId))?.get("hello") as? JsonObject) ?: JsonObject(emptyMap())
                                 }
                         }
-                        desktopState(hello, nativeId, checkControlledTurn)
+                        desktopState(work.runnerId, hello, nativeId, checkControlledTurn, previewExpiryTracker)
                     }
                     work.desktopSessionId.isBlank() &&
                         binding.flag("control_connected") == false &&
@@ -707,7 +731,7 @@ internal class RemoteWorkMonitor(
                 }
                 val activity = session.text("last_activity_at_ms").toLongOrNull()
                     ?: binding.text("last_activity_at_ms").toLongOrNull() ?: work.activityAtMs
-                val stale = activity > maxOf(work.startedAtMs, work.activityAtMs) || work.waiting
+                val stale = (work.activityAtMs > 0L && activity > work.activityAtMs) || work.waiting
                 val approval = if (state == "waiting") {
                     val hello = (runner?.get("hello") as? JsonObject)?.takeIf { it["pending_approvals"] is JsonArray }
                         ?: previews[work.runnerId]?.takeIf { it["pending_approvals"] is JsonArray }

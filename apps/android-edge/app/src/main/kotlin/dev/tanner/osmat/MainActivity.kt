@@ -36,6 +36,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import dev.tanner.osmat.keepalive.DeepLinkAccountFence
 import dev.tanner.osmat.keepalive.LoopbackControlServer
 import dev.tanner.osmat.keepalive.OsmatKeepAliveService
 import dev.tanner.osmat.keepalive.OsmatNotificationHelper
@@ -89,7 +90,7 @@ class MainActivity : FragmentActivity() {
     private var shouldClearHistoryOnNextFinish: Boolean = false
     private var requestedNotifPermThisLaunch: Boolean = false
     private var lastKnownNotifPermState: String? = null
-    @Volatile private var pendingDeepLinkSessionKey: String? = null
+    @Volatile internal var pendingDeepLinkSessionKey: String? = null
     private val loopbackRestart = WebViewRecoveryHelper.LoopbackRestartCoordinator()
     internal val dictation = OsmatDictation(this) { payload ->
         val view = webView
@@ -156,9 +157,8 @@ class MainActivity : FragmentActivity() {
         requestedNotifPermThisLaunch = savedInstanceState?.getBoolean(STATE_NOTIF_PERM_REQUESTED, false) == true
         lastKnownNotifPermState = OsmatNotificationHelper.getNotificationPermissionState(this)
         pendingDeepLinkSessionKey = savedInstanceState?.getString(STATE_PENDING_DEEP_LINK)
-        if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
-            captureDeepLinkIntent(intent, dispatchNow = false)
-        }
+        DeepLinkAccountFence.attachActivity(this)
+        if (savedInstanceState == null) captureDeepLinkIntent(intent, dispatchNow = false)
 
         OsmatNotificationHelper.applyStartupKeepAlive(applicationContext, keepAliveService)
         OsmatPushManager.setOnTokenReadyListener { pushFcmTokenReadyToWebView() }
@@ -351,6 +351,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        DeepLinkAccountFence.detachActivity(this)
         OsmatWorkOverlayManager.detachActivity(this)
         dictation.onDestroy()
         OsmatProactivePermissionCoordinator.onActivityDestroyed()
@@ -689,10 +690,12 @@ class MainActivity : FragmentActivity() {
 
     internal fun resolveTrustedLoopbackToken(): String {
         val token = keepAliveService?.loopbackToken.orEmpty()
-        if (token.isEmpty()) return ""
-        val activeUrl = resolveActiveWebViewUrl()
+        return if (token.isNotEmpty() && hasTrustedBridgeOrigin()) token else ""
+    }
+
+    private fun hasTrustedBridgeOrigin(): Boolean {
         val port = keepAliveService?.boundPort?.takeIf { it > 0 } ?: loadedLoopbackPort
-        return if (WebViewSecurityPolicy.isTrustedBridgeOrigin(activeUrl, port)) token else ""
+        return WebViewSecurityPolicy.isTrustedBridgeOrigin(resolveActiveWebViewUrl(), port)
     }
 
     internal fun floatingBrowser(): WebView? = webView?.takeIf {
@@ -761,6 +764,7 @@ class MainActivity : FragmentActivity() {
     }
 
     internal fun consumePendingDeepLinkSession(): String {
+        if (pendingDeepLinkSessionKey == null || !hasTrustedBridgeOrigin()) return ""
         val key = pendingDeepLinkSessionKey.orEmpty()
         pendingDeepLinkSessionKey = null
         return key
@@ -777,12 +781,9 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun captureDeepLinkIntent(intent: Intent?, dispatchNow: Boolean) {
-        val key = OsmatNotificationHelper.extractSessionKey(intent) ?: return
-        pendingDeepLinkSessionKey = key
-        if (dispatchNow) {
-            val wv = webView ?: return
-            wv.post { runCatching { wv.evaluateJavascript(OsmatNotificationHelper.buildDeepLinkJs(key), null) } }
-        }
+        DeepLinkAccountFence.captureDeepLinkIntent(
+            intent, dispatchNow, { pendingDeepLinkSessionKey = it }, { pendingDeepLinkSessionKey }, { webView }, { loadedLoopbackPort },
+        )
     }
 
     companion object {

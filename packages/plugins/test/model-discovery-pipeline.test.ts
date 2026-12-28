@@ -10,6 +10,8 @@ import {
   backfillModelDescriptorFromBuiltin,
   buildModelProbeHeaders,
   classifyMagpieModel,
+  classifyModel,
+  createMagpieGatewayAdapter,
   extractRawModelsPayload,
   findBuiltinModelMatch,
   getBuiltinModelCatalog,
@@ -214,5 +216,116 @@ describe('@osmat/plugins model-discovery-pipeline', () => {
       'X-Magpie-Drawers': '1',
       Authorization: 'Bearer magpie-osmat',
     });
+  });
+
+  it('classifies minimal OpenAI-compatible flagship /v1/models payloads as frontier after builtin backfill', () => {
+    const models = parseDiscoveredModelsPayload({
+      data: [{ id: 'anthropic/claude-opus-4-6' }, { id: 'openai/gpt-5.4-pro' }],
+    });
+    expect(models).toHaveLength(2);
+    for (const model of models) {
+      expect(model.tier).toBe('frontier');
+      expect(model.tierScore).toBe(96);
+      expect(model.reasoning).toBe(true);
+      expect(model.supportedEfforts).toContain('xhigh');
+      expect(model.tierReasons).not.toContain('reasoning:absent');
+      expect(model.tierReasons).toContain('reasoning:xhigh-effort');
+      expect(model.preferredWireApi).toBe('openai-completions');
+    }
+  });
+
+  it('recomputes frontier tier in direct backfillModelDescriptorFromBuiltin while preserving wireApi, explicit overrides, tier pins, and price metadata', () => {
+    const catalog = getBuiltinModelCatalog();
+    const builtinOpus = findBuiltinModelMatch(catalog, 'anthropic/claude-opus-4-6')!;
+    const builtinGpt = findBuiltinModelMatch(catalog, 'openai/gpt-5.4-pro')!;
+
+    // 1. Sparse live descriptor recomputes to frontier while preserving live preferredWireApi
+    const sparseLive = classifyModel({ id: 'anthropic/claude-opus-4-6' });
+    expect(sparseLive.tier).toBe('workhorse');
+    expect(sparseLive.tierScore).toBe(64);
+    const backfilledOpus = backfillModelDescriptorFromBuiltin(sparseLive, builtinOpus);
+    expect(backfilledOpus.tier).toBe('frontier');
+    expect(backfilledOpus.tierScore).toBe(96);
+    expect(backfilledOpus.preferredWireApi).toBe('openai-completions');
+    expect(backfilledOpus.tierReasons).not.toContain('reasoning:absent');
+
+    // 2. Explicit upstream overrides (reasoning: false, custom context_window) are preserved
+    const disabledReasoning = classifyModel({
+      id: 'anthropic/claude-opus-4-6',
+      reasoning: false,
+      context_window: 500_000,
+    });
+    const backfilledDisabled = backfillModelDescriptorFromBuiltin(disabledReasoning, builtinOpus);
+    expect(backfilledDisabled.reasoning).toBe(false);
+    expect(backfilledDisabled.supportedEfforts).toEqual([]);
+    expect(backfilledDisabled.contextWindow).toBe(500_000);
+    expect(backfilledDisabled.maxOutputTokens).toBe(64_000);
+    expect(backfilledDisabled.tier).toBe('workhorse');
+    expect(backfilledDisabled.tierScore).toBe(74);
+    expect(backfilledDisabled.tierReasons).toContain('reasoning:absent');
+
+    // 3. Pinned override:pinned-* tier override is preserved across backfill recomputation
+    const pinnedLive = classifyModel({ id: 'openai/gpt-5.4-pro' }, 'workhorse');
+    const backfilledPinned = backfillModelDescriptorFromBuiltin(pinnedLive, builtinGpt);
+    expect(backfilledPinned.tier).toBe('workhorse');
+    expect(backfilledPinned.tierScore).toBe(96);
+    expect(backfilledPinned.tierReasons).toContain('override:pinned-workhorse');
+    expect(backfilledPinned.tierReasons).not.toContain('reasoning:absent');
+
+    // 4. Existing price metadata and price:* score delta are preserved on direct backfill
+    const pricedLive = classifyMagpieModel({
+      id: 'anthropic/claude-opus-4-6',
+      magpie_price: { input: 0.05, output: 0.2 },
+    });
+    expect(pricedLive.tierReasons).toContain('price:ultra-cheap-or-local');
+    const backfilledPriced = backfillModelDescriptorFromBuiltin(pricedLive, builtinOpus);
+    expect(backfilledPriced.price).toEqual({ input: 0.05, output: 0.2 });
+    expect(backfilledPriced.tier).toBe('frontier');
+    expect(backfilledPriced.tierScore).toBe(86);
+    expect(backfilledPriced.tierReasons).toContain('price:ultra-cheap-or-local');
+    expect(backfilledPriced.tierReasons).not.toContain('reasoning:absent');
+  });
+
+  it('composes Magpie gatewayAdapter price enrichment cleanly with backfilled frontier scores', () => {
+    const adapter = createMagpieGatewayAdapter();
+    const models = parseDiscoveredModelsPayload(
+      {
+        data: [
+          {
+            id: 'anthropic/claude-opus-4-6',
+            magpie_price: { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
+          },
+          {
+            id: 'openai/gpt-5.4-pro',
+            magpie_price: { input: 0.05, output: 0.2 },
+          },
+        ],
+      },
+      {
+        gatewayAdapter: adapter,
+        tierOverrides: { 'openai/gpt-5.4-pro': 'workhorse' },
+      },
+    );
+    expect(models).toHaveLength(2);
+    expect(models[0]).toMatchObject({
+      id: 'anthropic/claude-opus-4-6',
+      tier: 'frontier',
+      tierScore: 100,
+      reasoning: true,
+      price: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+    });
+    expect(models[0]!.tierReasons).toContain('price:frontier-premium');
+    expect(models[0]!.tierReasons).not.toContain('reasoning:absent');
+
+    expect(models[1]).toMatchObject({
+      id: 'openai/gpt-5.4-pro',
+      tier: 'workhorse',
+      tierScore: 86,
+      reasoning: true,
+      price: { input: 0.05, output: 0.2 },
+    });
+    expect(models[1]!.tierReasons).toContain('override:pinned-workhorse');
+    expect(models[1]!.tierReasons).toContain('price:ultra-cheap-or-local');
+    expect(models[1]!.tierReasons).not.toContain('reasoning:absent');
   });
 });
