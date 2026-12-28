@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 新增无状态流式消息行内翻译能力：服务端新增 `POST /v1/messages/translate` SSE 路由（`apps/server/src/routes-translate.ts`），复用上游模型解析与 `createMultiProtocolWireStreamer`（`tools: []`，未配置模型返回 503 `missing_model`，保留代码块/URL/文件路径与标识符原样）；Web 端在 `MessageMoreMenu` 新增翻译与目标语言选择（`localStorage` 记住上次语言），并在 Osmat 原生历史回复（`OsmatHistoricalTurns`）与 AgentHub 远端回复卡片（`AgentHubMessageCard`）同步挂载共享折叠译文面板 `MessageTranslationBlock`（会话内存按消息 ID + 语言缓存，独立 `AbortController` 支持停止、复制、重试与关闭，不新增 SQLite 表或迁移）。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
