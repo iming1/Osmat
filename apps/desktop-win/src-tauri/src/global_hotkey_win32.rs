@@ -14,7 +14,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_HOTKEY_ALREADY_REGISTERED, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_HOTKEY_ALREADY_REGISTERED, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -60,13 +60,16 @@ unsafe extern "system" fn hotkey_wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-fn register_hotkey_win32(hwnd: HWND, parsed: &ParsedAccelerator) -> Result<(), (String, String)> {
+fn register_hotkey_win32(
+    hwnd: HWND,
+    id: i32,
+    parsed: &ParsedAccelerator,
+) -> Result<(), (String, String)> {
     let mods = HOT_KEY_MODIFIERS(parsed.modifiers | MOD_NOREPEAT_BIT);
-    match unsafe { RegisterHotKey(Some(hwnd), HOTKEY_ID, mods, parsed.vk) } {
+    match unsafe { RegisterHotKey(Some(hwnd), id, mods, parsed.vk) } {
         Ok(()) => Ok(()),
         Err(err) => {
-            let last_err = unsafe { GetLastError() };
-            if last_err == ERROR_HOTKEY_ALREADY_REGISTERED {
+            if err.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
                 Err((
                     "hotkey_conflict".to_string(),
                     format!(
@@ -122,7 +125,7 @@ fn dispatch_hotkey_toggle(app: &AppHandle) {
 
 struct ActiveState {
     config: GlobalHotkeyConfig,
-    registered: bool,
+    registered_id: Option<i32>,
     error_code: Option<String>,
     error: Option<String>,
 }
@@ -132,7 +135,7 @@ impl ActiveState {
         GlobalHotkeyStatus {
             enabled: self.config.enabled,
             accelerator: self.config.accelerator.clone(),
-            registered: self.registered,
+            registered: self.registered_id.is_some(),
             error_code: self.error_code.clone(),
             error: self.error.clone(),
         }
@@ -148,7 +151,7 @@ impl ActiveState {
             ok,
             enabled: self.config.enabled,
             accelerator: self.config.accelerator.clone(),
-            registered: self.registered,
+            registered: self.registered_id.is_some(),
             error_code,
             error,
         }
@@ -156,10 +159,12 @@ impl ActiveState {
 }
 
 fn apply_config_change(
-    hwnd: HWND,
     state: &mut ActiveState,
     enabled: bool,
     accelerator: String,
+    register: impl FnOnce(i32, &ParsedAccelerator) -> Result<(), (String, String)>,
+    unregister: impl FnOnce(i32),
+    persist: impl FnOnce(&GlobalHotkeyConfig) -> Result<(), String>,
 ) -> GlobalHotkeyUpdateResult {
     let candidate_acc = if accelerator.trim().is_empty() && !enabled {
         state.config.accelerator.clone()
@@ -179,48 +184,34 @@ fn apply_config_change(
         accelerator: parsed.canonical.clone(),
     };
 
-    if !enabled {
-        if state.registered {
-            let _ = unsafe { UnregisterHotKey(Some(hwnd), HOTKEY_ID) };
-            state.registered = false;
-        }
-        if let Err(err) = save_config_to(&osmat_local_data_dir(), &next_config) {
-            return state.to_update_result(
-                false,
-                Some("persistence_failed".to_string()),
-                Some(err),
-            );
-        }
-        state.config = next_config;
-        state.error_code = None;
-        state.error = None;
-        return state.to_update_result(true, None, None);
-    }
-
-    let already_same_active = state.registered && state.config.accelerator == parsed.canonical;
-    if !already_same_active {
-        let prev_parsed = if state.registered {
-            parse_accelerator(&state.config.accelerator).ok()
+    let previous = state.registered_id;
+    let next = if !enabled {
+        None
+    } else if previous.is_some() && state.config.accelerator == parsed.canonical {
+        previous
+    } else {
+        let id = if previous == Some(HOTKEY_ID) {
+            HOTKEY_ID + 1
         } else {
-            None
+            HOTKEY_ID
         };
-        if state.registered {
-            let _ = unsafe { UnregisterHotKey(Some(hwnd), HOTKEY_ID) };
-            state.registered = false;
-        }
-        if let Err((code, msg)) = register_hotkey_win32(hwnd, &parsed) {
-            if let Some(prev) = prev_parsed {
-                state.registered = register_hotkey_win32(hwnd, &prev).is_ok();
-            }
+        if let Err((code, msg)) = register(id, &parsed) {
             return state.to_update_result(false, Some(code), Some(msg));
         }
-        state.registered = true;
-    }
+        Some(id)
+    };
 
-    if let Err(err) = save_config_to(&osmat_local_data_dir(), &next_config) {
+    if let Err(err) = persist(&next_config) {
+        if let Some(id) = next.filter(|_| next != previous) {
+            unregister(id);
+        }
         return state.to_update_result(false, Some("persistence_failed".to_string()), Some(err));
     }
 
+    if let Some(id) = previous.filter(|_| previous != next) {
+        unregister(id);
+    }
+    state.registered_id = next;
     state.config = next_config;
     state.error_code = None;
     state.error = None;
@@ -286,16 +277,16 @@ pub(super) fn init_global_hotkey(app: AppHandle) {
             let initial_config = load_config_from(&osmat_local_data_dir());
             let mut state = ActiveState {
                 config: initial_config.clone(),
-                registered: false,
+                registered_id: None,
                 error_code: None,
                 error: None,
             };
 
             if initial_config.enabled {
                 match parse_accelerator(&initial_config.accelerator) {
-                    Ok(parsed) => match register_hotkey_win32(hwnd, &parsed) {
+                    Ok(parsed) => match register_hotkey_win32(hwnd, HOTKEY_ID, &parsed) {
                         Ok(()) => {
-                            state.registered = true;
+                            state.registered_id = Some(HOTKEY_ID);
                         }
                         Err((code, msg)) => {
                             eprintln!("Osmat global hotkey startup warning: {msg}");
@@ -312,7 +303,7 @@ pub(super) fn init_global_hotkey(app: AppHandle) {
 
             let mut msg = MSG::default();
             'msg_loop: while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-                if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
+                if msg.message == WM_HOTKEY && Some(msg.wParam.0 as i32) == state.registered_id {
                     dispatch_hotkey_toggle(&app);
                     continue;
                 }
@@ -327,8 +318,16 @@ pub(super) fn init_global_hotkey(app: AppHandle) {
                                 accelerator,
                                 reply,
                             } => {
-                                let res =
-                                    apply_config_change(hwnd, &mut state, enabled, accelerator);
+                                let res = apply_config_change(
+                                    &mut state,
+                                    enabled,
+                                    accelerator,
+                                    |id, parsed| register_hotkey_win32(hwnd, id, parsed),
+                                    |id| {
+                                        let _ = unsafe { UnregisterHotKey(Some(hwnd), id) };
+                                    },
+                                    |config| save_config_to(&osmat_local_data_dir(), config),
+                                );
                                 let _ = reply.send(res);
                             }
                             WorkerCommand::Shutdown => {
@@ -344,8 +343,8 @@ pub(super) fn init_global_hotkey(app: AppHandle) {
                 }
             }
 
-            if state.registered {
-                let _ = unsafe { UnregisterHotKey(Some(hwnd), HOTKEY_ID) };
+            if let Some(id) = state.registered_id {
+                let _ = unsafe { UnregisterHotKey(Some(hwnd), id) };
             }
             let _ = unsafe { DestroyWindow(hwnd) };
             let _ = unsafe { UnregisterClassW(PCWSTR(class_wide.as_ptr()), Some(hinstance)) };
@@ -431,5 +430,75 @@ pub(super) fn set_global_hotkey(enabled: bool, accelerator: String) -> GlobalHot
         registered: false,
         error_code: Some("worker_unavailable".to_string()),
         error: Some("Global hotkey service is not active".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn active() -> ActiveState {
+        ActiveState {
+            config: GlobalHotkeyConfig::default(),
+            registered_id: Some(HOTKEY_ID),
+            error_code: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn failed_save_keeps_previous_registration_on_replace_and_disable() {
+        for enabled in [true, false] {
+            let mut state = active();
+            let mut released = None;
+            let result = apply_config_change(
+                &mut state,
+                enabled,
+                "Ctrl+K".into(),
+                |id, _| {
+                    assert!(enabled);
+                    assert_ne!(id, HOTKEY_ID);
+                    Ok(())
+                },
+                |id| released = Some(id),
+                |_| Err("read only".into()),
+            );
+            assert_eq!(result.error_code.as_deref(), Some("persistence_failed"));
+            assert_eq!(released, enabled.then_some(HOTKEY_ID + 1));
+            assert_eq!(state.registered_id, Some(HOTKEY_ID));
+            assert_eq!(state.config, GlobalHotkeyConfig::default());
+        }
+    }
+
+    #[test]
+    fn conflict_keeps_old_shortcut_and_success_releases_it_after_save() {
+        let mut state = active();
+        let conflict = apply_config_change(
+            &mut state,
+            true,
+            "Ctrl+K".into(),
+            |_, _| Err(("hotkey_conflict".into(), "in use".into())),
+            |_| panic!("released the old binding"),
+            |_| panic!("saved an unavailable binding"),
+        );
+        assert!(!conflict.ok && conflict.registered);
+        let saved = std::cell::Cell::new(false);
+        let result = apply_config_change(
+            &mut state,
+            true,
+            "Ctrl+K".into(),
+            |_, _| Ok(()),
+            |id| {
+                assert!(saved.get());
+                assert_eq!(id, HOTKEY_ID);
+            },
+            |_| {
+                saved.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.ok && result.registered);
+        assert_eq!(state.registered_id, Some(HOTKEY_ID + 1));
+        assert_eq!(result.accelerator, "Ctrl+K");
     }
 }
