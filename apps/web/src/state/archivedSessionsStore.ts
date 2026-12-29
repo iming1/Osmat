@@ -187,9 +187,13 @@ function readPendingMap(key = pendingKey()): PendingMap {
       const importedOfflineToken = typeof (entry as PendingEntry).importedOfflineToken === 'string'
         ? (entry as PendingEntry).importedOfflineToken
         : undefined;
-      result[k] = importedOfflineToken
-        ? { archived: (entry as PendingEntry).archived, seq, importedOfflineToken }
-        : { archived: (entry as PendingEntry).archived, seq };
+      const acked = (entry as PendingEntry).acked === true && Boolean(importedOfflineToken) ? true : undefined;
+      result[k] = {
+        archived: (entry as PendingEntry).archived,
+        seq,
+        ...(importedOfflineToken ? { importedOfflineToken } : {}),
+        ...(acked ? { acked } : {}),
+      };
       if (seq > maxSeq) maxSeq = seq;
     }
   }
@@ -300,6 +304,7 @@ function applyShared(snapshot: ArchiveSnapshot) {
   if (!shared || snapshot.revision >= shared.revision) shared = snapshot;
   const keys = new Set(shared.keys);
   for (const [key, entry] of Object.entries(readPendingMap())) {
+    if (entry.acked) continue;
     if (entry.archived) keys.add(key);
     else keys.delete(key);
   }
@@ -319,7 +324,7 @@ export async function flushArchiveChanges(): Promise<ArchiveFlushStatus> {
   if (sending.has(capKey)) return 'noop';
   const keyForUpload = pendingKey();
   const dispatched = readPendingMap(keyForUpload);
-  const entries = Object.entries(dispatched);
+  const entries = Object.entries(dispatched).filter(([, entry]) => !entry.acked);
   if (!entries.length) return 'noop';
   const wireChanges: Changes = {};
   for (const [key, entry] of entries) wireChanges[key] = entry.archived;
@@ -333,12 +338,17 @@ export async function flushArchiveChanges(): Promise<ArchiveFlushStatus> {
     setScopeCapability(capKey, 'supported');
     const sameActive = scope === shared?.scope && capKey === activeCapabilityKey();
     if (sameActive || scopeOwnerCapKey.get(scope) === capKey) {
+      const undurableKeys = reconcileFlushedOfflineTokens(LEGACY_KEY + '.' + scope, entries, readPendingMap);
       const remaining = readPendingMap(keyForUpload);
       for (const [key, entry] of entries) {
-        if (remaining[key]?.seq === entry.seq) delete remaining[key];
+        if (remaining[key]?.seq !== entry.seq) continue;
+        if (entry.importedOfflineToken && undurableKeys.has(key)) {
+          remaining[key] = { ...entry, acked: true };
+        } else {
+          delete remaining[key];
+        }
       }
       writeLocalJson(keyForUpload, remaining);
-      reconcileFlushedOfflineTokens(LEGACY_KEY + '.' + scope, entries, readPendingMap);
     }
     if (!sameActive) {
       stale = true;
@@ -376,7 +386,7 @@ export async function flushArchiveChanges(): Promise<ArchiveFlushStatus> {
           && !sending.has(activeCap)
           && !failed
           && capabilityByScope.get(activeCap)?.status !== 'unsupported'
-          && Object.keys(readPendingMap()).length > 0
+          && Object.values(readPendingMap()).some((entry) => !entry.acked)
         ) {
           void flushArchiveChanges();
         }

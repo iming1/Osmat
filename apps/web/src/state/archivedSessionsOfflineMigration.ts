@@ -14,6 +14,7 @@ export interface ArchivePendingEntry {
   archived: boolean;
   seq: number;
   importedOfflineToken?: string;
+  acked?: true;
 }
 
 export type ArchivePendingMap = Record<string, ArchivePendingEntry>;
@@ -89,9 +90,10 @@ export function reconcileFlushedOfflineTokens(
   storageKey: string,
   flushed: ReadonlyArray<[string, ArchivePendingEntry]>,
   readPendingMap: (key?: string) => ArchivePendingMap,
-): void {
+): Set<string> {
+  const undurable = new Set<string>();
   const withTokens = flushed.filter(([, entry]) => typeof entry.importedOfflineToken === 'string');
-  if (!withTokens.length) return;
+  if (!withTokens.length) return undurable;
   const offline = readPendingMap(ARCHIVE_OFFLINE_PENDING_KEY);
   const matched: Array<[string, ArchivePendingEntry]> = [];
   const newlyApplied: Array<[string, string]> = [];
@@ -102,9 +104,13 @@ export function reconcileFlushedOfflineTokens(
     newlyApplied.push([key, entry.importedOfflineToken]);
     delete offline[key];
   }
-  if (!matched.length) return;
+  if (!matched.length) return undurable;
   const imported = readImportedOffline(storageKey);
-  finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
+  const { durable } = finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
+  if (!durable) {
+    for (const [key] of matched) undurable.add(key);
+  }
+  return undurable;
 }
 
 export function mergeOfflinePendingIntoScope(params: {
@@ -117,9 +123,19 @@ export function mergeOfflinePendingIntoScope(params: {
   const { storageKey, pendingKey, runners, readPendingMap, allocateSeq } = params;
   const offline = readPendingMap(ARCHIVE_OFFLINE_PENDING_KEY);
   const matched = Object.entries(offline).filter(([key]) => matchesRunnerKey(key, runners));
-  if (!matched.length) return;
-  const imported = readImportedOffline(storageKey);
   const scoped = readPendingMap();
+  if (!matched.length) {
+    let prunedAcked = false;
+    for (const [key, entry] of Object.entries(scoped)) {
+      if (entry.acked && matchesRunnerKey(key, runners)) {
+        delete scoped[key];
+        prunedAcked = true;
+      }
+    }
+    if (prunedAcked) writeLocalJson(pendingKey, scoped);
+    return;
+  }
+  const imported = readImportedOffline(storageKey);
   const newlyApplied: Array<[string, string]> = [];
   for (const [key, entry] of matched) {
     const token = offlineEntryToken(entry);
@@ -139,7 +155,11 @@ export function mergeOfflinePendingIntoScope(params: {
     for (const [key] of matched) {
       const current = scoped[key];
       if (current?.importedOfflineToken) {
-        scoped[key] = { archived: current.archived, seq: current.seq };
+        if (current.acked) {
+          delete scoped[key];
+        } else {
+          scoped[key] = { archived: current.archived, seq: current.seq };
+        }
         stripped = true;
       }
     }
@@ -215,7 +235,12 @@ export function importLegacyKeysFrom(params: {
   if (enqueue) {
     const changes = readPendingMap();
     for (const key of matched) {
-      if (!changes[key]) changes[key] = { archived: true, seq: allocateSeq(changes) };
+      if (!changes[key] || changes[key].acked) {
+        const token = changes[key]?.importedOfflineToken;
+        changes[key] = token
+          ? { archived: true, seq: allocateSeq(changes), importedOfflineToken: token }
+          : { archived: true, seq: allocateSeq(changes) };
+      }
     }
     writeLocalJson(pendingKey, changes);
   }
