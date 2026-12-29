@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 修复 `@osmat/harness` 多模型委派与 OMO-DAG Wave 2 切换时继承过期 `multimodal-context-firewall` 守卫的问题：在 `adaptive-router.ts` 新增纯函数 `reconcileDecisionForModel`（遵守 `diy.forcedGuards` 优先与 `modalitiesUnknown` 语义且保留其余决策字段），在 `runIsolatedDelegatedSubagent` 中按子代理实际模型重算决策，并在 `runAdaptiveAgentLoop` 的 Wave 2 模型切换路径通过 `applyWave2ModelTransition` 同步更新 `activeDecision`、`allowImages`、系统提示词与工具调用上下文并重投影 `messages`（视觉切纯文本时剥离图像、空文本注入 `IMAGE_OMITTED_PLACEHOLDER` 并拦截 `phone_screen_observe`/`desktop_inspect` 截图；纯文本切视觉时恢复图像透传），补充回归单元测试。
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
