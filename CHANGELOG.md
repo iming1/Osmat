@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 修复 Magpie 控制台焦点环与粗指针触控热区（`apps/web/src/styles/magpie-stage.css`）：为 `.mp-header-icon-btn`、`.mp-stage-tab`、`.mp-unread-summary` 及 `.mp-model-search:has(input:focus-visible)` 补齐贴合圆角的 `var(--cds-clay-ink)` `:focus-visible` 焦点轮廓（标签页与搜索框采用内缩偏移防横向滚动裁切），并在 `@media (pointer: coarse), (max-width: 700px)` 下将搜索框、未读折叠摘要与操作按钮最小高度扩展至 `44px`，窄屏下 `.mp-mcp-actions` 自动换行零横向溢出。
+- 修复 Magpie 控制台焦点环与粗指针触控热区（`apps/web/src/styles/magpie-stage.css`、`apps/web/src/components/MagpieStage.tsx`）：为 `.mp-header-icon-btn`、`.mp-stage-tab`、`.mp-unread-summary`、`.mp-model-search:has(input:focus-visible)` 及搜索清除按钮补齐贴合圆角的 `var(--cds-clay-ink)` `:focus-visible` 焦点轮廓（标签页与搜索控件采用内缩偏移防裁切），在 `@media (pointer: coarse), (max-width: 700px)` 下将搜索 `<input>`、清除按钮（`44×44px`）、未读折叠摘要与操作按钮最小交互高度扩展至 `44px`，点击搜索框非按钮区域可聚焦输入框，窄屏下 `.mp-mcp-actions` 自动换行零横向溢出。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

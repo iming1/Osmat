@@ -557,6 +557,14 @@
   font-size: 13px;
   outline: none;
 }
+.mp-model-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.mp-model-search .remote-search-clear:focus-visible {
+  outline: 2px solid var(--cds-clay-ink);
+  outline-offset: -2px;
+}
 .mp-models-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -640,10 +648,16 @@
   .mp-stage-tab {
     min-height: 44px;
   }
-  .mp-model-search,
+  .mp-model-search input,
   .mp-unread-summary,
   .mp-stage-actions .btn,
   .mp-mcp-actions .btn {
+    min-height: 44px;
+  }
+  .mp-model-search .remote-search-clear {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
     min-height: 44px;
   }
 }
