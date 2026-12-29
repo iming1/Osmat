@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `SessionActionsMenu` 子菜单无障碍语义与键盘导航：为共享 `useMenuPopoverKeyboard` 增加可选 `onStepBack` 与 `onOpenSubmenu` 回调（支持 `ArrowRight` 进入子菜单、`ArrowLeft` 与 `Escape` 逐级返回及 IME 组合输入守卫，既有单层菜单保持不变）；为 `SessionActionsMenu` 主页面 `remote` / `formats` 入口补齐 `aria-haspopup="menu"`、`aria-expanded={false}` 与 `data-submenu-trigger`，为子页返回按钮补充中英文 `aria-label`（`返回会话操作` / `Back to Chat actions`）并保留紧凑视觉文案，返回主页时将焦点恢复至来源子菜单触发项（触发项不可用时回退至首个可用 `menuitem`），同步补充双语回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
