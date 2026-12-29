@@ -200,6 +200,19 @@ describe('@osmat/server document extraction, HTTP API validation & workspace rea
     });
   });
 
+  it('preserves empty shared-string positions and quoted cell types in sparse XLSX rows', () => {
+    const buffer = buildZip([
+      { name: 'xl/sharedStrings.xml', content: '<sst><si/><si><t>Stock</t></si></sst>' },
+      { name: 'xl/worksheets/sheet1.xml', content: `<worksheet><sheetData>
+        <row><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row>
+        <row><c r='B2' t='s'><v>1</v></c><c r='D2' t='inlineStr'><is><r><t/></r><r><t>Shipped</t></r></is></c></row>
+      </sheetData></worksheet>` },
+    ]);
+    expect(extractDocumentText({ buffer, name: 'stock.xlsx' })).toMatchObject({
+      ok: true, text: '--- Sheet: Sheet1 ---\n\t\tStock\n\tStock\t\tShipped',
+    });
+  });
+
   it('handles multi-letter XLSX columns and counts blank cells even without references', () => {
     const buffer = buildZip([{ name: 'xl/worksheets/sheet1.xml', content: `<worksheet><sheetData>
       <row><c r="AA1"><v>27</v></c><c/><c t="b"><v>0</v></c><c r="XFD1" s="1"/></row>

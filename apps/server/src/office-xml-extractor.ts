@@ -204,19 +204,20 @@ export function extractDocx(buf: Buffer): OfficeExtractOutcome {
   return { ok: true, text };
 }
 
+function xlsxText(xml: string): string {
+  const parts: string[] = [];
+  for (const match of xml.matchAll(/<t\b[^>]*?(?:\/>|>([\s\S]*?)<\/t>)/g)) {
+    if (match[1]) parts.push(decodeXmlEntities(match[1]));
+  }
+  return parts.join('');
+}
+
 function parseSharedStrings(xml: string): string[] {
   const strings: string[] = [];
-  const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  const siRe = /<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g;
   let siMatch: RegExpExecArray | null;
   while ((siMatch = siRe.exec(xml)) !== null) {
-    const inner = siMatch[1] ?? '';
-    const tParts: string[] = [];
-    const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
-    let tMatch: RegExpExecArray | null;
-    while ((tMatch = tRe.exec(inner)) !== null) {
-      tParts.push(decodeXmlEntities(tMatch[1] ?? ''));
-    }
-    strings.push(tParts.join(''));
+    strings.push(xlsxText(siMatch[1] ?? ''));
   }
   return strings;
 }
@@ -253,15 +254,11 @@ function* extractSheetRows(xml: string, sharedStrings: readonly string[]): Gener
       const attrs = cellMatch[1] ?? '';
       column = Math.max(column + 1, xlsxColumn(attrs));
       const body = cellMatch[2] ?? '';
-      const typeMatch = /\bt="([^"]+)"/.exec(attrs);
+      const typeMatch = /\bt\s*=\s*["']([^"']+)["']/.exec(attrs);
       const cellType = typeMatch?.[1] ?? '';
       let value = '';
       if (cellType === 'inlineStr') {
-        const tParts: string[] = [];
-        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
-        let tm: RegExpExecArray | null;
-        while ((tm = tRe.exec(body)) !== null) tParts.push(decodeXmlEntities(tm[1] ?? ''));
-        value = tParts.join('');
+        value = xlsxText(body);
       } else {
         const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(body);
         const rawV = vMatch ? decodeXmlEntities(vMatch[1] ?? '') : '';
