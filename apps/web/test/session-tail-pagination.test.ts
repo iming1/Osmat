@@ -229,7 +229,9 @@ describe('tail-first session pagination client and store hydration', () => {
     setSessions((prev) => prev.map((s) => ({ ...s, entries: [...s.entries, liveEntry] })));
 
     // 2. Load older page #1 (offset=1000, limit=100).
-    const okOlder = await render().loadOlderHistory('sess-huge');
+    const loadingOlder = render().loadOlderHistory('sess-huge');
+    render().syncFullSessionPagination('background-session', 12);
+    const okOlder = await loadingOlder;
     expect(okOlder).toBe(true);
     expect(requestedUrls[1]).toBe('/v1/sessions/sess-huge?branch=active&limit=100&offset=1000');
     expect(sessions[0]!.entries).toHaveLength(201);

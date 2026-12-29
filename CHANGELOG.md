@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 对账、断线补齐和流式合入完整历史时只忽略该会话自己的旧分页，另一个会话正在加载的历史不再被取消。
 - 修复全量会话快照替换与活跃流式合并后分页状态（`paginationBySession`）不同步的问题：`useProductSessionPagination` 新增 `syncFullSessionPagination`（递增 `olderLoadSeqRef` 围栏在途旧页请求并将 `loadedOffset` / `hasMoreOlder` 归零），接入 `settlePostRunSession`、`reattachActiveSessionRun` 与 `resyncSessionSnapshotOnReplayGap` 三条全量替换路径；同时在 `commitLoadedSession` 中识别活跃流合并并按追加实时条目数更新 `totalEntries`（保留非流式本地切换分支时的跳过守卫），并补充回归单测。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

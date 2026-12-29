@@ -237,17 +237,14 @@ export function useProductSessionPagination(deps: {
     (sessionId: string, totalEntries: number) => {
       const sid = sessionId.trim();
       if (!sid) return;
-      olderLoadSeqRef.current += 1;
-      const safeTotal = Number.isFinite(totalEntries) ? Math.max(0, Math.trunc(totalEntries)) : 0;
-      updatePagination((prev) => ({
-        ...prev,
-        [sid]: {
-          totalEntries: safeTotal,
-          loadedOffset: 0,
-          hasMoreOlder: false,
-          loadingOlder: false,
-        },
-      }));
+      const complete: SessionPaginationState = {
+        totalEntries: Number.isFinite(totalEntries) ? Math.max(0, Math.trunc(totalEntries)) : 0,
+        loadedOffset: 0,
+        hasMoreOlder: false,
+        loadingOlder: false,
+      };
+      paginationBySessionRef.current = { ...paginationBySessionRef.current, [sid]: complete };
+      updatePagination((prev) => ({ ...prev, [sid]: complete }));
     },
     [updatePagination],
   );
@@ -406,6 +403,7 @@ export function useProductSessionPagination(deps: {
       clearLoading();
       return false;
     }
+    if (!paginationBySessionRef.current[sid]?.hasMoreOlder) return false;
     if (!page || page.session.sessionId !== sid || !Array.isArray(page.session.entries)) {
       clearLoading();
       return false;
