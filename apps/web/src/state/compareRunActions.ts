@@ -115,10 +115,10 @@ function updateTarget(
 
 export function recordCompareTargetUsage(
   sessionId: string,
-  ev: Pick<CompareSsePayload, 'type' | 'sessionId' | 'modelId' | 'resolvedModel' | 'usage'>,
+  ev: Pick<CompareSsePayload, 'type' | 'sessionId' | 'modelId' | 'resolvedModel' | 'usage' | 'ok'>,
   models: ReadonlyArray<ModelDescriptor>,
 ): boolean {
-  if (ev.type !== 'compare_target_done' || !ev.usage) return false;
+  if (ev.type !== 'compare_target_done' || (!ev.usage && !ev.ok)) return false;
   const targetSessionId = (ev.sessionId || sessionId).trim();
   if (!targetSessionId) return false;
   const price =
@@ -126,7 +126,7 @@ export function recordCompareTargetUsage(
     resolveModelPriceFromCatalog(models, ev.modelId);
   recordSessionRunUsage(targetSessionId, {
     turnsExecuted: 1,
-    usage: ev.usage,
+    usage: ev.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reported: false },
     ...(price ? { price } : {}),
   });
   return true;
@@ -503,7 +503,7 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
                   );
                 }
               } else if (runEpochRef.current === entryEpoch) {
-                if (ev.type === 'compare_target_done' && ev.usage) {
+                if (ev.type === 'compare_target_done') {
                   recordCompareTargetUsage(sid, ev, modelsRef.current);
                 }
                 updateActiveCompareRun((prev) => applyCompareSseEvent(prev, ev));

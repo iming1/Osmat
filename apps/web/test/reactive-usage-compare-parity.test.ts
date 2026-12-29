@@ -158,6 +158,26 @@ describe('ephemeralStores reactive usage subscriptions & unreported-run tracking
 });
 
 describe('compareRunActions usage accounting on compare_target_done', () => {
+  it('counts successful targets without telemetry as unreported, not as free or failed runs', () => {
+    const target = { type: 'compare_target_done' as const, modelId: 'openai/gpt-5', usage: null };
+    expect(recordCompareTargetUsage('mixed', { ...target, ok: false }, SAMPLE_MODELS)).toBe(false);
+    expect(recordCompareTargetUsage('mixed', { ...target, ok: true }, SAMPLE_MODELS)).toBe(true);
+    expect(getLocalUsageAggregate()).toMatchObject({
+      runCount: 1, reportedRunCount: 0, hasUnreportedRuns: true, totalCostUsd: null,
+    });
+    recordCompareTargetUsage('mixed', {
+      ...target, ok: true,
+      usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, reported: true },
+    }, SAMPLE_MODELS);
+    expect(getLocalUsageAggregate()).toMatchObject({
+      runCount: 2, reportedRunCount: 1, hasUnreportedRuns: true, totalTokens: 15,
+    });
+    const session = makeSession('mixed');
+    const rows = renderSettingsLocalRows(makeStore(session, [session]), 'zh');
+    expect(rows.get('当前会话 Token（内存统计）')).toContain('（部分）');
+    expect(rows.get('工作区累计 Token（内存统计）')).toContain('（部分）');
+  });
+
   it('records per-target token usage and estimated USD cost using catalog pricing', () => {
     const onChange = vi.fn();
     const unsub = subscribeLocalUsage(onChange);

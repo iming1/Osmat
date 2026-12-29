@@ -41,14 +41,7 @@ export function getLocalUsageVersion(): number {
 }
 
 function useLocalUsageVersion(): number {
-  try {
-    return useSyncExternalStore(subscribeLocalUsage, getLocalUsageVersion, () => 0);
-  } catch (err) {
-    if (err instanceof TypeError && err.message.includes('useSyncExternalStore')) {
-      return getLocalUsageVersion();
-    }
-    throw err;
-  }
+  return useSyncExternalStore(subscribeLocalUsage, getLocalUsageVersion, () => 0);
 }
 
 export interface SessionCumulativeUsage {

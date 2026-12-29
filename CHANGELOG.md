@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 成功完成但未返回用量的对比目标也计入轮次。全部未上报显示“未提供”，混合上报的会话及工作区 Token 标注“部分”；失败且没有用量的目标不计费。
 - 修复本机用量统计实时更新、多模型对比计费与提示词 Token 口径一致性：在 `ephemeralStores` 为本机用量新增 `useSyncExternalStore` 订阅（`subscribeLocalUsage`、`useSessionRunUsage`、`useLocalUsageAggregate`）并追踪未上报轮次；`compareRunActions` 在 `compare_target_done` 到达时按模型目录解析定价并记入本机用量；`@osmat/protocol` 与服务端 `routes-compare-runtime` 在助手条目可选持久化 `usage` 与 `ttftMs` 供历史对比卡片 `MultiModelCompareGroup` 回显；`SettingsUsagePanel` 与 `ComposerContextRing` 接入响应式订阅，设置页拆分“当前会话”与“工作区累计”内存统计并将 `reported === false` 的轮次诚实显示为 `未提供` / `Unavailable`；统一 `usageCost.ts` 的 `resolveTotalPromptTokens` 在缺省 `totalInputTokens` 时优先回退 `cacheInputTokens`。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

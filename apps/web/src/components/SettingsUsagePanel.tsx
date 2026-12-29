@@ -48,7 +48,9 @@ interface LocalUsageMetricsSummary {
 
 function formatLocalTokensMetric(metrics: LocalUsageMetricsSummary | undefined, isEn: boolean): string {
   if (!metrics || metrics.runCount <= 0) return '--';
-  if (metrics.totalTokens > 0) return formatCompactTokens(metrics.totalTokens);
+  if (metrics.totalTokens > 0) {
+    return `${formatCompactTokens(metrics.totalTokens)}${metrics.hasUnreportedRuns ? (isEn ? ' (partial)' : '（部分）') : ''}`;
+  }
   if (metrics.reportedRunCount === 0 && metrics.hasUnreportedRuns) {
     return isEn ? 'Unavailable' : '未提供';
   }
