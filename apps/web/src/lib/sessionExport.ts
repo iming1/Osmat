@@ -20,6 +20,7 @@ import {
   type RemoteSessionInfo,
   type RemoteTranscriptItem,
 } from './agenthubRemoteClient';
+import { splitThinkingContent } from './agenthubRemoteFold';
 import { buildRunnerDeviceLabelMap } from './agenthubRunnerLabels';
 import { getAgentBrandMeta } from './agenthubSessionTree';
 import { hasLoadedHistory, readRemoteHistory, type HistorySource } from '../state/agentHubHistory';
@@ -199,6 +200,13 @@ function localEntryToExportItem(entry: SessionTreeEntry): SessionExportTranscrip
   return null;
 }
 
+function appendAssistantMarkdown(lines: string[], item: SessionExportTranscriptItem): void {
+  if (item.thinking) {
+    lines.push('<details><summary>Thinking</summary>', '', item.thinking, '', '</details>', '');
+  }
+  if (item.content) lines.push(item.content, '');
+}
+
 export function formatLocalSessionExport(
   session: PersistentChatSession,
   exportedAt = new Date().toISOString(),
@@ -270,10 +278,7 @@ export function formatLocalSessionExport(
       lines.push(`### User (${item.timestamp ?? ''})`, '', item.content ?? '', '');
     } else if (item.kind === 'assistant') {
       lines.push(`### Assistant — ${item.modelId ?? session.modelId} (${item.timestamp ?? ''})`, '');
-      if (item.thinking) {
-        lines.push('<details><summary>Thinking</summary>', '', item.thinking, '', '</details>', '');
-      }
-      if (item.content) lines.push(item.content, '');
+      appendAssistantMarkdown(lines, item);
     } else if (item.kind === 'tool_call') {
       lines.push(
         `#### Tool Call: \`${item.toolName ?? 'tool'}\`${item.timestamp ? ` (${item.timestamp})` : ''}`,
@@ -318,12 +323,16 @@ function remoteItemToExportItem(item: RemoteTranscriptItem): SessionExportTransc
       ...(typeof item.durationMs === 'number' ? { durationMs: item.durationMs } : {}),
     };
   }
+  const text = item.text ?? '';
+  const parsed = item.kind === 'assistant' ? splitThinkingContent(text) : null;
   return {
     id: item.id,
     kind: item.kind,
     ...(ts ? { timestamp: ts } : {}),
     ...(item.title ? { title: item.title } : {}),
-    content: item.text ?? '',
+    // The shared splitter trims plain replies too. Preserve the original when no tags were removed.
+    content: parsed && parsed.cleanText !== text.trim() ? parsed.cleanText : text,
+    ...(parsed?.thinking ? { thinking: parsed.thinking } : {}),
     ...(item.phase ? { phase: item.phase } : {}),
   };
 }
@@ -390,7 +399,8 @@ export function formatRemoteSessionExport(input: {
       lines.push(`### User${tsSuffix}`, '', item.content ?? '', '');
     } else if (item.kind === 'assistant') {
       const modelTag = session.model ? ` — ${session.model}` : ` — ${agentLabel}`;
-      lines.push(`### Assistant${modelTag}${tsSuffix}`, '', item.content ?? '', '');
+      lines.push(`### Assistant${modelTag}${tsSuffix}`, '');
+      appendAssistantMarkdown(lines, item);
     } else if (item.kind === 'tool') {
       const statusTag = item.status ? ` [${item.status}]` : '';
       lines.push(`#### Tool: \`${item.title ?? 'tool'}\`${statusTag}${tsSuffix}`, '');

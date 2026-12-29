@@ -26,6 +26,7 @@ import {
   sanitizeExportSlug,
   SESSION_EXPORT_SCHEMA_VERSION,
 } from '../src/lib/sessionExport';
+import { renderSessionExportHtml } from '../src/lib/sessionVisualExport';
 import { mergeBootstrapSessionsPreservingEntries } from '../src/state/sessionPatchMerge';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import type { OsmatProductStore } from '../src/types/product';
@@ -285,6 +286,38 @@ describe('sessionExport formatting & sanitization', () => {
     expect(parsed.session.model).toBe('gpt-5.4');
     expect(parsed.checklist).toEqual([{ title: 'Run vitest', status: 'completed' }]);
     expect(parsed.transcript).toHaveLength(3);
+  });
+
+  it('separates remote assistant thinking from the exported answer in JSON, Markdown and HTML', () => {
+    const out = formatRemoteSessionExport({
+      session: makeRemoteSession(),
+      items: [{ id: 'a', kind: 'assistant', text: '<thinking>First</thinking>\n<thought>Second</thought>\n\nAnswer' }],
+    });
+    expect(JSON.parse(out.json).transcript).toEqual([
+      { id: 'a', kind: 'assistant', thinking: 'First\n\nSecond', content: 'Answer' },
+    ]);
+    expect(out.markdown).toContain('<details><summary>Thinking</summary>\n\nFirst\n\nSecond\n\n</details>\n\nAnswer');
+    const html = renderSessionExportHtml(out.document);
+    expect(html).toContain('<pre class="thinking-pre">First\n\nSecond</pre>');
+    expect(html).toContain('<div class="turn-body">Answer</div>');
+  });
+
+  it('preserves literal tags in user messages and fenced examples, including surrounding whitespace', () => {
+    const literal = '<thinking>example</thinking>';
+    const code = '\n~~~xml\n' + literal + '\n~~~\n';
+    const out = formatRemoteSessionExport({
+      session: makeRemoteSession(),
+      items: [
+        { id: 'u', kind: 'user', text: literal },
+        { id: 'a', kind: 'assistant', text: code },
+        { id: 'b', kind: 'assistant', text: '<thinking>In progress' },
+      ],
+    });
+    expect(out.document.transcript).toEqual([
+      { id: 'u', kind: 'user', content: literal },
+      { id: 'a', kind: 'assistant', content: code },
+      { id: 'b', kind: 'assistant', content: '', thinking: 'In progress' },
+    ]);
   });
 });
 
