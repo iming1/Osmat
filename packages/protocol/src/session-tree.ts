@@ -487,14 +487,28 @@ export function indexSiblingBranches(
     return ownerKey;
   };
 
-  const groups = new Map<string, string[]>();
-  for (const entry of normalizedEntries) {
-    if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
+  const resolveEntryGroupKey = (entry: SessionTreeEntry): string => {
     const ownerKey =
       entry.kind === 'assistant'
         ? resolveAssistantOwnerKey(entry)
         : (typeof entry.parentId === 'string' ? entry.parentId.trim() : '');
-    const key = `${entry.kind}:${ownerKey}`;
+    return `${entry.kind}:${ownerKey}`;
+  };
+
+  const includedKeys = includedEntryIds
+    ? new Set(
+        normalizedEntries
+          .filter((entry) => includedEntryIds.has(entry.id) && (entry.kind === 'user' || entry.kind === 'assistant'))
+          .map((entry) => resolveEntryGroupKey(entry)),
+      )
+    : null;
+  if (includedKeys && includedKeys.size === 0) return index;
+
+  const groups = new Map<string, string[]>();
+  for (const entry of normalizedEntries) {
+    if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
+    const key = resolveEntryGroupKey(entry);
+    if (includedKeys && !includedKeys.has(key)) continue;
     const group = groups.get(key);
     if (group) group.push(entry.id);
     else groups.set(key, [entry.id]);
