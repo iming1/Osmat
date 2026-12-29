@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 统一全部 Shell 执行入口（`exec_shell`、`bg_process`、`termux_exec` 与 `POST /v1/arbiter/shell`）的异步前置校验与变更台账落盘：将 `normalizeShellCwd`、Git 未读脏文件检查与共享异步 `runShellPreflight` / `recordShellPostChanges` 收敛至 `apps/server/src/arbiter-shell-helpers.ts`，放宽 `shellError` 支持 `Promise<string | undefined>` 并保持同步回调兼容；`bg_process` 在 `start`/`write_stdin`/`stop` 上异步等待 `shellError`，`termux_exec` 复用 `ArbiterWorkspaceOps.runGuardedShell` 按字典序加锁并记录执行后文件变更，`POST /v1/arbiter/shell` 支持解析可选 `sessionId`/`expectedReadHash`、按工作区归一化绝对 `cwd` 并在冲突或越界时返回 HTTP 409 结构化冲突码（`STALE_READ_CONFLICT`、`SHELL_DIR_TARGET_TOO_LARGE`、`OUT_OF_SCOPE`、`WORKSPACE_BOUNDARY_VIOLATION`），同步补充回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
