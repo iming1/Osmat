@@ -379,20 +379,39 @@ function mergeOfflinePendingIntoScope(runners: readonly { id: string }[]): void 
   const entries = Object.entries(offline);
   if (!entries.length) return;
   const scoped = readPendingMap();
-  let scopedChanged = false;
-  let offlineChanged = false;
+  let changed = false;
   for (const [key, entry] of entries) {
     if (!matchesRunnerKey(key, runners)) continue;
-    const existing = scoped[key];
-    if (!existing || entry.seq > existing.seq) {
-      scoped[key] = { archived: entry.archived, seq: allocateSeq(scoped) };
-      scopedChanged = true;
-    }
+    scoped[key] = { archived: entry.archived, seq: allocateSeq(scoped) };
     delete offline[key];
-    offlineChanged = true;
+    changed = true;
   }
-  if (scopedChanged && !writeLocalJson(pendingKey(), scoped).ok) return;
-  if (offlineChanged) writeLocalJson(OFFLINE_PENDING_KEY, offline);
+  if (!changed) return;
+  if (!writeLocalJson(pendingKey(), scoped).ok) return;
+  writeLocalJson(OFFLINE_PENDING_KEY, offline);
+}
+
+function migrateOfflinePendingToLegacyScope(runners: readonly { id: string }[]): boolean {
+  const offline = readPendingMap(OFFLINE_PENDING_KEY);
+  const matched = Object.entries(offline).filter(([key]) => matchesRunnerKey(key, runners));
+  if (!matched.length) return false;
+  const keys = readArchivedRemoteSessionKeys();
+  for (const [key, entry] of matched) {
+    if (entry.archived) keys.add(key);
+    else keys.delete(key);
+    delete offline[key];
+  }
+  const trimmed = Array.from(keys).slice(-MAX_STORED_KEYS);
+  if (!writeLocalJson(storageKey, trimmed).ok) return false;
+  memoryCache = new Set(trimmed);
+  writeLocalJson(OFFLINE_PENDING_KEY, offline);
+  const legacy = readLocalJson<string[]>(LEGACY_KEY, []);
+  if (Array.isArray(legacy) && legacy.length) {
+    const matchedKeys = new Set(matched.map(([key]) => key));
+    const remaining = legacy.filter((key) => !matchedKeys.has(key));
+    if (remaining.length !== legacy.length) writeLocalJson(LEGACY_KEY, remaining);
+  }
+  return true;
 }
 
 function importLegacyKeysFrom(
@@ -442,6 +461,7 @@ export function syncRemoteArchives(
       storageKey = nextStorageKey;
       memoryCache = null;
     }
+    const migrated = migrateOfflinePendingToLegacyScope(runners);
     if (Object.keys(readPendingMap()).length > 0) writeLocalJson(pendingKey(), {});
     const capKey = capabilityScopeKey(legacyScope, nextOrigin);
     setScopeCapability(capKey, 'unsupported', 'missing_archives_capability');
@@ -450,7 +470,7 @@ export function syncRemoteArchives(
       unsupportedNotifiedScopes.add(capKey);
       onFailure?.('unsupported');
     }
-    if (storageChanged) notifyAll();
+    if (storageChanged || migrated) notifyAll();
     return Promise.resolve('unsupported');
   }
   if (!snapshot?.scope || !Array.isArray(snapshot.keys) || !Number.isSafeInteger(snapshot.revision)) return;
