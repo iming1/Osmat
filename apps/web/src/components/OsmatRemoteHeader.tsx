@@ -112,7 +112,15 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
   const chatKey = JSON.stringify([store.connectionMode, store.gatewayBaseUrl, agentHub?.endpointKey, store.settings?.agentHubAuthFingerprint,
     remoteSession?.runnerId, remoteSession?.hubSessionId, activeSession?.sessionId]);
   const [sidechatKey, setSidechatKey] = useState<string | null>(null);
-  useEffect(() => setSidechatKey(null), [chatKey]);
+  const [mountedSidechatKey, setMountedSidechatKey] = useState<string | null>(null);
+  useEffect(() => {
+    setSidechatKey(null);
+    setMountedSidechatKey(null);
+  }, [chatKey]);
+  const openSidechat = () => {
+    setMountedSidechatKey(chatKey);
+    setSidechatKey(chatKey);
+  };
   const sessionCheckpointCount = activeSession
     ? store.checkpoints.filter((c) => c.sessionId === activeSession.sessionId).length
     : 0;
@@ -437,7 +445,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
                 <span>{t.findInChat}</span>
               </button>
 
-              <button type="button" className="header-action-pill" onClick={() => setSidechatKey(chatKey)}>
+              <button type="button" className="header-action-pill" onClick={openSidechat}>
                 <IconChat size={15} /><span>{isEn ? 'Sidechat' : '侧聊'}</span>
               </button>
               <SessionExportMenu variant="pill" onSelectAction={handleHeaderExport} />
@@ -478,7 +486,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
             onTheme={onToggleQuickTheme}
             onFind={() => store.setFindInChatOpen(!store.findInChatOpen)}
             onExport={handleHeaderExport}
-            onSidechat={() => setSidechatKey(chatKey)}
+            onSidechat={openSidechat}
             onOpenDesktop={onOpenDesktop}
             onManageRemote={onManageRemote}
           />
@@ -486,9 +494,16 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           <DesktopWindowControls inTauriHost={inTauriHost} />
         </div>
       </header>
-      {hasActiveChat && sidechatKey === chatKey ? (
+      {hasActiveChat && mountedSidechatKey === chatKey ? (
         <Suspense fallback={null}>
-          <LazySidechat key={chatKey} store={store} remote={agentHub} isEn={isEn} open onClose={() => setSidechatKey(null)} />
+          <LazySidechat
+            key={chatKey}
+            store={store}
+            remote={agentHub}
+            isEn={isEn}
+            open={sidechatKey === chatKey}
+            onClose={() => setSidechatKey(null)}
+          />
         </Suspense>
       ) : null}
 
