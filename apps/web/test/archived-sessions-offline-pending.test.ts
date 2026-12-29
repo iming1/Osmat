@@ -593,7 +593,81 @@ describe('archivedSessionsStore — offline pending queue & mirror generation fe
     expect(localStorage.getItem(importedKey)).toBeNull();
   });
 
-  it('does not replay stale offline delta over newer legacy-gateway archive when OFFLINE_PENDING_KEY cleanup fails', async () => {
+  it('does not replay stale offline delta after double-write failure (offlinePending + .offlineImported) and cold reload', async () => {
+    const scope = 'acct-double-fail-cold';
+    const origin = 'https://gw.example.com';
+    const runners = [{ id: 'r1' }];
+    const key = 'h:r1:session-double-fail';
+    const scopedPendingKey = `${LEGACY_KEY}.${scope}.pending`;
+    const importedKey = `${LEGACY_KEY}.${scope}.offlineImported`;
+
+    // Seed offline unarchive while disconnected.
+    localStorage.setItem(LEGACY_KEY, JSON.stringify([key]));
+    resetArchivedRemoteSessionCacheForTests();
+    writeArchivedRemoteSessionKeys(new Set());
+    expect(JSON.parse(localStorage.getItem(OFFLINE_PENDING_KEY) || '{}')).toEqual({
+      [key]: { archived: false, seq: 1 },
+    });
+
+    // Inject double-write failure: both OFFLINE_PENDING_KEY cleanup and .offlineImported fail,
+    // while scoped pending write succeeds.
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    let failBoth = true;
+    localStorage.setItem = (name, value) => {
+      if (failBoth && (name === OFFLINE_PENDING_KEY || name === importedKey)) {
+        throw new Error('storage full');
+      }
+      originalSetItem(name, value);
+    };
+
+    const serverKeys = new Set<string>([key]);
+    let rev = 9;
+    let blockSend = true;
+    const sendCalls: Array<Record<string, boolean>> = [];
+    const sendPatch = async (sc: string, changes: Record<string, boolean>) => {
+      sendCalls.push({ ...changes });
+      if (blockSend) throw new Error('temporary network error');
+      for (const [k, archived] of Object.entries(changes)) {
+        if (archived) serverKeys.add(k);
+        else serverKeys.delete(k);
+      }
+      rev += 1;
+      return { scope: sc, revision: rev, keys: [...serverKeys] };
+    };
+
+    // First reconnect: scoped pending atomically stores false + importedOfflineToken; both cleanup writes fail.
+    expect(await syncRemoteArchives({ scope, revision: rev, keys: [...serverKeys] }, runners, sendPatch, undefined, origin)).toBe('failed');
+    const afterFirstMerge = JSON.parse(localStorage.getItem(scopedPendingKey) || '{}');
+    expect(afterFirstMerge[key]?.archived).toBe(false);
+    expect(afterFirstMerge[key]?.importedOfflineToken).toBe('0:1');
+    expect(localStorage.getItem(importedKey)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(OFFLINE_PENDING_KEY) || '{}')[key]?.archived).toBe(false);
+
+    // User subsequently re-archives the session -> scoped pending updates to archived: true while preserving importedOfflineToken.
+    writeArchivedRemoteSessionKeys(new Set([key]));
+    await Promise.resolve();
+    await Promise.resolve();
+    const afterUserArchive = JSON.parse(localStorage.getItem(scopedPendingKey) || '{}');
+    expect(afterUserArchive[key]?.archived).toBe(true);
+    expect(afterUserArchive[key]?.seq).toBeGreaterThan(afterFirstMerge[key]!.seq);
+    expect(afterUserArchive[key]?.importedOfflineToken).toBe('0:1');
+
+    // Cold reload wipes in-memory importedOfflineByScope; .offlineImported is still absent on disk.
+    resetArchivedRemoteSessionCacheForTests();
+    failBoth = false;
+    blockSend = false;
+    localStorage.setItem = originalSetItem;
+
+    // Storage recovers and reconnects: atomic importedOfflineToken on scoped pending prevents replaying stale offline false.
+    expect(await syncRemoteArchives({ scope, revision: rev, keys: [...serverKeys] }, runners, sendPatch, undefined, origin)).toBe('synced');
+    expect(sendCalls[sendCalls.length - 1]).toEqual({ [key]: true });
+    expect(readArchivedRemoteSessionKeys().has(key)).toBe(true);
+    expect(JSON.parse(localStorage.getItem(OFFLINE_PENDING_KEY) || '{}')).toEqual({});
+    expect(JSON.parse(localStorage.getItem(scopedPendingKey) || '{}')).toEqual({});
+    expect(localStorage.getItem(importedKey)).toBeNull();
+  });
+
+  it('does not replay stale offline delta over newer legacy-gateway archive on cleanup fail + reload, and rolls back on double-write failure', async () => {
     const origin = 'https://legacy-cleanup.example.com';
     const runners = [{ id: 'r1' }];
     const key = 'h:r1:legacy-cleanup';
@@ -612,31 +686,35 @@ describe('archivedSessionsStore — offline pending queue & mirror generation fe
       [key]: { archived: false, seq: 1 },
     });
 
-    // Inject failure when cleaning up OFFLINE_PENDING_KEY (and also fail .offlineImported to test in-memory guard).
+    // Part A: double-write failure (both OFFLINE_PENDING_KEY and .offlineImported fail) rolls back legacy storageKey atomically.
     const originalSetItem = localStorage.setItem.bind(localStorage);
-    let failCleanup = true;
+    let failOffline = true;
+    let failImported = true;
     localStorage.setItem = (name, value) => {
-      if (failCleanup && (name === OFFLINE_PENDING_KEY || name.endsWith('.offlineImported'))) {
+      if ((failOffline && name === OFFLINE_PENDING_KEY) || (failImported && name.endsWith('.offlineImported'))) {
         throw new Error('storage full');
       }
       originalSetItem(name, value);
     };
 
-    // First legacy reconnect applies offline unarchive, but cleanup fails.
+    expect(await syncRemoteArchives(null, runners, sendPatch, undefined, origin, 'acct-a')).toBe('unsupported');
+    expect(readArchivedRemoteSessionKeys().has(key)).toBe(true);
+    expect(JSON.parse(localStorage.getItem(OFFLINE_PENDING_KEY) || '{}')[key]?.archived).toBe(false);
+
+    // Part B: when .offlineImported succeeds (single-write failure), migration commits durably across cold reload.
+    failImported = false;
+    resetArchivedRemoteSessionCacheForTests();
     expect(await syncRemoteArchives(null, runners, sendPatch, undefined, origin, 'acct-a')).toBe('unsupported');
     expect(readArchivedRemoteSessionKeys().has(key)).toBe(false);
     expect(JSON.parse(localStorage.getItem(OFFLINE_PENDING_KEY) || '{}')[key]?.archived).toBe(false);
 
-    // User re-archives key on the legacy gateway.
+    // User re-archives key on the legacy gateway, then cold reloads before storage recovers.
     writeArchivedRemoteSessionKeys(new Set([key]));
     expect(readArchivedRemoteSessionKeys().has(key)).toBe(true);
+    resetArchivedRemoteSessionCacheForTests();
 
-    // Repeated legacy reconnect must NOT replay stale offline unarchive over the newer archive.
-    expect(await syncRemoteArchives(null, runners, sendPatch, undefined, origin, 'acct-a')).toBe('unsupported');
-    expect(readArchivedRemoteSessionKeys().has(key)).toBe(true);
-
-    // Once storage recovers, next legacy reconnect cleans OFFLINE_PENDING_KEY without reverting the archive.
-    failCleanup = false;
+    // Once storage recovers after cold reload, legacy reconnect cleans OFFLINE_PENDING_KEY without reverting the archive.
+    failOffline = false;
     localStorage.setItem = originalSetItem;
     expect(await syncRemoteArchives(null, runners, sendPatch, undefined, origin, 'acct-a')).toBe('unsupported');
     expect(readArchivedRemoteSessionKeys().has(key)).toBe(true);

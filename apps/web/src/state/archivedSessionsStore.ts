@@ -9,6 +9,7 @@ import {
   importLegacyKeysFrom,
   mergeOfflinePendingIntoScope,
   migrateOfflinePendingToLegacyScope,
+  reconcileFlushedOfflineTokens,
   resetImportedOfflineCache,
   type ArchivePendingEntry as PendingEntry,
   type ArchivePendingMap as PendingMap,
@@ -183,7 +184,12 @@ function readPendingMap(key = pendingKey()): PendingMap {
       const seq = Number.isSafeInteger((entry as PendingEntry).seq) && (entry as PendingEntry).seq >= 0
         ? (entry as PendingEntry).seq
         : 0;
-      result[k] = { archived: (entry as PendingEntry).archived, seq };
+      const importedOfflineToken = typeof (entry as PendingEntry).importedOfflineToken === 'string'
+        ? (entry as PendingEntry).importedOfflineToken
+        : undefined;
+      result[k] = importedOfflineToken
+        ? { archived: (entry as PendingEntry).archived, seq, importedOfflineToken }
+        : { archived: (entry as PendingEntry).archived, seq };
       if (seq > maxSeq) maxSeq = seq;
     }
   }
@@ -248,16 +254,23 @@ export function writeArchivedRemoteSessionKeys(next: ReadonlySet<string>): void 
   const previous = readArchivedRemoteSessionKeys();
   const targetPendingKey = storageKey === LEGACY_KEY ? OFFLINE_PENDING_KEY : pendingKey();
   const changes = readPendingMap(targetPendingKey);
+  const preserveImportedToken = targetPendingKey !== OFFLINE_PENDING_KEY;
   let mutated = false;
   for (const key of previous) {
     if (!next.has(key)) {
-      changes[key] = { archived: false, seq: allocateSeq(changes) };
+      const token = preserveImportedToken ? changes[key]?.importedOfflineToken : undefined;
+      changes[key] = token
+        ? { archived: false, seq: allocateSeq(changes), importedOfflineToken: token }
+        : { archived: false, seq: allocateSeq(changes) };
       mutated = true;
     }
   }
   for (const key of next) {
     if (!previous.has(key)) {
-      changes[key] = { archived: true, seq: allocateSeq(changes) };
+      const token = preserveImportedToken ? changes[key]?.importedOfflineToken : undefined;
+      changes[key] = token
+        ? { archived: true, seq: allocateSeq(changes), importedOfflineToken: token }
+        : { archived: true, seq: allocateSeq(changes) };
       mutated = true;
     }
   }
@@ -325,6 +338,7 @@ export async function flushArchiveChanges(): Promise<ArchiveFlushStatus> {
         if (remaining[key]?.seq === entry.seq) delete remaining[key];
       }
       writeLocalJson(keyForUpload, remaining);
+      reconcileFlushedOfflineTokens(LEGACY_KEY + '.' + scope, entries, readPendingMap);
     }
     if (!sameActive) {
       stale = true;

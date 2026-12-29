@@ -13,6 +13,7 @@ export const ARCHIVE_MAX_STORED_KEYS = 4000;
 export interface ArchivePendingEntry {
   archived: boolean;
   seq: number;
+  importedOfflineToken?: string;
 }
 
 export type ArchivePendingMap = Record<string, ArchivePendingEntry>;
@@ -47,11 +48,10 @@ function readImportedOffline(storageKey: string): Record<string, string> {
   return { ...result };
 }
 
-function saveImportedOffline(storageKey: string, next: Record<string, string>): void {
+function saveImportedOffline(storageKey: string, next: Record<string, string>): boolean {
   if (Object.keys(next).length) {
     importedOfflineByScope.set(storageKey, next);
-    writeLocalJson(importedOfflineKey(storageKey), next);
-    return;
+    return writeLocalJson(importedOfflineKey(storageKey), next).ok;
   }
   importedOfflineByScope.delete(storageKey);
   try {
@@ -59,6 +59,7 @@ function saveImportedOffline(storageKey: string, next: Record<string, string>): 
   } catch {
     /* ignore storage restrictions */
   }
+  return true;
 }
 
 function finalizeOfflineCleanup(
@@ -67,7 +68,7 @@ function finalizeOfflineCleanup(
   matched: ReadonlyArray<[string, ArchivePendingEntry]>,
   imported: Record<string, string>,
   newlyApplied: ReadonlyArray<[string, string]>,
-): void {
+): { cleaned: boolean; durable: boolean } {
   if (writeLocalJson(ARCHIVE_OFFLINE_PENDING_KEY, offline).ok) {
     let pruned = false;
     for (const [key] of matched) {
@@ -77,11 +78,33 @@ function finalizeOfflineCleanup(
       }
     }
     if (pruned) saveImportedOffline(storageKey, imported);
-    return;
+    return { cleaned: true, durable: true };
   }
-  if (!newlyApplied.length) return;
+  if (!newlyApplied.length) return { cleaned: false, durable: true };
   for (const [key, token] of newlyApplied) imported[key] = token;
-  saveImportedOffline(storageKey, imported);
+  return { cleaned: false, durable: saveImportedOffline(storageKey, imported) };
+}
+
+export function reconcileFlushedOfflineTokens(
+  storageKey: string,
+  flushed: ReadonlyArray<[string, ArchivePendingEntry]>,
+  readPendingMap: (key?: string) => ArchivePendingMap,
+): void {
+  const withTokens = flushed.filter(([, entry]) => typeof entry.importedOfflineToken === 'string');
+  if (!withTokens.length) return;
+  const offline = readPendingMap(ARCHIVE_OFFLINE_PENDING_KEY);
+  const matched: Array<[string, ArchivePendingEntry]> = [];
+  const newlyApplied: Array<[string, string]> = [];
+  for (const [key, entry] of withTokens) {
+    const offlineEntry = offline[key];
+    if (!offlineEntry || offlineEntryToken(offlineEntry) !== entry.importedOfflineToken) continue;
+    matched.push([key, offlineEntry]);
+    newlyApplied.push([key, entry.importedOfflineToken]);
+    delete offline[key];
+  }
+  if (!matched.length) return;
+  const imported = readImportedOffline(storageKey);
+  finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
 }
 
 export function mergeOfflinePendingIntoScope(params: {
@@ -100,14 +123,28 @@ export function mergeOfflinePendingIntoScope(params: {
   const newlyApplied: Array<[string, string]> = [];
   for (const [key, entry] of matched) {
     const token = offlineEntryToken(entry);
-    if (imported[key] !== token) {
-      scoped[key] = { archived: entry.archived, seq: allocateSeq(scoped) };
+    const alreadyImported = imported[key] === token || scoped[key]?.importedOfflineToken === token;
+    if (!alreadyImported) {
+      // Persist importedOfflineToken atomically alongside the scoped entry so a cold restart
+      // after double-write failure (offlinePending + .offlineImported) cannot replay this entry.
+      scoped[key] = { archived: entry.archived, seq: allocateSeq(scoped), importedOfflineToken: token };
       newlyApplied.push([key, token]);
     }
     delete offline[key];
   }
   if (newlyApplied.length && !writeLocalJson(pendingKey, scoped).ok) return;
-  finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
+  const { cleaned } = finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
+  if (cleaned) {
+    let stripped = false;
+    for (const [key] of matched) {
+      const current = scoped[key];
+      if (current?.importedOfflineToken) {
+        scoped[key] = { archived: current.archived, seq: current.seq };
+        stripped = true;
+      }
+    }
+    if (stripped) writeLocalJson(pendingKey, scoped);
+  }
 }
 
 export function migrateOfflinePendingToLegacyScope(params: {
@@ -121,8 +158,10 @@ export function migrateOfflinePendingToLegacyScope(params: {
   const offline = readPendingMap(ARCHIVE_OFFLINE_PENDING_KEY);
   const matched = Object.entries(offline).filter(([key]) => matchesRunnerKey(key, runners));
   if (!matched.length) return false;
-  const imported = readImportedOffline(storageKey);
+  const prevImported = readImportedOffline(storageKey);
+  const imported = { ...prevImported };
   const keys = readArchivedKeys();
+  const prevKeys = Array.from(keys);
   const newlyApplied: Array<[string, string]> = [];
   for (const [key, entry] of matched) {
     const token = offlineEntryToken(entry);
@@ -136,7 +175,17 @@ export function migrateOfflinePendingToLegacyScope(params: {
   if (newlyApplied.length) {
     const trimmed = Array.from(keys).slice(-ARCHIVE_MAX_STORED_KEYS);
     if (!writeLocalJson(storageKey, trimmed).ok) return false;
+    const { durable } = finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
+    if (!durable && writeLocalJson(storageKey, prevKeys).ok) {
+      // Neither offlinePending cleanup nor .offlineImported persistence succeeded; roll back
+      // storageKey atomically so a cold restart cannot replay an unguarded half-committed delta.
+      if (Object.keys(prevImported).length) importedOfflineByScope.set(storageKey, prevImported);
+      else importedOfflineByScope.delete(storageKey);
+      return false;
+    }
     onUpdatedCache(trimmed);
+  } else {
+    finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
   }
   const legacy = readLocalJson<string[]>(ARCHIVE_LEGACY_KEY, []);
   if (Array.isArray(legacy) && legacy.length) {
@@ -144,7 +193,6 @@ export function migrateOfflinePendingToLegacyScope(params: {
     const remaining = legacy.filter((key) => !matchedKeys.has(key));
     if (remaining.length !== legacy.length) writeLocalJson(ARCHIVE_LEGACY_KEY, remaining);
   }
-  finalizeOfflineCleanup(storageKey, offline, matched, imported, newlyApplied);
   return newlyApplied.length > 0;
 }
 
