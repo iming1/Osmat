@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 优化远端会话缓存更新的字节估算（`apps/web/src/state/agentHubPreload.ts`）：为 `estimateEventsBytes` 增加可选 `startIndex = 0` 偏移参数，并在 `setCachedRemoteSessionEvents` 中为保持前缀的增量追加复用 `prev.estBytes`（校验 `events.length >= prev.events.length`、`events[0] === prev.events[0]` 与 `events[prev.events.length - 1] === prev.events.at(-1)`，前缀替换、截断或快照压缩仍回退全量扫描），避免每次 SSE 动画帧刷新重复全量遍历历史消息并保持 12 MiB LRU 淘汰精度一致。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

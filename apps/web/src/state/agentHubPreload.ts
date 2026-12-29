@@ -99,9 +99,10 @@ function estimateItemBytes(item: unknown): number {
   return bytes;
 }
 
-function estimateEventsBytes(events: readonly RemoteEventEnvelope[]): number {
+function estimateEventsBytes(events: readonly RemoteEventEnvelope[], startIndex = 0): number {
   let bytes = 0;
-  for (const ev of events) {
+  for (let i = startIndex; i < events.length; i += 1) {
+    const ev = events[i]!;
     bytes += 512;
     const body = ev.payload?.event as { items?: unknown[]; raw?: { params?: { items?: unknown[]; item?: unknown; text?: string; delta?: string } } } | undefined;
     if (Array.isArray(body?.items)) for (const item of body.items) bytes += estimateItemBytes(item);
@@ -189,7 +190,10 @@ export function setCachedRemoteSessionEvents(
     promptTitle = promptTitleFromEvents(events) ||
       (launch?.action === 'connect' ? firstPromptTitle(launch.initial_prompt?.text ?? '') : undefined);
   }
-  const incremental = Boolean(prev?.events.length && events[prev.events.length - 1] === prev.events.at(-1));
+  const incremental = Boolean(
+    prev?.events.length && events.length >= prev.events.length
+      && events[0] === prev.events[0] && events[prev.events.length - 1] === prev.events.at(-1),
+  );
   const reuseRetries = incremental
     ? Boolean(prev?.direct || options?.direct || prev?.cursorMeta.replayEpoch === nextMeta.replayEpoch)
     : Boolean(!prev?.direct && !options?.direct && prev?.cursorMeta.replayEpoch === nextMeta.replayEpoch && !events.some(ev => ev.cursor <= 0));
@@ -198,7 +202,9 @@ export function setCachedRemoteSessionEvents(
     hubSessionId,
     reuseRetries ? prev?.retries : undefined,
   );
-  const estBytes = prev?.events === events ? (prev.estBytes ?? estimateEventsBytes(events)) : estimateEventsBytes(events);
+  const estBytes = prev?.events === events ? (prev.estBytes ?? estimateEventsBytes(events))
+    : incremental && prev?.estBytes !== undefined ? prev.estBytes + estimateEventsBytes(events, prev.events.length)
+      : estimateEventsBytes(events);
   const preservedPrepared = prev && prev.events === events && prev.commands === nextCommands ? prev.prepared : undefined;
   const bindingSnapshot = options && 'bindingSnapshot' in options
     ? options.bindingSnapshot
