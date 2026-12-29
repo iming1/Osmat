@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `@osmat/plugins` 中 Anthropic 生成参数与多协议 SSE 解析器的四处边界缺陷：`resolveAnthropicGenerationFields` 在非思考模式下将 `temperature` 钳位至 `[0, 1]` 并在设置 `temperature` 时省略 `top_p`（仅在未设 `temperature` 时发送 `top_p`）；`parseAnthropicMessagesSse`、`parseOpenAiCompletionsSse`、`parseOpenAiResponsesSse` 与 `parseGeminiGenerateContentSse` 对空流、仅元数据帧或缺少起止帧的异常断流统一标记 `Unexpected EOF` 并置 `stopReason = 'error'`；`createResponseTextCollector` 将无 `item_id`/`output_index` 的匿名文本增量独立缓冲并在终态项对账，消除推理项后 `output_index > 0` 的正文重复；抽离共享 `guardUsageCount` 正数保护并接入 Chat Completions 与 Gemini 解析器，防止尾部零用量帧覆盖既有正数提示词或缓存计数。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
