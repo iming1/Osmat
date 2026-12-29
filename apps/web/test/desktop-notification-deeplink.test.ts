@@ -631,6 +631,7 @@ describe('desktop notification deep-link hydration guard', () => {
     const invoke = vi.fn(async () => null);
     const fakeWin = createFakeTauriWindow(invoke);
     const queriedSelectors: string[] = [];
+    let exactCardMounted = true;
     const focusMock = vi.fn();
     const scrollIntoViewMock = vi.fn();
     const rafQueue: Array<FrameRequestCallback> = [];
@@ -644,6 +645,7 @@ describe('desktop notification deep-link hydration guard', () => {
     vi.stubGlobal('document', {
       querySelector: (selector: string) => {
         queriedSelectors.push(selector);
+        if (!exactCardMounted && selector.includes(INTERVENTION_KEY_ATTR)) return null;
         return { focus: focusMock, scrollIntoView: scrollIntoViewMock };
       },
     });
@@ -723,6 +725,13 @@ describe('desktop notification deep-link hydration guard', () => {
     const expectedNativeKey = nativeApprovalKey(localApproval);
     expect(useReviewedNativeApprovalKey()).toBe(expectedNativeKey);
     expect(queriedSelectors.at(-1)).toContain(`${INTERVENTION_ATTR}="native-approval"`);
+    expect(focusMock).toHaveBeenCalledTimes(3);
+    exactCardMounted = false;
+    fakeWin.emitClick({ runnerId: 'win-1', hubSessionId: 'hub-1', approvalId: 'expired' });
+    fakeWin.emitClick({ runnerId: 'win-1', hubSessionId: 'hub-1', questionId: 'expired' });
+    fakeWin.emitClick({ runnerId: 'win-1', hubSessionId: 'hub-1', approvalId: 'ap-42' });
+    fakeWin.emitClick({ runnerId: 'win-1', hubSessionId: 'hub-1', questionId: 'q-99' });
+    drainRaf();
     expect(focusMock).toHaveBeenCalledTimes(3);
   });
 });

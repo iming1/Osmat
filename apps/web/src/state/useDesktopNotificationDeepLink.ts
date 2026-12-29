@@ -140,10 +140,9 @@ function focusRemoteInterventionTarget(
         a.hubSessionId === resolved.hubSessionId &&
         a.approvalId === approvalId,
     );
-    scheduleRemoteInterventionFocus(
-      'approval',
-      matched ? approvalAttemptKey(resolved.runnerId, matched) : undefined,
-    );
+    if (matched) {
+      scheduleRemoteInterventionFocus('approval', approvalAttemptKey(resolved.runnerId, matched), { allowFallback: false });
+    }
     return;
   }
   if (questionId) {
@@ -153,10 +152,9 @@ function focusRemoteInterventionTarget(
         q.hubSessionId === resolved.hubSessionId &&
         q.questionId === questionId,
     );
-    scheduleRemoteInterventionFocus(
-      'question',
-      matched ? questionAttemptKey(resolved.runnerId, matched) : undefined,
-    );
+    if (matched) {
+      scheduleRemoteInterventionFocus('question', questionAttemptKey(resolved.runnerId, matched), { allowFallback: false });
+    }
   }
 }
 
