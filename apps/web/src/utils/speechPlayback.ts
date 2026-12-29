@@ -74,9 +74,18 @@ export function isSpeechPlaybackSupported(): boolean {
 
 export function normalizeReadableText(markdown: string): string {
   if (!markdown) return '';
-  let text = markdown.replace(/\r\n?/g, '\n');
-  text = text.replace(/^[ \t]*```[^\n]*\n[\s\S]*?(?:^[ \t]*```[ \t]*(?:\n|$)|(?![\s\S]))/gm, '\n');
-  text = text.replace(/^[ \t]*~~~[^\n]*\n[\s\S]*?(?:^[ \t]*~~~[ \t]*(?:\n|$)|(?![\s\S]))/gm, '\n');
+  let fence = '';
+  let text = markdown.split(/\r\n?|\n/).filter((line) => {
+    const trimmed = line.trim();
+    const marker = /^(`{3,}|~{3,})/.exec(trimmed)?.[0];
+    if (!fence) {
+      if (!marker) return true;
+      fence = marker;
+    } else if (marker === trimmed && marker.startsWith(fence)) {
+      fence = '';
+    }
+    return false;
+  }).join('\n');
   text = text.replace(/```[\s\S]*?```/g, ' ');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
