@@ -325,11 +325,6 @@
     transition: transform 0.25s var(--ease-sheet), visibility 0s linear 0s;
   }
 }
-@media (orientation: landscape) {
-  .remote-sidebar.is-drawer:has(> .ah-sb-panel) {
-    overflow: hidden;
-  }
-}
 @media (orientation: landscape) and (max-height: 500px) {
   .remote-sidebar.is-drawer {
     gap: 4px;
@@ -354,6 +349,7 @@
     max-height: 96px;
     padding: 6px 8px;
     gap: 4px;
+    overscroll-behavior-y: auto;
   }
   .remote-sidebar.is-drawer .ah-sb-panel,
   .remote-sidebar.is-drawer .ah-sb-controls {

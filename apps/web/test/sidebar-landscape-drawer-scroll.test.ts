@@ -293,19 +293,22 @@ describe('Mobile landscape drawer scrolling and SidebarVirtualList windowing', (
     const panelRule = agentHubCss.slice(panelRuleStart, agentHubCss.indexOf('}', panelRuleStart) + 1);
     expect(panelRule).toContain('overflow: hidden');
 
-    // No landscape rule breaks .remote-session-tree scrolling with overflow: visible or flex: 1 0 auto
+    // Outer drawer keeps overflow-y: auto fallback for ultra-short viewports
+    const drawerRuleStart = remoteShellCss.indexOf('.remote-sidebar.is-drawer {');
+    expect(drawerRuleStart).toBeGreaterThan(-1);
+    const drawerRule = remoteShellCss.slice(drawerRuleStart, remoteShellCss.indexOf('}', drawerRuleStart) + 1);
+    expect(drawerRule).toContain('overflow-y: auto');
+
+    // No landscape rule breaks .remote-session-tree scrolling or hides outer drawer fallback scrolling
     const landscapeBlocks = extractAtRuleBlocks(remoteShellCss, '@media (orientation: landscape)');
-    expect(landscapeBlocks.length).toBeGreaterThanOrEqual(2);
+    expect(landscapeBlocks.length).toBeGreaterThanOrEqual(1);
     for (const block of landscapeBlocks) {
       expect(block).not.toContain('overflow: visible');
       expect(block).not.toContain('flex: 1 0 auto');
+      expect(block).not.toContain('overflow: hidden');
+      expect(block).not.toContain('overflow-y: hidden');
       expect(block).not.toContain('!important');
     }
-
-    // Outer drawer suppresses competing scrollbar when .ah-sb-panel owns scrolling
-    expect(landscapeBlocks.some((b) =>
-      b.includes('.remote-sidebar.is-drawer:has(> .ah-sb-panel)') && b.includes('overflow: hidden'),
-    )).toBe(true);
 
     // Compact chrome rules exist under @media (orientation: landscape) and (max-height: 500px)
     const compactBlocks = extractAtRuleBlocks(
