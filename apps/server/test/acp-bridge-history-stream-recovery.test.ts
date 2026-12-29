@@ -350,7 +350,7 @@ describe('ACP plugin bridge history, session/load, stream forwarding, EOF abort 
     expect(closedTool).toBeDefined();
   });
 
-  it('persists partial assistant text/thinking in settleCompletedAcpTurn on non-cancel !loopOk failure', async () => {
+  it('persists partial assistant text and thinking when a non-cancelled turn fails', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'osmat-acp-settle-'));
     const wsDir = await mkdtemp(join(tmpdir(), 'osmat-acp-settle-ws-'));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
@@ -392,7 +392,6 @@ describe('ACP plugin bridge history, session/load, stream forwarding, EOF abort 
       'non-cancel partial answer',
     ]);
 
-    // Direct unit check on settleCompletedAcpTurn with loopOk=false vs loopOk=true
     const mockSession = {
       ...session,
       entries: [],
@@ -409,14 +408,14 @@ describe('ACP plugin bridge history, session/load, stream forwarding, EOF abort 
       resolvedMode: 'pi-sovereign',
       fallbackModelId: 'm1',
       wasCancelled: false,
-      loopOk: false,
-      currentTurn: 1,
-      pendingTurnText: 'partial direct',
-      pendingTurnThinking: '',
+      partial: {
+        id: 'a1', parentId: null, kind: 'assistant', content: 'partial direct',
+        timestamp: '2026-12-28T00:00:00.500Z', harnessMode: 'pi-sovereign',
+      },
       settledAt: '2026-12-28T00:00:01.000Z',
     });
     expect(mockSession.entries.map((e) => e.kind)).toEqual(['user', 'assistant']);
-    expect(mockSession.entries[1]?.content).toBe('partial direct');
+    expect(mockSession.entries[1]).toMatchObject({ id: 'a1', parentId: 'u1', content: 'partial direct' });
   });
 
   it('preserves completed intermediate tool entries in recoverCaughtAcpTurn when a later turn throws', async () => {
@@ -461,10 +460,9 @@ describe('ACP plugin bridge history, session/load, stream forwarding, EOF abort 
     expect(session.history.some((h) => h.kind === 'tool' && h.toolCallId === 'call_turn1')).toBe(true);
     expect(session.history.at(-1)?.content).toBe('turn-2 partial before crash');
 
-    // Direct check: recoverCaughtAcpTurn preserves both existing post-snapshot session.entries and completedEntries
     const existingPostEntry: SessionTreeEntry = {
       id: 'existing_tc',
-      parentId: null,
+      parentId: 'u_dir',
       kind: 'tool_call',
       toolName: 'read_file',
       toolCallId: 'c_exist',
@@ -494,17 +492,15 @@ describe('ACP plugin bridge history, session/load, stream forwarding, EOF abort 
         prevTitle: 'Osmat ACP Session', prevModelId: 'm1', prevCancelled: false, prevUpdatedAt: '2026-12-28T00:00:00.000Z',
         priorEntryCount: 0, priorHistoryCount: 0, nextTitle: 'p', requestedModelId: 'm1',
       },
-      promptText: 'p',
+      entries: [
+        { id: 'u_dir', parentId: null, kind: 'user', content: 'p', timestamp: '2026-12-28T00:00:00.000Z', harnessMode: 'pi-sovereign' },
+        existingPostEntry, completedEntry,
+      ],
       resolvedMode: 'pi-sovereign',
       modelId: 'm1',
       wasCancelled: false,
-      pendingTurnText: '',
-      pendingTurnThinking: '',
-      completedEntries: [completedEntry],
       caughtAt: '2026-12-28T00:00:01.000Z',
     });
-    expect(directSession.entries.map((e) => e.id)).toContain('existing_tc');
-    expect(directSession.entries.map((e) => e.id)).toContain('completed_tr');
-    expect(directSession.entries[0]?.kind).toBe('user');
+    expect(directSession.entries.map(entry => entry.id)).toEqual(['u_dir', 'existing_tc', 'completed_tr']);
   });
 });

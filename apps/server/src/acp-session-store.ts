@@ -7,7 +7,6 @@
  *   full histories and each turn writes only new rows in a single transaction
  * Author: Tanner
  */
-import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
@@ -15,12 +14,11 @@ import type {
   LiveAgentLoopResult,
   ResolvedHarnessMode,
   SessionTreeEntry,
-  WireImageAttachment,
   WireProtocol,
   WireTokenUsage,
 } from '@osmat/protocol';
 import { bootstrapScopedAgentContext } from './context-bootstrap.js';
-import { appendLoopEntriesToAcpHistory, isVisibleAcpMessageEntry, OSMAT_SESSION_PREFIX } from './acp-session-helpers.js';
+import { appendLoopEntriesToAcpHistory, OSMAT_SESSION_PREFIX } from './acp-session-helpers.js';
 import type { AcpSessionState } from './acp-server.js';
 import {
   closeSqliteWithWalTruncate,
@@ -142,47 +140,6 @@ function rowToMetadata(row: Record<string, unknown>): AcpSessionMetadata {
   };
 }
 
-/**
- * Builds consistent user + partial assistant `SessionTreeEntry` records when a
- * streaming turn throws or is cancelled after emitting partial output.
- */
-function buildPartialTurnEntries(params: {
-  sessionId: string;
-  parentId: string | null;
-  promptText: string;
-  promptImages?: WireImageAttachment[];
-  userTimestamp: string;
-  assistantTimestamp: string;
-  harnessMode: ResolvedHarnessMode;
-  modelId: string;
-  wasCancelled: boolean;
-  pendingTurnText: string;
-  pendingTurnThinking: string;
-}): [SessionTreeEntry, SessionTreeEntry] {
-  const userEntry: SessionTreeEntry = {
-    id: `${params.sessionId}-usr-${randomUUID().slice(0, 8)}`,
-    parentId: params.parentId,
-    timestamp: params.userTimestamp,
-    harnessMode: params.harnessMode,
-    modelId: params.modelId,
-    kind: 'user',
-    content: params.promptText,
-    ...(params.promptImages?.length ? { images: params.promptImages } : {}),
-  };
-  const partialEntry: SessionTreeEntry = {
-    id: `${params.sessionId}-${params.wasCancelled ? 'aborted' : 'partial'}-${randomUUID().slice(0, 8)}`,
-    parentId: userEntry.id,
-    timestamp: params.assistantTimestamp,
-    harnessMode: params.harnessMode,
-    modelId: params.modelId,
-    kind: 'assistant',
-    title: params.wasCancelled ? 'Cancelled Partial Assistant Reply' : 'Partial Assistant Reply',
-    content: params.pendingTurnText,
-    ...(params.pendingTurnThinking ? { thinking: params.pendingTurnThinking } : {}),
-  };
-  return [userEntry, partialEntry];
-}
-
 export interface AcpTurnPreSnapshot {
   prevTitle: string;
   prevModelId: string;
@@ -256,6 +213,15 @@ export function formatDiscoverSessionRow(
   };
 }
 
+function restoreAcpTurn(session: AcpSessionState, snap: AcpTurnPreSnapshot): void {
+  session.title = snap.prevTitle;
+  session.modelId = snap.prevModelId;
+  session.cancelled = snap.prevCancelled;
+  session.updatedAt = snap.prevUpdatedAt;
+  session.entries.length = snap.priorEntryCount;
+  session.history.length = snap.priorHistoryCount;
+}
+
 export function settleCompletedAcpTurn(params: {
   session: AcpSessionState;
   store: AcpSessionStore | null;
@@ -264,36 +230,21 @@ export function settleCompletedAcpTurn(params: {
   resolvedMode: ResolvedHarnessMode;
   fallbackModelId: string;
   wasCancelled: boolean;
-  loopOk: boolean;
-  currentTurn: number;
-  pendingTurnText: string;
-  pendingTurnThinking: string;
+  partial?: SessionTreeEntry;
   settledAt: string;
 }): void {
-  const { session, store, snap, loopEntries, resolvedMode, fallbackModelId, wasCancelled, loopOk, currentTurn, pendingTurnText, pendingTurnThinking, settledAt } = params;
+  const { session, store, snap, loopEntries, resolvedMode, fallbackModelId, wasCancelled, partial, settledAt } = params;
   if (loopEntries.length > snap.priorEntryCount) {
     session.entries = loopEntries;
   }
   const newEntries = session.entries.slice(snap.priorEntryCount);
-  if ((wasCancelled || !loopOk) && (pendingTurnText || pendingTurnThinking)) {
-    const recordedAssistantCount = newEntries.filter(
-      (e) => e.kind === 'assistant' && isVisibleAcpMessageEntry(e),
-    ).length;
-    if (recordedAssistantCount < Math.max(1, currentTurn)) {
-      const partialEntry: SessionTreeEntry = {
-        id: `${session.sessionId}-${wasCancelled ? 'aborted' : 'partial'}-${randomUUID().slice(0, 8)}`,
-        parentId: session.entries.at(-1)?.id ?? null,
-        timestamp: settledAt,
-        harnessMode: resolvedMode,
-        modelId: fallbackModelId,
-        kind: 'assistant',
-        title: wasCancelled ? 'Cancelled Partial Assistant Reply' : 'Partial Assistant Reply',
-        content: pendingTurnText,
-        ...(pendingTurnThinking ? { thinking: pendingTurnThinking } : {}),
-      };
-      session.entries = [...session.entries, partialEntry];
-      newEntries.push(partialEntry);
-    }
+  if (partial) {
+    const partialEntry = {
+      ...partial, parentId: session.entries.at(-1)?.id ?? null,
+      title: wasCancelled ? 'Cancelled Partial Assistant Reply' : 'Partial Assistant Reply',
+    };
+    session.entries = [...session.entries, partialEntry];
+    newEntries.push(partialEntry);
   }
   if (!newEntries.length) session.history.length = snap.priorHistoryCount;
   if (newEntries.length > 0) {
@@ -306,20 +257,25 @@ export function settleCompletedAcpTurn(params: {
       fallbackModelId,
     });
     session.updatedAt = settledAt;
-    store?.commitTurn({
-      sessionId: session.sessionId,
-      title: session.title,
-      modelId: session.modelId,
-      harnessMode: session.harnessMode,
-      cancelled: wasCancelled,
-      updatedAt: settledAt,
-      lastAccessedAt: settledAt,
-      historyCount: session.history.length,
-      entrySeqStart: snap.priorEntryCount,
-      newEntries,
-      historySeqStart: snap.priorHistoryCount,
-      newHistoryItems: session.history.slice(snap.priorHistoryCount),
-    });
+    try {
+      store?.commitTurn({
+        sessionId: session.sessionId,
+        title: session.title,
+        modelId: session.modelId,
+        harnessMode: session.harnessMode,
+        cancelled: wasCancelled,
+        updatedAt: settledAt,
+        lastAccessedAt: settledAt,
+        historyCount: session.history.length,
+        entrySeqStart: snap.priorEntryCount,
+        newEntries,
+        historySeqStart: snap.priorHistoryCount,
+        newHistoryItems: session.history.slice(snap.priorHistoryCount),
+      });
+    } catch (error) {
+      restoreAcpTurn(session, snap);
+      throw error;
+    }
   } else if (wasCancelled) {
     session.updatedAt = settledAt;
     store?.updateSessionStatus(session.sessionId, {
@@ -336,125 +292,29 @@ export function recoverCaughtAcpTurn(params: {
   session: AcpSessionState;
   store: AcpSessionStore | null;
   snap: AcpTurnPreSnapshot;
-  promptText: string;
-  promptImages?: WireImageAttachment[];
+  entries: SessionTreeEntry[];
   resolvedMode: ResolvedHarnessMode;
   modelId: string;
   wasCancelled: boolean;
-  pendingTurnText: string;
-  pendingTurnThinking: string;
-  completedEntries?: SessionTreeEntry[];
+  partial?: SessionTreeEntry;
   caughtAt: string;
 }): void {
-  const {
-    session,
-    store,
-    snap,
-    promptText,
-    promptImages,
-    resolvedMode,
-    modelId,
-    wasCancelled,
-    pendingTurnText,
-    pendingTurnThinking,
-    completedEntries,
-    caughtAt,
-  } = params;
-  const priorEntries = session.entries.slice(0, snap.priorEntryCount);
-  const preservedEntries: SessionTreeEntry[] = [...session.entries.slice(snap.priorEntryCount)];
-  const seenIds = new Set(preservedEntries.map((e) => e.id));
-  for (const entry of completedEntries ?? []) {
-    if (!seenIds.has(entry.id)) {
-      seenIds.add(entry.id);
-      preservedEntries.push(entry);
-    }
-  }
-  const hasPartial = Boolean(pendingTurnText || pendingTurnThinking);
-  const hasCompletedIntermediate = preservedEntries.some(
-    (e) => e.kind === 'assistant' || e.kind === 'tool_call' || e.kind === 'tool_result',
-  );
-  if (hasPartial || hasCompletedIntermediate) {
-    const newEntries: SessionTreeEntry[] = [...preservedEntries];
-    const hasUserEntry = newEntries.some((e) => e.kind === 'user');
-    if (!hasUserEntry) {
-      const [userEntry] = buildPartialTurnEntries({
-        sessionId: session.sessionId,
-        parentId: priorEntries.at(-1)?.id ?? null,
-        promptText,
-        promptImages,
-        userTimestamp: caughtAt,
-        assistantTimestamp: caughtAt,
-        harnessMode: resolvedMode,
-        modelId,
-        wasCancelled,
-        pendingTurnText,
-        pendingTurnThinking,
-      });
-      newEntries.unshift(userEntry);
-    }
-    if (hasPartial) {
-      const partialEntry: SessionTreeEntry = {
-        id: `${session.sessionId}-${wasCancelled ? 'aborted' : 'partial'}-${randomUUID().slice(0, 8)}`,
-        parentId: newEntries.at(-1)?.id ?? priorEntries.at(-1)?.id ?? null,
-        timestamp: caughtAt,
-        harnessMode: resolvedMode,
-        modelId,
-        kind: 'assistant',
-        title: wasCancelled ? 'Cancelled Partial Assistant Reply' : 'Partial Assistant Reply',
-        content: pendingTurnText,
-        ...(pendingTurnThinking ? { thinking: pendingTurnThinking } : {}),
-      };
-      newEntries.push(partialEntry);
-    }
-    session.title = snap.nextTitle;
-    session.modelId = snap.requestedModelId;
+  const { session, store, snap, entries, resolvedMode, modelId, wasCancelled, partial, caughtAt } = params;
+  const completedTurn = entries.some(entry => entry.kind === 'assistant' || entry.kind === 'tool_result');
+  if (partial || completedTurn) {
+    const completed = completedTurn ? entries : entries.slice(0, 1);
     session.cancelled = wasCancelled;
-    session.updatedAt = caughtAt;
-    session.entries = [...priorEntries, ...newEntries];
-    if (session.history.length > snap.priorHistoryCount) {
-      session.history.length = snap.priorHistoryCount + 1;
-    } else {
-      session.history.push({
-        id: `usr_${randomUUID().slice(0, 8)}`,
-        role: 'user',
-        kind: 'message',
-        text: promptText,
-        content: promptText,
-        status: 'completed',
-        timestamp: caughtAt,
-        harnessMode: resolvedMode,
-        modelId,
-      });
-    }
-    appendLoopEntriesToAcpHistory({
-      history: session.history,
-      entries: newEntries,
-      resolvedMode,
-      fallbackModelId: modelId,
-    });
-    store?.commitTurn({
-      sessionId: session.sessionId,
-      title: session.title,
-      modelId: session.modelId,
-      harnessMode: session.harnessMode,
-      cancelled: wasCancelled,
-      updatedAt: caughtAt,
-      lastAccessedAt: caughtAt,
-      historyCount: session.history.length,
-      entrySeqStart: snap.priorEntryCount,
-      newEntries,
-      historySeqStart: snap.priorHistoryCount,
-      newHistoryItems: session.history.slice(snap.priorHistoryCount),
+    session.history.length = snap.priorHistoryCount + 1;
+    settleCompletedAcpTurn({
+      session, store, snap, resolvedMode, fallbackModelId: modelId, wasCancelled, partial, settledAt: caughtAt,
+      loopEntries: [...session.entries.slice(0, snap.priorEntryCount), ...completed],
     });
     return;
   }
-  session.title = snap.prevTitle;
-  session.modelId = snap.prevModelId;
-  session.cancelled = wasCancelled ? true : snap.prevCancelled;
-  session.updatedAt = wasCancelled ? caughtAt : snap.prevUpdatedAt;
-  session.entries.length = snap.priorEntryCount;
-  session.history.length = snap.priorHistoryCount;
+  restoreAcpTurn(session, snap);
   if (wasCancelled) {
+    session.cancelled = true;
+    session.updatedAt = caughtAt;
     store?.updateSessionStatus(session.sessionId, {
       cancelled: true,
       updatedAt: caughtAt,

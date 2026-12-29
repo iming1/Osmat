@@ -5,7 +5,7 @@
  * bounded 128-char cross-chunk overlap window), and `tool_end`.
  * Author: Tanner
  */
-import type { RunStreamSseEvent, SessionTreeEntry } from '@osmat/protocol';
+import type { ResolvedHarnessMode, RunStreamSseEvent, SessionTreeEntry } from '@osmat/protocol';
 import {
   buildRedactedMemoryEnvelope,
   findReferencedMemoryTarget,
@@ -16,24 +16,20 @@ import {
   normalizeKnownMemoryTarget,
   redactMemoryToolInput,
 } from './acp-memory-redaction.js';
-import type { AcpUpdateKind } from './acp-server.js';
+import type { AcpHistoryItem, AcpUpdateKind } from './acp-server.js';
+import { appendLoopEntriesToAcpHistory } from './acp-session-helpers.js';
 
 const CROSS_CHUNK_TAIL_CHARS = 128;
 const CROSS_CHUNK_HEAD_SCAN_CHARS = 256;
 
 export type AcpPushUpdateFn = (sessionUpdate: AcpUpdateKind, extra: Record<string, unknown>) => void;
 
-export interface AcpTurnProgress {
-  currentTurn: number;
-  pendingTurnText: string;
-  pendingTurnThinking: string;
-  completedEntries: SessionTreeEntry[];
-}
-
 export interface AcpLoopStreamGuard {
   onLoopEvent(ev: RunStreamSseEvent): void;
   onEntry(entry: SessionTreeEntry): void;
-  getTurnProgress(): AcpTurnProgress;
+  snapshot(): AcpHistoryItem[];
+  entries: SessionTreeEntry[];
+  partial(): SessionTreeEntry | undefined;
   clear(): void;
 }
 
@@ -45,11 +41,12 @@ function extractEnvelopeMemoryTarget(val: unknown): 'MEMORY.md' | 'USER.md' | un
   return undefined;
 }
 
-export function createAcpLoopStreamGuard(pushUpdate: AcpPushUpdateFn): AcpLoopStreamGuard {
-  let currentTurn = 0;
-  let pendingTurnText = '';
-  let pendingTurnThinking = '';
-  const completedEntries: SessionTreeEntry[] = [];
+export function createAcpLoopStreamGuard(
+  pushUpdate: AcpPushUpdateFn, resolvedMode: ResolvedHarnessMode = 'pi-sovereign', fallbackModelId = '',
+): AcpLoopStreamGuard {
+  const entries: SessionTreeEntry[] = [];
+  let pending: SessionTreeEntry | undefined;
+  const partial = () => pending?.content || pending?.thinking ? pending : undefined;
   const taintedCalls = new Set<string>();
   const taintedTargets = new Map<string, 'MEMORY.md' | 'USER.md'>();
   const tailByCallId = new Map<string, string>();
@@ -64,18 +61,19 @@ export function createAcpLoopStreamGuard(pushUpdate: AcpPushUpdateFn): AcpLoopSt
 
   const onLoopEvent = (ev: RunStreamSseEvent): void => {
     if (ev.type === 'turn_start') {
-      currentTurn = ev.turn;
-      pendingTurnText = '';
-      pendingTurnThinking = '';
+      pending = ev.assistantEntryId ? {
+        id: ev.assistantEntryId, parentId: entries.at(-1)?.id ?? null, kind: 'assistant', content: '', harnessMode: resolvedMode,
+        timestamp: new Date().toISOString(), modelId: fallbackModelId,
+      } : undefined;
       return;
     }
     if (ev.type === 'thinking_delta' && ev.delta) {
-      pendingTurnThinking += ev.delta;
+      if (pending) pending.thinking = (pending.thinking ?? '') + ev.delta;
       pushUpdate('agent_thought_chunk', { content: { type: 'text', text: ev.delta } });
       return;
     }
     if (ev.type === 'text_delta' && ev.delta) {
-      pendingTurnText += ev.delta;
+      if (pending) pending.content += ev.delta;
       pushUpdate('agent_message_chunk', { content: { type: 'text', text: ev.delta } });
       return;
     }
@@ -150,23 +148,26 @@ export function createAcpLoopStreamGuard(pushUpdate: AcpPushUpdateFn): AcpLoopSt
     }
   };
 
-  const onEntry = (entry: SessionTreeEntry): void => {
-    if (entry.kind === 'assistant' || entry.kind === 'tool_call' || entry.kind === 'tool_result') {
-      completedEntries.push(entry);
-    }
-  };
-
   return {
     onLoopEvent,
-    onEntry,
-    getTurnProgress: () => ({
-      currentTurn,
-      pendingTurnText,
-      pendingTurnThinking,
-      completedEntries: [...completedEntries],
-    }),
+    entries,
+    partial,
+    onEntry(entry) {
+      if (entry.id === pending?.id) pending = undefined;
+      entries.push(entry);
+    },
+    snapshot() {
+      const history: AcpHistoryItem[] = [];
+      appendLoopEntriesToAcpHistory({ history, entries, resolvedMode, fallbackModelId });
+      const running = partial();
+      if (running) {
+        const start = history.length;
+        appendLoopEntriesToAcpHistory({ history, entries: [running], resolvedMode, fallbackModelId });
+        for (const item of history.slice(start)) item.status = 'running';
+      }
+      return history;
+    },
     clear: () => {
-      completedEntries.length = 0;
       taintedCalls.clear();
       taintedTargets.clear();
       tailByCallId.clear();
