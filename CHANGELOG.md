@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Android 手机直连补齐 `generationParams` 与 PDF `documents` 协议对齐：新增独立模块 `PhoneWireGenerationParams.kt` 与 `PhoneWireDocuments.kt`，将 `AgentWireRequest.maxOutputTokens` 改为可空以在未配置时省略 OpenAI Responses、Chat Completions 及非思考 Gemini 的 `4096` 上限，补齐 Anthropic 与 Gemini 的 `modelMaxOut` 与思考预算钳制；回环接口 `/v1/sessions`（创建/PATCH）、`/v1/runs/stream`、`/v1/runs/{runId}/steer` 与 `/v1/runs` 均支持透传 `generationParams`、`modelMaxOutputTokens` 与 PDF 附件（允许纯文档轮次，原生协议直传 PDF 块，Chat Completions 或不支持模型自动回退 `extractedText`/省略提示），并补充对应 Android 单元测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

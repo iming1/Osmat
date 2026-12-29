@@ -67,9 +67,13 @@ class OnDeviceAgentRunner(
         val modelId: String? = null,
         val maxTurns: Int = DEFAULT_MAX_TURNS,
         val images: List<PhoneDirectWireClient.WireImageAttachment> = emptyList(),
+        val documents: List<WireDocumentAttachment> = emptyList(),
         val harnessMode: String = "auto",
         val permissionPolicy: String = "auto",
         val effort: String? = null,
+        val generationParams: WireGenerationParams? = null,
+        val hasExplicitGenerationParams: Boolean = false,
+        val modelMaxOutputTokens: Int? = null,
         val truncateBeforeEntryId: String? = null,
         val enableApprovals: Boolean = true,
         val thresholdPct: Int = 78,
@@ -77,6 +81,7 @@ class OnDeviceAgentRunner(
         val initialSessionEpoch: Long? = null,
         val persistModel: Boolean = true,
         val supportsImageInput: Boolean = true,
+        val supportsPdfInput: Boolean = true,
     )
 
     class AgentRunControl(
@@ -166,9 +171,9 @@ class OnDeviceAgentRunner(
             return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, 0, "", JsonArray(emptyList()), msg)
         }
 
-        val effectivePrompt = params.prompt.trim().ifEmpty { if (params.images.isNotEmpty()) "请分析附带的图片。" else "" }
+        val effectivePrompt = PhoneWireDocuments.resolveDefaultPrompt(params.prompt, params.images.isNotEmpty(), params.documents.isNotEmpty())
         if (effectivePrompt.isEmpty()) {
-            val msg = "Prompt or image attachment is required."
+            val msg = "Prompt or attachment is required."
             OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, 0, "PROMPT_REQUIRED", msg)
             return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, 0, "", JsonArray(emptyList()), msg)
         }
@@ -183,6 +188,9 @@ class OnDeviceAgentRunner(
         }
 
         val existingSession = configStore.getSession(params.sessionId)
+        val effectiveGenerationParams = PhoneWireGenerationParams.resolveForRun(
+            params.hasExplicitGenerationParams, params.generationParams, existingSession?.generationParams,
+        )
         fun activeAgentHubAccount(): AgentHubAccountScope? =
             if (crossDeviceBridge == null) null else AgentHubAccountScope.fromConfig(configStore.getAgentHubConfig())
         val rehydrated = OnDeviceAgentHelpers.rehydrateConversation(
@@ -219,6 +227,8 @@ class OnDeviceAgentRunner(
                     activeAccount = activeAgentHubAccount(),
                     expectedEpoch = sessionEpoch,
                     allowedTools = grantedAllowedToolsInRun.takeIf { it.isNotEmpty() }?.toList(),
+                    generationParams = effectiveGenerationParams,
+                    updateGenerationParams = params.persistModel && params.hasExplicitGenerationParams,
                 )
             }
             if (result.isSuccess) {
@@ -309,7 +319,7 @@ class OnDeviceAgentRunner(
         val useDreams = resolvedBaseUrl.trimEnd('/') == storedCfg.apiBaseUrl.trimEnd('/')
             && resolvedApiKey == storedCfg.apiKey
         val recall = if (useDreams) dreams.context(effectivePrompt) else ""
-        conversation.add(PhoneDirectWireClient.AgentMessage.User(content = effectivePrompt + recall, images = params.images))
+        conversation.add(PhoneDirectWireClient.AgentMessage.User(content = effectivePrompt + recall, images = params.images, documents = params.documents))
         pendingPersist.add(SecureConfigStore.StoredSessionMessage(
             role = "user", content = effectivePrompt, timestampMs = System.currentTimeMillis(),
             entryId = "${params.runId}_user", imageCount = params.images.size, dreamEligible = useDreams,
@@ -405,8 +415,10 @@ class OnDeviceAgentRunner(
                         baseUrl = resolvedBaseUrl, apiKey = resolvedApiKey, modelId = resolvedModel,
                         systemPrompt = systemPrompt, messages = overrideMessages ?: sanitizeLiveConversation(), tools = contextTools.active.toList(),
                         protocol = resolvedProtocol, sessionId = params.sessionId, extraHeaders = mpExtraHeaders,
+                        maxOutputTokens = effectiveGenerationParams?.maxOutputTokens, modelMaxOutputTokens = params.modelMaxOutputTokens,
+                        temperature = effectiveGenerationParams?.temperature, topP = effectiveGenerationParams?.topP,
                         reasoningEffort = params.effort, thinkingBudgetTokens = thinkingBudget,
-                        supportsImageInput = params.supportsImageInput,
+                        supportsImageInput = params.supportsImageInput, supportsPdfInput = params.supportsPdfInput,
                         isCancelled = isWireCancelled, onAbortableConnection = runControl?.onAbortableConnection,
                     ),
                     onThinkingDelta = { delta ->
