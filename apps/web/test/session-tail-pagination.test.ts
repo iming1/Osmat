@@ -15,6 +15,7 @@ import { settlePostRunSession } from '../src/state/productRunReconciliation';
 import {
   DEFAULT_SESSION_PAGE_LIMIT,
   fetchProductSessionPage,
+  fetchRunSnapshot,
   mergeSiblingBranchDescriptors,
   prependOlderSessionEntries,
   useProductSessionPagination,
@@ -256,6 +257,24 @@ describe('tail-first session pagination client and store hydration', () => {
 
     // Further loadOlderHistory is a no-op once exhausted.
     expect(await render().loadOlderHistory('sess-huge')).toBe(false);
+
+    allEntries.push({ ...liveEntry, content: 'final answer' });
+    const runEpochRef = { current: 7 };
+    const params = { sessionId: 'sess-huge', myEpoch: 7, runEpochRef, deletedSessionIdsRef, captureRunPage: render().captureRunPage };
+    const snapshot = await fetchRunSnapshot(params);
+    expect(requestedUrls.at(-1)).toBe('/v1/sessions/sess-huge?branch=active&tail=1&limit=100');
+    expect(snapshot?.entries).toHaveLength(1201);
+    expect(snapshot?.entries[0]?.id).toBe('huge-1');
+    expect(snapshot?.entries.at(-1)?.content).toBe('final answer');
+    const settled = render().paginationBySession['sess-huge'];
+    expect(settled).toMatchObject({ totalEntries: 1201, loadedOffset: 0, hasMoreOlder: false });
+    const stale = fetchRunSnapshot(params);
+    selectSessionSeqRef.current++;
+    expect(await stale).toBeNull();
+    const next = fetchRunSnapshot(params);
+    runEpochRef.current++;
+    expect(await next).toBeNull();
+    expect(render().paginationBySession['sess-huge']).toBe(settled);
   });
 
   it('deduplicates overlapping entries in prependOlderSessionEntries and preserves order', () => {
@@ -564,7 +583,7 @@ describe('tail-first session pagination client and store hydration', () => {
       const url = new URL(String(input), 'http://127.0.0.1:4390');
       requestedUrls.push(`${url.pathname}${url.search}`);
       const isTail = url.searchParams.get('tail') === '1';
-      if (isTail) {
+      if (isTail && requestedUrls.length === 1) {
         const limit = Number.parseInt(url.searchParams.get('limit') ?? '100', 10);
         const start = Math.max(0, preRunEntries.length - limit);
         return Response.json({

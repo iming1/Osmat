@@ -8,6 +8,7 @@ import type { PersistentChatSession, SessionTreeEntry, TodoChecklistItem } from 
 import type { ConnectionRuntimeMode } from '../types/product';
 import { fetchProductSession, persistLocalSessionTurn, sortSessionsList } from './productApiClient';
 import { mergeSessionEntriesPreservingLive } from './productSessionTree';
+import { fetchRunSnapshot, type CaptureRunPage } from './productSessionPagination';
 import { syncAndroidSessionOverlay } from './productSseClient';
 
 /**
@@ -94,7 +95,8 @@ export function reconcileServerHubPostRunSession(params: {
     adoptedUserEntryId,
     preRunEntryIds,
   });
-  if (persisted) return canonical;
+  if (persisted || (canonical.entries[0]?.parentId && canonical.activeLeafId &&
+      canonical.activeLeafId !== userEntry.parentId && !preRunEntryIds.has(canonical.activeLeafId))) return canonical;
   return {
     ...canonical,
     entries: mergeSessionEntriesPreservingLive(canonical.entries, liveEntries),
@@ -103,6 +105,7 @@ export function reconcileServerHubPostRunSession(params: {
 }
 
 export async function settlePostRunSession(params: {
+  captureRunPage?: CaptureRunPage;
   connectionMode: ConnectionRuntimeMode;
   sessionId: string;
   myEpoch: number;
@@ -129,7 +132,7 @@ export async function settlePostRunSession(params: {
     setSessions, markSessionHistoryComplete, refreshAgentHub, refreshBootstrap,
   } = params;
   if (connectionMode === 'server-hub') {
-    const canonical = await fetchProductSession(sessionId);
+    const canonical = await fetchRunSnapshot(params);
     if (myEpoch === runEpochRef.current) {
       if (!deletedSessionIdsRef.current.has(sessionId) && canonical) {
         const nextSess = reconcileServerHubPostRunSession({
@@ -137,7 +140,9 @@ export async function settlePostRunSession(params: {
         });
         if (nextSess.entries.length > 0) {
           setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sessionId ? nextSess : s))));
-          markSessionHistoryComplete?.(sessionId, nextSess.entries.length);
+          if (!params.captureRunPage && !nextSess.entries[0]?.parentId) {
+            markSessionHistoryComplete?.(sessionId, nextSess.entries.length);
+          }
         }
       }
       if (runAgentId !== 'osmat') void refreshAgentHub(false);
