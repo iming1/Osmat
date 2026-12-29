@@ -4,7 +4,7 @@
  * - `ComposerPersonaToolbarControl` & `useComposerPersonaControl`: compact toolbar picker for `ComposerToolbar`
  * Author: Tanner
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { UserRound } from 'lucide-react';
 import type { AssistantPersona } from '@osmat/protocol';
 import { updateProductSession } from '../state/productApiClient';
@@ -108,10 +108,55 @@ export function useComposerPersonaControl(params: {
 
 export function ComposerPersonaToolbarControl({ config }: { config: ComposerPersonaToolbarConfig }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const pointerOutsideRef = useRef(false);
+  const skipFocusRestoreRef = useRef(false);
   const {
     personas, activePersonaId, activePersonaName, hasCustomSnapshot, customSnapshotInstruction,
     isEn, open, disabled, onToggle, onClose, onSelect, onOpenManage,
   } = config;
+
+  const restoreTriggerFocus = useCallback((popoverNode?: HTMLDivElement | null) => {
+    const container = popoverNode ?? popoverRef.current;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!container || !active || !container.contains(active)) return;
+    const trigger = triggerRef.current;
+    if (trigger && trigger.isConnected !== false && !trigger.disabled) {
+      trigger.focus({ preventScroll: true });
+    }
+  }, []);
+
+  const closeRestoringFocus = useCallback(() => {
+    pointerOutsideRef.current = false;
+    restoreTriggerFocus();
+    onClose();
+  }, [onClose, restoreTriggerFocus]);
+
+  const selectRestoringFocus = useCallback((personaId: string | null) => {
+    pointerOutsideRef.current = false;
+    restoreTriggerFocus();
+    onSelect(personaId);
+  }, [onSelect, restoreTriggerFocus]);
+
+  const handleOpenManage = useCallback(() => {
+    skipFocusRestoreRef.current = true;
+    onOpenManage?.();
+  }, [onOpenManage]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    pointerOutsideRef.current = false;
+    skipFocusRestoreRef.current = false;
+    const popoverNode = popoverRef.current;
+    return () => {
+      const shouldSkip = pointerOutsideRef.current || skipFocusRestoreRef.current;
+      pointerOutsideRef.current = false;
+      skipFocusRestoreRef.current = false;
+      if (shouldSkip) return;
+      restoreTriggerFocus(popoverNode ?? popoverRef.current);
+    };
+  }, [open, restoreTriggerFocus]);
 
   useEffect(() => {
     if (!open) return;
@@ -120,16 +165,18 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
       const targetEl = target instanceof Element ? target : null;
       if (!target) return;
       if (wrapRef.current?.contains(target) || targetEl?.closest('[data-composer-popover="persona-picker"]')) return;
+      pointerOutsideRef.current = true;
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        closeRestoringFocus();
       }
     };
-    const unregBack = registerOverlayBackHandler(onClose);
+    const unregBack = registerOverlayBackHandler(closeRestoringFocus);
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
@@ -137,7 +184,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open, onClose]);
+  }, [open, onClose, closeRestoringFocus]);
 
   const triggerLabel = activePersonaName || (isEn ? 'Persona' : '角色');
   const hasMatchedPersona = Boolean(activePersonaId && personas.some((p) => p.id === activePersonaId));
@@ -146,6 +193,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
   return (
     <div ref={wrapRef} className="composer-prompt-wrap">
       <button
+        ref={triggerRef}
         type="button"
         className={`composer-tool-btn${open || activePersonaName ? ' active' : ''}`}
         disabled={disabled}
@@ -163,6 +211,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
 
       {open ? (
         <div
+          ref={popoverRef}
           className="composer-prompt-popover"
           data-composer-popover="persona-picker"
           role="dialog"
@@ -172,7 +221,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
             <strong className="composer-prompt-title">{isEn ? 'Assistant Persona' : '助手角色'}</strong>
             <div className="composer-prompt-head-actions">
               {onOpenManage ? (
-                <button type="button" className="composer-prompt-scope-btn" onClick={onOpenManage}>
+                <button type="button" className="composer-prompt-scope-btn" onClick={handleOpenManage}>
                   {isEn ? 'Manage' : '管理'}
                 </button>
               ) : null}
@@ -180,7 +229,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
                 type="button"
                 className="composer-prompt-icon-btn"
                 aria-label={isEn ? 'Close persona picker' : '关闭角色选择'}
-                onClick={onClose}
+                onClick={closeRestoringFocus}
               >
                 <IconClose size={14} />
               </button>
@@ -193,7 +242,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
               aria-selected={isDefaultSelected}
               className={`composer-prompt-item${isDefaultSelected ? ' is-active' : ''}`}
               data-persona-option="default"
-              onClick={() => onSelect(null)}
+              onClick={() => selectRestoringFocus(null)}
             >
               <span className="composer-prompt-item-head">
                 <span className="composer-prompt-item-title">{isEn ? 'Default (no persona)' : '默认（不使用角色）'}</span>
@@ -210,7 +259,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
                 aria-selected={true}
                 className="composer-prompt-item is-active"
                 data-persona-option="custom"
-                onClick={onClose}
+                onClick={closeRestoringFocus}
               >
                 <span className="composer-prompt-item-head">
                   <span className="composer-prompt-item-title">{activePersonaName || (isEn ? 'Custom' : '自定义角色')}</span>
@@ -231,7 +280,7 @@ export function ComposerPersonaToolbarControl({ config }: { config: ComposerPers
                   aria-selected={selected}
                   className={`composer-prompt-item${selected ? ' is-active' : ''}`}
                   data-persona-option={persona.id}
-                  onClick={() => onSelect(persona.id)}
+                  onClick={() => selectRestoringFocus(persona.id)}
                 >
                   <span className="composer-prompt-item-head">
                     <span className="composer-prompt-item-title">{persona.name}</span>

@@ -4,20 +4,53 @@
  * Author: Tanner
  */
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantPersona } from '@osmat/protocol';
+import { FakeNode, installFakeDocument, makeKeyEvent } from './a11y-sidebar-test-helpers';
+
+interface EffectSlot {
+  fn: () => void | (() => void);
+  deps?: unknown[];
+  cleanup?: () => void;
+}
 
 interface HookHarness {
   cursor: number;
   states: unknown[];
   refs: Array<{ current: unknown }>;
   memos: Array<{ value: unknown; deps?: unknown[] }>;
+  effects: Array<EffectSlot | undefined>;
+  pendingEffects: number[];
 }
 
 let activeHarness: HookHarness | null = null;
 
 function createHarness(): HookHarness {
-  return { cursor: 0, states: [], refs: [], memos: [] };
+  return { cursor: 0, states: [], refs: [], memos: [], effects: [], pendingEffects: [] };
+}
+
+function flushEffects(h: HookHarness): void {
+  const queue = h.pendingEffects.splice(0, h.pendingEffects.length);
+  for (const idx of queue) {
+    const slot = h.effects[idx];
+    if (!slot) continue;
+    if (slot.cleanup) {
+      slot.cleanup();
+      slot.cleanup = undefined;
+    }
+    const ret = slot.fn();
+    if (typeof ret === 'function') slot.cleanup = ret;
+  }
+}
+
+function unmountHarness(h: HookHarness): void {
+  h.pendingEffects.length = 0;
+  for (const slot of h.effects) {
+    if (slot?.cleanup) {
+      slot.cleanup();
+      slot.cleanup = undefined;
+    }
+  }
 }
 
 function depsChanged(prev?: unknown[], next?: unknown[]): boolean {
@@ -81,8 +114,25 @@ vi.mock('react', async () => {
       }
       return prev.value as T;
     },
-    useEffect() {
-      // No-op in headless element-tree state tests.
+    useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useEffect(fn, deps);
+      const idx = h.cursor++;
+      const prev = h.effects[idx];
+      if (!prev || deps === undefined || depsChanged(prev.deps, deps)) {
+        h.effects[idx] = { fn, deps, cleanup: prev?.cleanup };
+        h.pendingEffects.push(idx);
+      }
+    },
+    useLayoutEffect(fn: () => void | (() => void), deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useLayoutEffect(fn, deps);
+      const idx = h.cursor++;
+      const prev = h.effects[idx];
+      if (!prev || deps === undefined || depsChanged(prev.deps, deps)) {
+        h.effects[idx] = { fn, deps, cleanup: prev?.cleanup };
+        h.pendingEffects.push(idx);
+      }
     },
   };
 });
@@ -96,6 +146,7 @@ import {
   WelcomePersonaSelector,
 } from '../src/components/ComposerPersonaPicker';
 import { IconCheck } from '../src/components/Icons';
+import { consumeTopOverlayBack } from '../src/components/Primitives';
 import type { OsmatProductStore } from '../src/types/product';
 
 type AnyElement = ReactElement<Record<string, unknown>>;
@@ -368,5 +419,198 @@ describe('ComposerPersonaPicker selection & custom snapshot UI states', () => {
     expect(textContent(buttons[0]!)).toBe('Default');
     expect(buttons[0]!.props['aria-pressed']).toBe(true);
     expect(buttons[1]!.props['aria-pressed']).toBe(false);
+  });
+});
+
+describe('ComposerPersonaToolbarControl keyboard focus restoration', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function mountInteractivePicker(store: OsmatProductStore) {
+    const doc = installFakeDocument();
+    vi.stubGlobal('Element', FakeNode);
+
+    const wrapNode = new FakeNode('div', { class: 'composer-prompt-wrap' });
+    const triggerNode = new FakeNode('button', { class: 'composer-tool-btn' });
+    const popoverNode = new FakeNode('div', { class: 'composer-prompt-popover', 'data-composer-popover': 'persona-picker' });
+    const manageBtnNode = new FakeNode('button', { class: 'composer-prompt-scope-btn' });
+    const closeBtnNode = new FakeNode('button', { class: 'composer-prompt-icon-btn' });
+    const defaultOptNode = new FakeNode('button', { role: 'option', 'data-persona-option': 'default' });
+    const customOptNode = new FakeNode('button', { role: 'option', 'data-persona-option': 'custom' });
+    const reviewerOptNode = new FakeNode('button', { role: 'option', 'data-persona-option': 'p_reviewer' });
+
+    popoverNode.append(manageBtnNode, closeBtnNode, defaultOptNode, customOptNode, reviewerOptNode);
+    wrapNode.append(triggerNode);
+    doc.body.append(wrapNode);
+
+    const hookHarness = createHarness();
+    const controlHarness = createHarness();
+
+    const bindRef = (el: AnyElement | undefined, node: FakeNode | null) => {
+      const ref = el?.props.ref as { current: unknown } | ((v: unknown) => void) | undefined;
+      if (typeof ref === 'function') ref(node);
+      else if (ref && typeof ref === 'object') ref.current = node;
+    };
+
+    const renderAndFlush = () => {
+      const config = runWithHarness(hookHarness, () => useComposerPersonaControl({ store, isEn: true }));
+      flushEffects(hookHarness);
+      expect(config).toBeDefined();
+      const tree = runWithHarness(controlHarness, () => ComposerPersonaToolbarControl({ config: config! }));
+      const wrapEl = tree as AnyElement;
+      const triggerEl = collectElements(tree, (el) => el.type === 'button' && String(el.props.className ?? '').includes('composer-tool-btn'))[0];
+      const popoverEl = collectElements(tree, (el) => el.type === 'div' && el.props['data-composer-popover'] === 'persona-picker')[0];
+
+      bindRef(wrapEl, wrapNode);
+      bindRef(triggerEl, triggerNode);
+      if (popoverEl) {
+        if (!wrapNode.children.includes(popoverNode)) wrapNode.append(popoverNode);
+        bindRef(popoverEl, popoverNode);
+      } else {
+        // Run cleanup before detaching popover (mirrors React commit order) and simulate browser focus fallback to body if still inside.
+        flushEffects(controlHarness);
+        const idx = wrapNode.children.indexOf(popoverNode);
+        if (idx >= 0) wrapNode.children.splice(idx, 1);
+        if (popoverNode.contains(doc.activeElement)) {
+          doc.activeElement = doc.body;
+        }
+        return { config: config!, triggerEl: triggerEl!, popoverEl: null, options: [] as AnyElement[], closeBtnEl: undefined, manageBtnEl: undefined };
+      }
+
+      flushEffects(controlHarness);
+      const options = collectElements(tree, (el) => el.type === 'button' && el.props.role === 'option');
+      const closeBtnEl = collectElements(tree, (el) => el.type === 'button' && el.props['aria-label'] === 'Close persona picker')[0];
+      const manageBtnEl = collectElements(tree, (el) => el.type === 'button' && String(el.props.className ?? '').includes('composer-prompt-scope-btn'))[0];
+      return { config: config!, triggerEl: triggerEl!, popoverEl, options, closeBtnEl, manageBtnEl };
+    };
+
+    return {
+      doc,
+      triggerNode,
+      popoverNode,
+      manageBtnNode,
+      closeBtnNode,
+      defaultOptNode,
+      customOptNode,
+      reviewerOptNode,
+      renderAndFlush,
+      unmount: () => {
+        unmountHarness(controlHarness);
+        unmountHarness(hookHarness);
+      },
+    };
+  }
+
+  it('restores activeElement to trigger on Escape, option selection, close button, and overlay back', () => {
+    const store = makeStore({
+      activeSession: {
+        assistantId: undefined,
+        assistantInstruction: 'Legacy custom instructions',
+      },
+    });
+    const m = mountInteractivePicker(store);
+
+    // 1. Open via keyboard on trigger -> focus option -> Escape restores focus to trigger
+    let view = m.renderAndFlush();
+    m.triggerNode.focus();
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    expect(view.popoverEl).not.toBeNull();
+
+    m.reviewerOptNode.focus();
+    expect(m.doc.activeElement).toBe(m.reviewerOptNode);
+    const esc = makeKeyEvent('Escape');
+    m.doc.dispatchEvent('keydown', esc);
+    expect(esc.preventDefault).toHaveBeenCalled();
+    expect(esc.stopPropagation).toHaveBeenCalled();
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(m.doc.activeElement).toBe(m.triggerNode);
+
+    // 2. Re-open -> focus persona option -> Enter/click selects & restores focus to trigger
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    m.reviewerOptNode.focus();
+    const reviewerEl = view.options.find((o) => o.props['data-persona-option'] === 'p_reviewer')!;
+    (reviewerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(m.doc.activeElement).toBe(m.triggerNode);
+
+    // 3. Re-open -> focus custom snapshot option -> click closes & restores focus to trigger
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    m.customOptNode.focus();
+    const customEl = view.options.find((o) => o.props['data-persona-option'] === 'custom')!;
+    (customEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(m.doc.activeElement).toBe(m.triggerNode);
+
+    // 4. Re-open -> focus close button -> click closes & restores focus to trigger
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    m.closeBtnNode.focus();
+    (view.closeBtnEl!.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(m.doc.activeElement).toBe(m.triggerNode);
+
+    // 5. Re-open -> focus default option -> overlay back closes & restores focus to trigger
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    m.defaultOptNode.focus();
+    expect(consumeTopOverlayBack()).toBe(true);
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(m.doc.activeElement).toBe(m.triggerNode);
+
+    m.unmount();
+  });
+
+  it('does not steal focus on outside pointerdown or Manage navigation', () => {
+    const store = makeStore({ activeSession: {} });
+    const m = mountInteractivePicker(store);
+
+    // 1. Open -> focus inside popover -> outside pointerdown must NOT steal focus to trigger
+    let view = m.renderAndFlush();
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    expect(view.popoverEl).not.toBeNull();
+
+    m.reviewerOptNode.focus();
+    const outsideInput = new FakeNode('textarea');
+    m.doc.body.append(outsideInput);
+    const focusCallsBefore = m.triggerNode.focusCalls;
+    outsideInput.focus();
+    m.doc.dispatchEvent('pointerdown', { target: outsideInput });
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(m.doc.activeElement).toBe(outsideInput);
+    expect(m.triggerNode.focusCalls).toBe(focusCallsBefore);
+
+    // 2. Open -> focus inside popover -> pointerdown outside while activeElement is still inside popover
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    m.reviewerOptNode.focus();
+    const focusCallsBeforeEarly = m.triggerNode.focusCalls;
+    m.doc.dispatchEvent('pointerdown', { target: outsideInput });
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(m.triggerNode.focusCalls).toBe(focusCallsBeforeEarly);
+
+    // 3. Open -> focus Manage button -> click Manage must NOT yank focus back to trigger
+    (view.triggerEl.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    m.manageBtnNode.focus();
+    const focusCallsBeforeManage = m.triggerNode.focusCalls;
+    (view.manageBtnEl!.props.onClick as () => void)();
+    view = m.renderAndFlush();
+    expect(view.popoverEl).toBeNull();
+    expect(store.setActivePage).toHaveBeenCalledWith('prompts');
+    expect(m.triggerNode.focusCalls).toBe(focusCallsBeforeManage);
+
+    m.unmount();
   });
 });
