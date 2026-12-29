@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 优化远端快照对账守卫（`agentHubSnapshotGuard.ts`）在大历史会话下的时间复杂度：抽离无跨调用缓存的每调用临时索引子模块 `apps/web/src/state/agentHubSnapshotIndex.ts`，在 `agentHubEventCompare.ts` 导出纯函数 `getToolArgsSignature` 与 `getToolNameTokens` 并按次记忆化，将 `analyzeConfirmedEvents`、`snapshotConfirmsStreamingTail` 与 `collectEventMarkers` / `shouldRejectRegressiveBackgroundSnapshot` 中的嵌套线性扫描替换为基于 `Map`/`Set` 的按需索引查询，保持全部既有导出签名与 1-to-1 工具认领及轮次隔离语义不变，并补充回归与 2,000 条线性扩展测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
