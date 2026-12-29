@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复多模型并行对比破坏原生聊天滚动与流式流畅度的问题：将 `liveCompareRun` 接入 `useOsmatChatViewportStage` 的提交重置与流式帧回调，在 `DETAIL_SCROLL_SELECTOR` / `DETAIL_CLICK_SELECTOR` 补齐 `.compare-card-body` 与对比控制按钮（含 `.compare-fold-btn`），为 `.compare-group-shell` 与 `.compare-card` 补齐 `data-message-id` 并在展开/网格切换/折叠前通过 `keepAnchorPosition` 锁定阅读锚点；抽离 `React.memo(CompareCard)` 隔离兄弟卡重渲染并为流式卡片启用 `MarkdownView` 的 `isStreaming` 模式，在 `compareRunActions.ts` 增加按动画帧合并 `text_delta`/`thinking_delta`（终态/结构事件前同步刷盘、取消/切代立即清理）以及基于 `copyTextUniversal` + `createCopyFeedbackController` 的卸载清理。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
