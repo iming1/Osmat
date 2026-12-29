@@ -247,7 +247,7 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
             const subWaiting = !showArchived && sub.status.dotClass === 'waiting';
             return (
               <button
-                key={sub.key}
+                key={conversationSelectionKey(sub)}
                 type="button"
                 className={`ah-tree-subrow${subSelected ? ' selected' : ''}${subRunning ? ' is-running' : ''}${subWaiting ? ' is-waiting' : ''}`}
                 aria-current={subSelected ? 'page' : undefined}

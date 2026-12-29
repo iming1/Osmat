@@ -2,7 +2,7 @@ import type { PersistentChatSession } from '@osmat/protocol';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from './agenthubRemoteClient';
 import {
   deriveAgentHubSessionStatus, getAgentBrandMeta, normalizeAgentProviderId,
-  type AgentHubSidebarItem,
+  type AgentHubSidebarItem, type AgentHubSidebarSubItem,
 } from './agenthubSessionTree';
 import { subItemMatchesQuery } from './agenthubSubagentTree';
 import { normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
@@ -170,7 +170,7 @@ export function isSidebarScopeHydrating(params: {
   return selected.online && (params.loading || isRunnerHydrating(selected));
 }
 
-export function conversationSelectionKey(item: Conversation): string {
+export function conversationSelectionKey(item: Conversation | AgentHubSidebarSubItem): string {
   return item.kind !== 'local' && item.providerSessionId
     ? [item.runnerId, item.providerSessionId.toLowerCase()].join('/')
     : item.key;
