@@ -555,17 +555,25 @@ describe('DeclarativePluginSettingsForm screen reader accessibility', () => {
     },
   ];
 
-  it('toggles aria-pressed and localized field-specific aria-labels across multiple secret fields', () => {
+  it('updates localized field-specific action labels without contradictory aria-pressed across multiple secret fields', () => {
     const hEn = createHookHarness();
     const enProps = { pluginId: 'a11y-secret', fields: A11Y_FIELDS, isEn: true, onSave: () => true };
     let tree = renderFormTree(hEn, enProps);
 
+    const getSecretInput = (t: ReactElement, name: string) =>
+      findElement(t, (el) => el.type === 'input' && (el.props as { name?: string }).name === name);
+
     const apiReveal = findElement(tree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === 'Show API Key');
     const backupReveal = findElement(tree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === 'Show Backup Secret');
     const backupClear = findElement(tree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === 'Clear saved secret Backup Secret');
-    expect(apiReveal?.props).toMatchObject({ 'aria-pressed': false, children: 'Show' });
-    expect(backupReveal?.props).toMatchObject({ 'aria-pressed': false, children: 'Show' });
-    expect(backupClear?.props).toMatchObject({ 'aria-pressed': false, children: 'Clear saved secret' });
+    expect(apiReveal?.props).toMatchObject({ children: 'Show' });
+    expect((apiReveal?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect(backupReveal?.props).toMatchObject({ children: 'Show' });
+    expect((backupReveal?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect(backupClear?.props).toMatchObject({ children: 'Clear saved secret' });
+    expect((backupClear?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect((getSecretInput(tree, 'apiKey')?.props as { type?: string }).type).toBe('password');
+    expect((getSecretInput(tree, 'backupSecret')?.props as { disabled?: boolean }).disabled).toBe(false);
 
     // Toggle reveal on apiKey and clear on backupSecret
     (apiReveal!.props as { onClick: () => void }).onClick();
@@ -575,15 +583,22 @@ describe('DeclarativePluginSettingsForm screen reader accessibility', () => {
     const apiHide = findElement(tree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === 'Hide API Key');
     const backupStillShow = findElement(tree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === 'Show Backup Secret');
     const backupUndo = findElement(tree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === 'Undo clear Backup Secret');
-    expect(apiHide?.props).toMatchObject({ 'aria-pressed': true, children: 'Hide' });
-    expect(backupStillShow?.props).toMatchObject({ 'aria-pressed': false, children: 'Show' });
-    expect(backupUndo?.props).toMatchObject({ 'aria-pressed': true, children: 'Undo clear' });
+    expect(apiHide?.props).toMatchObject({ children: 'Hide' });
+    expect((apiHide?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect(backupStillShow?.props).toMatchObject({ children: 'Show' });
+    expect((backupStillShow?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect(backupUndo?.props).toMatchObject({ children: 'Undo clear' });
+    expect((backupUndo?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect((getSecretInput(tree, 'apiKey')?.props as { type?: string }).type).toBe('text');
+    expect((getSecretInput(tree, 'backupSecret')?.props as { disabled?: boolean }).disabled).toBe(true);
 
     // Toggle apiKey back to hidden
     (apiHide!.props as { onClick: () => void }).onClick();
     tree = renderFormTree(hEn, enProps);
     const apiShowAgain = findElement(tree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === 'Show API Key');
-    expect(apiShowAgain?.props).toMatchObject({ 'aria-pressed': false, children: 'Show' });
+    expect(apiShowAgain?.props).toMatchObject({ children: 'Show' });
+    expect((apiShowAgain?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect((getSecretInput(tree, 'apiKey')?.props as { type?: string }).type).toBe('password');
 
     // Chinese locale field-specific labels
     const hZh = createHookHarness();
@@ -592,21 +607,22 @@ describe('DeclarativePluginSettingsForm screen reader accessibility', () => {
     const zhApiReveal = findElement(zhTree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === '显示 API 密钥');
     const zhBackupReveal = findElement(zhTree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === '显示 备用密钥');
     const zhBackupClear = findElement(zhTree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === '清除已存凭据 备用密钥');
-    expect(zhApiReveal?.props).toMatchObject({ 'aria-pressed': false, children: '显示' });
-    expect(zhBackupReveal?.props).toMatchObject({ 'aria-pressed': false, children: '显示' });
-    expect(zhBackupClear?.props).toMatchObject({ 'aria-pressed': false, children: '清除已存凭据' });
+    expect(zhApiReveal?.props).toMatchObject({ children: '显示' });
+    expect((zhApiReveal?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect(zhBackupReveal?.props).toMatchObject({ children: '显示' });
+    expect((zhBackupReveal?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect(zhBackupClear?.props).toMatchObject({ children: '清除已存凭据' });
+    expect((zhBackupClear?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
 
     (zhApiReveal!.props as { onClick: () => void }).onClick();
     (zhBackupClear!.props as { onClick: () => void }).onClick();
     zhTree = renderFormTree(hZh, zhProps);
-    expect(findElement(zhTree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === '隐藏 API 密钥')?.props).toMatchObject({
-      'aria-pressed': true,
-      children: '隐藏',
-    });
-    expect(findElement(zhTree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === '撤销清除 备用密钥')?.props).toMatchObject({
-      'aria-pressed': true,
-      children: '撤销清除',
-    });
+    const zhApiHide = findElement(zhTree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === '隐藏 API 密钥');
+    const zhBackupUndo = findElement(zhTree, (el) => el.type === 'button' && (el.props as { 'aria-label'?: string })['aria-label'] === '撤销清除 备用密钥');
+    expect(zhApiHide?.props).toMatchObject({ children: '隐藏' });
+    expect((zhApiHide?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
+    expect(zhBackupUndo?.props).toMatchObject({ children: '撤销清除' });
+    expect((zhBackupUndo?.props as { 'aria-pressed'?: unknown })['aria-pressed']).toBeUndefined();
   });
 
   it('wires aria-describedby for descriptions and errors across non-boolean controls and clears error ID on edit', () => {

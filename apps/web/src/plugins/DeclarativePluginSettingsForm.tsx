@@ -383,7 +383,6 @@ export function DeclarativePluginSettingsForm({
                     type="button"
                     className="btn btn-compact btn-subtle"
                     disabled={isBusy}
-                    aria-pressed={isRevealed}
                     aria-label={`${revealText} ${label}`}
                     onClick={() =>
                       setRevealedSecrets((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
@@ -396,7 +395,6 @@ export function DeclarativePluginSettingsForm({
                       type="button"
                       className="btn btn-compact btn-subtle"
                       disabled={isBusy}
-                      aria-pressed={isCleared}
                       aria-label={`${clearText} ${label}`}
                       onClick={() => {
                         updateField(field.key, '');
