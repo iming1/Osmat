@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 更改 Windows 全局快捷键时，先注册候选组合键并保存配置，成功后再释放旧键。冲突、保存失败或关闭失败时保留原绑定；过期的按键消息不会触发窗口切换。
 - Windows 桌面端新增原生 Win32 全局唤起快捷键（`global_hotkey.rs`，基于独立后台线程 `HWND_MESSAGE` 与 `RegisterHotKey` + `MOD_NOREPEAT`）：支持 `--headless-tray` 托盘常驻、最小化或失焦态一键唤起并聚焦主窗，主窗已聚焦时按 `closeToTray` 配置释放回托盘或最小化，配置原子持久化至 `global-hotkey.json`，并在“设置 -> 桌面窗口与显示”新增 `DesktopHotkeySettingRow` 支持录制组合键、开关切换与热键冲突回滚提示（`--self-test-json`/`--self-test-out` 自动跳过注册）。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
