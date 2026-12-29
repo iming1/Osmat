@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Android 端后续对话（`POST /v1/runs/stream`）与工具目录快照（`GET /v1/tools?sessionId=...`）未继承已保存会话 `harnessMode` 与 `effort` 的问题：在 `OnDeviceToolCatalog` 新增 `resolveHarnessMode` 回退、`resolvePermissionPolicy` 与 `resolveEffort` 解析器（支持 `effort: ""` 单轮清空，且 `omo-guarded` 省略策略时推导 `"strict"` 而 `pi-sovereign` 保持 `"auto"` 以保留高危命令审批），并在落盘会话消息时持久化已解析的 `harnessMode`。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
