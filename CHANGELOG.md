@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `@osmat/harness` 多模型委派与 OMO-DAG Wave 2 切换时继承过期 `multimodal-context-firewall` 守卫的问题：在 `adaptive-router.ts` 新增纯函数 `reconcileDecisionForModel`（遵守 `diy.forcedGuards` 优先与 `modalitiesUnknown` 语义且保留其余决策字段），在 `runIsolatedDelegatedSubagent` 中按子代理实际模型重算决策，并在 `runAdaptiveAgentLoop` 的 Wave 2 模型切换路径通过 `applyWave2ModelTransition` 同步更新 `activeDecision`、`allowImages`、系统提示词与工具调用上下文并重投影 `messages`（视觉切纯文本时剥离图像、空文本注入 `IMAGE_OMITTED_PLACEHOLDER` 并拦截 `phone_screen_observe`/`desktop_inspect` 截图；纯文本切视觉时恢复图像透传），补充回归单元测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
