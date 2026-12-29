@@ -6,10 +6,11 @@ import { supportedReasoningEffort } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
-  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText, isWithinLocalImageBudget,
+  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText,
   resolveComposerGitBadgeState, resolveComposerWorkspaceInfo, resolveRemoteLaunchReservedSlashCommandIds,
   submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
+import { validateNativeRunPayload } from '../lib/composerAttachmentIntake';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { buildCleanRunnerWorkspaces, formatRemoteAgentDisplayName, normalizeReadableWorkspacePath, resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
@@ -368,15 +369,17 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   }
 
   const stopRun = () => void (isCurrentSessionCompareRunning ? store.abortCompareGroup?.() : store.abortRun());
-  const checkLocalImages = () => {
-    if (isWithinLocalImageBudget(attachedImages)) return true;
-    store.pushToast(isEn ? 'Use up to 5 MiB per image and 20 MiB in total.' : '本机图片每张不超过 5 MiB，合计不超过 20 MiB');
-    return false;
+  const checkNativePayload = (rawText: string) => {
+    const check = validateNativeRunPayload({
+      prompt: rawText, quotes: store.quotes, images: attachedImages, documents: attachedDocuments, isEn,
+    });
+    if (!check.ok) store.pushToast(check.errorMessage);
+    return check.ok;
   };
 
   const dispatchMidRunPrompt = (rawText: string, alternate = false, alreadyExpanded = false) => {
     imeGuard.reset();
-    if (!canSendIdle || !checkLocalImages()) return;
+    if (!canSendIdle || !checkNativePayload(rawText)) return;
     if (isCurrentSessionCompareRunning) {
       store.pushToast(isEn ? 'Finish the comparison before sending.' : '请等模型对比结束后再发送');
       return;
@@ -415,7 +418,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       setOpenMenu('workspace');
       return;
     }
-    if (!checkLocalImages()) return;
+    if (!checkNativePayload(rawText)) return;
     submitLocalOrComparePrompt({
       store, compareModelIds: compareTargets.modelIds, cleanedPrompt: alreadyExpanded ? rawText : compareTargets.cleanedPrompt,
       expandedPrompt: alreadyExpanded ? rawText : undefined,

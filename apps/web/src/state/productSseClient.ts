@@ -91,8 +91,9 @@ export interface StreamProductRunParams {
   truncateBeforeEntryId?: string; branchParentId?: string | null; executionPlane: ExecutionPlane;
   effort: ProductEffortLevel; generationParams?: ModelGenerationParams; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; signal: AbortSignal; onEvent: (event: NormalizedRunStreamEvent) => void;
-  onReplayGap?: OnReplayGapCallback; idleTimeoutMs?: number;
+  onResponseAccepted?: () => void; onReplayGap?: OnReplayGapCallback; idleTimeoutMs?: number;
 }
+export type SteerProductRunResult = boolean | 'payload_too_large' | undefined;
 export type { OnReplayGapCallback, ReplayGapInfo };
 
 let localPromptCache: SessionPromptCache | null = null;
@@ -542,6 +543,7 @@ async function consumeSseResponse(
 
 export async function streamProductRun(params: StreamProductRunParams): Promise<void> {
   if (params.connectionMode === 'browser-local') {
+    params.onResponseAccepted?.();
     const [memStore, skillReg] = await Promise.all([getStandaloneMemoryStore(), getStandaloneSkillsRegistry()]);
     const promptObj = await compileStandalonePrompt({
       sessionId: params.sessionId, modelId: params.modelId, strengthProfile: params.strengthProfile, harnessMode: params.harnessMode,
@@ -594,10 +596,25 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
   const headerSid = res.headers.get('x-osmat-session-id')?.trim() || params.sessionId;
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
-    try { const err = (await res.json()) as Record<string, unknown>; message = String(err.message ?? err.error ?? message); } catch { /* ignore */ }
-    params.onEvent({ type: 'run_error', runId: headerRunId || params.runId, sessionId: headerSid, turn: 0, message });
+    let code: string | undefined;
+    try {
+      const err = (await res.json()) as Record<string, unknown>;
+      message = String(err.message ?? err.error ?? message);
+      if (typeof err.code === 'string' && err.code.trim()) code = err.code.trim();
+      else if (typeof err.error === 'string' && err.error.trim()) code = err.error.trim();
+    } catch { /* ignore */ }
+    params.onEvent({
+      type: 'run_error',
+      runId: headerRunId || params.runId,
+      sessionId: headerSid,
+      turn: 0,
+      message,
+      ...(code ? { code } : {}),
+      statusCode: res.status,
+    });
     return;
   }
+  params.onResponseAccepted?.();
   let lastSeq = 0;
   let sawTerminal = false;
   let effectiveRunId = headerRunId;
@@ -649,7 +666,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
 
 export async function steerActiveProductRun(
   baseUrl: string, mode: ConnectionRuntimeMode, runId: string, text: string, images?: WireImageAttachment[], steerId?: string, documents?: WireDocumentAttachment[],
-): Promise<boolean | undefined> {
+): Promise<SteerProductRunResult> {
   if (mode !== 'server-hub' && mode !== 'android-standalone') return false;
   const url = `${baseUrl}/v1/runs/${encodeURIComponent(runId)}/steer`;
   try {
@@ -657,6 +674,7 @@ export async function steerActiveProductRun(
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(18_000),
       body: JSON.stringify({ message: text, images, ...(documents?.length ? { documents } : {}), steerId }),
     });
+    if (res.status === 413) return 'payload_too_large';
     return res.status >= 500 ? undefined : res.ok;
   } catch { return undefined; } // Delivery is unknown. Wait for the stream receipt instead of retrying.
 }

@@ -237,9 +237,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         if (activeSessionIdRef.current === initialSid) setActiveSessionId(sid);
       }
       if (deletedSessionIdsRef.current.has(sid)) return false;
-      acceptSubmittedInputs();
       if (!targetSessionId && activeSessionIdRef.current === sid) setActivePageState('chat');
       if (streamingRunRef.current) {
+        acceptSubmittedInputs();
         enqueuePrompt(fullPrompt, sid, useImages.length > 0 ? useImages : undefined, useDocs.length > 0 ? useDocs : undefined);
         pushToast(getActiveStoreMessages().toastReplyQueuedNext);
         return true;
@@ -390,6 +390,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
+        onResponseAccepted: () => {
+          if (myEpoch === runEpochRef.current) acceptSubmittedInputs();
+        },
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
           connectionMode, captureRunPage,
           resolveBaseUrl: () => getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, ''),
@@ -648,10 +651,17 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const epoch = runEpochRef.current;
     const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
     const work = (async (): Promise<boolean> => {
-      const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id, docs);
+      const outcome = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id, docs);
       if (epoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sid)) return false;
       const matchesPending = (entry: QueuedFollowUpItem) => entry.id === pending.id && entry.steerRunId === cur.runId;
-      if (ok !== false || !queuedBySessionRef.current[sid]?.some(matchesPending)) {
+      if (outcome === 'payload_too_large') {
+        const remaining = (queuedBySessionRef.current[sid] ?? []).filter((entry) => !matchesPending(entry));
+        queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: remaining };
+        setQueuedBySession(queuedBySessionRef.current);
+        pushToast(getActiveStoreMessages().toastPayloadTooLarge);
+        return false;
+      }
+      if (outcome !== false || !queuedBySessionRef.current[sid]?.some(matchesPending)) {
         opts?.onAccepted?.();
         return true;
       }

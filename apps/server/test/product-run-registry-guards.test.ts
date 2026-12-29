@@ -499,4 +499,33 @@ describe('ProductRunRegistry controller-identity guards and immutable replay', (
       sub.unsubscribe();
     }
   });
+
+  it('counts steer document base64 payloads against MAX_RUN_BODY_BYTES and rejects overflow with 413 payload_too_large', () => {
+    const registry = new ProductRunRegistry();
+    const ctrl = registry.registerRun('run_steer_doc_budget', 'sess_steer_doc');
+    ctrl.acceptsSteerImages = true;
+
+    const tenMiBBase64 = 'A'.repeat(14 * 1024 * 1024);
+    const first = registry.enqueueSteer(ctrl.runId, {
+      role: 'user',
+      content: 'first steer with PDF',
+      documents: [{ mediaType: 'application/pdf', name: 'a.pdf', dataBase64: tenMiBBase64 }],
+    });
+    expect(first).toEqual({ queuedCount: 1, sessionId: 'sess_steer_doc' });
+
+    const second = registry.enqueueSteer(ctrl.runId, {
+      role: 'user',
+      content: 'second steer with PDF',
+      documents: [{ mediaType: 'application/pdf', name: 'b.pdf', dataBase64: tenMiBBase64 }],
+    });
+    expect(second).toEqual({ queuedCount: 2, sessionId: 'sess_steer_doc' });
+
+    const third = registry.enqueueSteer(ctrl.runId, {
+      role: 'user',
+      content: 'third steer pushes queue over 32 MiB',
+      documents: [{ mediaType: 'application/pdf', name: 'c.pdf', dataBase64: tenMiBBase64 }],
+    });
+    expect(third).toEqual({ error: 'payload_too_large', status: 413 });
+    expect(ctrl.steerQueue).toHaveLength(2);
+  });
 });
