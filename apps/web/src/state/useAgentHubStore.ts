@@ -35,7 +35,7 @@ import {
   resolveActiveEventsOwnerKey, setActiveRemoteCacheKey, setCachedRemoteSessionEvents, syncActiveEventsRefs,
 } from './agentHubPreload';
 import {
-  applyHistoryRetryDecision, canReadPureLocalHistory, hasLoadedHistory, reconcileHistoryRefresh,
+  applyHistoryRetryDecision, cancelPendingHistoryOnAuthPause, canReadPureLocalHistory, hasLoadedHistory, reconcileHistoryRefresh,
   readRemoteHistory, settleHistoryFailure, resolveActiveContextUsage, resolveActiveFoldedTranscript, resolveBackgroundHistoryGate,
   resolveFailedHistoryRetry, resolveLoadedHistoryRetry, resolvePreloadedAdoption, shouldPreferLocalBackgroundPoll,
   type HistoryRetryDecision,
@@ -44,7 +44,7 @@ import { createTimerBag } from './ephemeralStores';
 import { verifiedLocalDeviceId } from '../lib/agenthubRunnerLabels';
 import { canReadLocalRunner, createSnapshotRequestRunner, resolveVerifiedLocalDeviceProof, type VerifiedLocalDeviceProof } from './agentHubSnapshot';
 import { resolveGatewaySnapshotFeedback } from './agentHubGatewayFeedback';
-import { createAuthPauseGuard, startAuthGuardedInterval, startAuthGuardedPoller } from '../lib/remoteStreamGuard';
+import { createAuthPauseGuard, startAuthGuardedInterval, startAuthGuardedPoller, subscribeAuthUnpause } from '../lib/remoteStreamGuard';
 import { bindRateLimitCooldown, createRateLimitCooldownTracker, resolveRateLimitedPollDelayMs, syncRateLimitFromFeedback } from '../lib/rateLimitCooldown';
 import { createRunnerHelloTracker } from './agentHubHelloTracker';
 import { hydrateRunnersHello, selectRunnersNeedingHello } from './agentHubRunnerHello';
@@ -91,7 +91,7 @@ export function useAgentHubStore(params: {
     connectionEpochRef.current += 1;
     helloEpochRef.current += 1;
     snapshotRunner.current.abort();
-    authGuardRef.current.setPaused(false);
+    authGuardRef.current.setPaused(false, { silent: true });
     resetRemoteStreamAuthBlocks();
     rateLimitRef.current.clear();
     clearAgentHubInsightsCache();
@@ -182,10 +182,10 @@ export function useAgentHubStore(params: {
   onToastRef.current = onToast;
 
   const pauseAuth = useCallback(() => {
-    authGuardRef.current.setPaused(true);
-    if (pendingHistoryRetryRef.current.key) {
-      timersRef.current.cancel(`pending-hist:${pendingHistoryRetryRef.current.key}`);
-    }
+    cancelPendingHistoryOnAuthPause({
+      authGuard: authGuardRef.current, pendingHistoryRetryRef, timers: timersRef.current,
+      hasActiveRequest: historyRequest.current !== null, activeEvents: activeEventsRef.current, setHistoryState,
+    });
   }, []);
   const recordRateLimit = useCallback((retryAfterMs?: number) => {
     bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
@@ -237,7 +237,7 @@ export function useAgentHubStore(params: {
     setLastSyncedAt(null);
     setLoading(false);
     setError('');
-    authGuardRef.current.setPaused(false);
+    authGuardRef.current.setPaused(false, { silent: true });
     resetRemoteStreamAuthBlocks();
     rateLimitRef.current.clear();
     setRunners([]);
@@ -296,7 +296,7 @@ export function useAgentHubStore(params: {
         const wasAuthPaused = authGuardRef.current.isPaused();
         syncRateLimitFromFeedback(rateLimitRef.current, endpointKey, feedback);
         if (feedback.authError) {
-          authGuardRef.current.setPaused(true);
+          pauseAuth();
         } else if (!offline && !pending) {
           authGuardRef.current.setPaused(false);
         }
@@ -365,7 +365,7 @@ export function useAgentHubStore(params: {
         void hydrateRunnerHello(needHelloIds, forceHello, pending || offline);
       }
     }, () => setLoading(false), platformTenantScopeRef.current);
-  }, [endpointKey, hydrateRunnerHello, resetConnection, writeCache]);
+  }, [endpointKey, hydrateRunnerHello, pauseAuth, resetConnection, writeCache]);
 
   const applyBindings = useCallback((updates: Parameters<typeof applyBindingUpdatesToSessions>[1], observedAtMs?: number) => {
     setSessions((prev) => {
@@ -555,7 +555,7 @@ export function useAgentHubStore(params: {
 
   useEffect(() => {
     if (!configured || !network.online) return;
-    return authGuardRef.current.bindTokenReady(() => {
+    return subscribeAuthUnpause(authGuardRef.current, () => {
       backoffAttemptRef.current = 0;
       rateLimitRef.current.clear();
       void refreshSnapshot({ silent: true, forceHello: true });
