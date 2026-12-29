@@ -9,6 +9,7 @@
 import type { RemoteEvent } from '@xiaoran7/agenthub-remote-core/fold';
 import { promptWithFiles, restorePromptImages, sentImages } from './remotePromptImages';
 import { codexDisplayItem } from '../lib/codexTranscript';
+import { isCommittedRemoteReceiptStatus } from '../lib/remoteFollowUps';
 import { preserveFinishedCodexTurn, sameProviderSessionId, sanitizeSessionTitle } from '../lib/agenthubSessionTree';
 import {
   isActiveSessionState,
@@ -292,7 +293,7 @@ function matchOptimisticPrompts(
     if (opt.status === 'failed' && opt.errorCode !== 'command_outcome_unknown' && opt.errorCode !== 'indeterminate') continue;
     const normOpt = normalizeOptimisticMatchText(promptWithFiles(opt.rawText ?? opt.text, opt.attachments));
     const receipt = opt.clientCmdId ? commands?.find(({ command }) => command.client_cmd_id === opt.clientCmdId)?.receipt : null;
-    const turnId = receipt?.status === 'accepted' ? receipt.result?.turn?.id ?? opt.turnId : opt.turnId;
+    const turnId = isCommittedRemoteReceiptStatus(receipt?.status) ? receipt?.result?.turn?.id ?? opt.turnId : opt.turnId;
     if (turnId && interruptedTurns?.has(turnId) && !opt.expectedTurnId && opt.status !== 'failed') {
       reconciled.set(opt.id, null);
       continue;

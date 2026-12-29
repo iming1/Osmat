@@ -33,11 +33,19 @@ import type { QuotedSnippet } from '../types/product';
 import { readSessionDraft, useDraftPersistence, writeSessionDraft } from '../utils/experienceContinuity';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
+import {
+  clearPendingRemoteSubmitDraft,
+  matchRetryDraftClear,
+  migrateRemoteSessionQuotes,
+  readRemoteSessionQuotes,
+  recordFailedRemoteSubmitDraft,
+  removeMatchingAttachments,
+  writeRemoteSessionQuotes,
+} from '../lib/remoteComposerDraftHandoff';
 import { AgentHubComposer, type AgentHubComposerSubmitPayload } from './AgentHubComposer';
 import { ComposerQuotesTray } from './ComposerAuxiliaryBars';
 
-const MAX_REMOTE_QUOTE_SCOPES = 24;
-const remoteQuotesByScope = new Map<string, QuotedSnippet[]>();
+export { migrateRemoteSessionQuotes, readRemoteSessionQuotes, writeRemoteSessionQuotes };
 
 interface ActiveDockHandle {
   flush: () => void;
@@ -59,35 +67,7 @@ export function getActiveComposerDockHandoff(
   return handle ? { flush: handle.flush, markMigrated: handle.markMigrated } : null;
 }
 
-export function readRemoteSessionQuotes(scopeKey: string): QuotedSnippet[] {
-  return remoteQuotesByScope.get(scopeKey) ?? [];
-}
-
-export function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void {
-  if (next.length === 0) {
-    remoteQuotesByScope.delete(scopeKey);
-    return;
-  }
-  if (!remoteQuotesByScope.has(scopeKey) && remoteQuotesByScope.size >= MAX_REMOTE_QUOTE_SCOPES) {
-    const oldestKey = remoteQuotesByScope.keys().next().value;
-    if (oldestKey !== undefined) remoteQuotesByScope.delete(oldestKey);
-  }
-  remoteQuotesByScope.set(scopeKey, next);
-}
-
-export function migrateRemoteSessionQuotes(fromScopeKey: string, toScopeKey: string, overwriteIfPresent = false): boolean {
-  if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey) return false;
-  const source = remoteQuotesByScope.get(fromScopeKey);
-  if (!source || source.length === 0) return false;
-  const target = remoteQuotesByScope.get(toScopeKey);
-  if (target && target.length > 0 && !overwriteIfPresent) return false;
-  remoteQuotesByScope.delete(fromScopeKey);
-  writeRemoteSessionQuotes(toScopeKey, source);
-  return true;
-}
-
 registerPlatformTenantCacheResetHook(() => {
-  remoteQuotesByScope.clear();
   inFlightSubmittedDraftByScope.clear();
 });
 
@@ -129,24 +109,6 @@ export interface ComposerDraftHandoff {
     submittedAttachments?: readonly OptimisticRemoteAttachment[],
   ) => void;
   addQuote?: (label: string, text: string) => void;
-}
-
-function isSameAttachment(a: OptimisticRemoteAttachment, b: OptimisticRemoteAttachment): boolean {
-  return a === b || (a.name === b.name && a.media_type === b.media_type && a.encoding === b.encoding && a.data === b.data);
-}
-
-function removeMatchingAttachments(
-  staged: OptimisticRemoteAttachment[],
-  retried: readonly OptimisticRemoteAttachment[],
-): OptimisticRemoteAttachment[] {
-  const remaining = [...retried];
-  const next = staged.filter((file) => {
-    const idx = remaining.findIndex((target) => isSameAttachment(file, target));
-    if (idx < 0) return true;
-    remaining.splice(idx, 1);
-    return false;
-  });
-  return next.length === staged.length ? staged : next;
 }
 
 export interface AgentHubComposerDockProps {
@@ -437,12 +399,24 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         submittedAttachments?: readonly OptimisticRemoteAttachment[],
       ) => {
         if (!expectedScopeKey || expectedScopeKey !== activeDraftScopeKey) return;
-        const expected = submittedText.trim();
-        if (expected && draftRef.current.trim() === expected) {
+        const match = matchRetryDraftClear(sessionScopeKey, submittedText, draftRef.current, quotesRef.current);
+        if (match.quoteIdsToRemove.length > 0) {
+          const removeSet = new Set(match.quoteIdsToRemove);
+          const remaining = readRemoteSessionQuotes(sessionScopeKey).filter((q) => !removeSet.has(q.id));
+          writeRemoteSessionQuotes(sessionScopeKey, remaining);
+          quotesRef.current = remaining;
+          setQuoteState({ scopeKey: sessionScopeKey, items: remaining });
+        }
+        if (match.clearDraft) {
+          const matchedRaw = match.matchedRawDraft ?? draftRef.current;
           draftRef.current = '';
           persistedDraftRef.current = '';
           setPromptDraft('');
-          if (readSessionDraft(sessionScopeKey).trim() === expected) writeSessionDraft(sessionScopeKey, '');
+          clearScopedSessionDraft({ runnerId: session.runnerId, hubSessionId: session.hubSessionId }, draftScope, matchedRaw);
+          const storedDraft = readSessionDraft(sessionScopeKey);
+          if (storedDraft.trim() === matchedRaw.trim() || storedDraft.trim() === submittedText.trim()) {
+            writeSessionDraft(sessionScopeKey, '');
+          }
           clearSharedDraft();
         }
         if (submittedAttachments?.length) {
@@ -452,7 +426,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       addQuote,
     };
     return () => { draftHandoffRef.current = null; };
-  }, [activeDraftScopeKey, addQuote, clearSharedDraft, draftHandoffRef, flushDraftNow, markDraftMigrated, queue, sessionScopeKey]);
+  }, [activeDraftScopeKey, addQuote, clearSharedDraft, draftHandoffRef, draftScope, flushDraftNow, markDraftMigrated, queue, session.hubSessionId, session.runnerId, sessionScopeKey]);
 
   const handleComposerSubmit = useCallback(
     async (payload: AgentHubComposerSubmitPayload, shouldQueue = true, wasSlashCommand = false) => {
@@ -538,6 +512,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         inFlightSubmittedDraftByScope.delete(capturedScopeKey);
       }
       if (!accepted) {
+        recordFailedRemoteSubmitDraft(capturedScopeKey, mergedPrompt, original, currentQuotes);
         const deterministicNonDelivery = defer
           ? enqueueOutcome !== 'indeterminate'
           : directOutcome !== 'failed_optimistic' || !hasDirectPromptCmdId(session.runnerId, session.hubSessionId);
@@ -546,6 +521,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         }
         return;
       }
+      clearPendingRemoteSubmitDraft(capturedScopeKey, mergedPrompt);
       if (defer) triggerTactileFeedback('confirm');
       const submittedIds = currentQuotes.length > 0 ? new Set(currentQuotes.map((q) => q.id)) : null;
       if (submittedIds) {
