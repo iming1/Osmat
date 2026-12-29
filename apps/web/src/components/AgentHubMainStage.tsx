@@ -29,7 +29,7 @@ import { resolveHubApiUrl } from '../state/productApiClient';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
 import { isFocusedTextareaIn, useMobileComposerFold } from '../utils/useMobileComposerFold';
 import type { AgentHubComposerSubmitPayload } from './AgentHubComposer';
-import { AgentHubComposerDock, type ComposerDraftHandoff } from './AgentHubComposerDock';
+import { AgentHubComposerDock, type ComposerDraftHandoff, type RemoteDispatchOutcome } from './AgentHubComposerDock';
 import { AgentHubSwarmPanel } from './AgentHubSwarmPanel';
 import { AgentHubApprovalCard } from './AgentHubApprovalCard';
 import { AgentHubQuestionCard } from './AgentHubQuestionCard';
@@ -270,11 +270,12 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   };
 
   const dispatchPayload = useCallback(
-    async (payload: AgentHubComposerSubmitPayload, steer = false): Promise<boolean | 'failed_optimistic'> => {
+    async (payload: AgentHubComposerSubmitPayload, steer = false): Promise<RemoteDispatchOutcome> => {
       const { agentHub: hub, currentTurnId, desktopOccupied: occupied, releasing: isReleasing } = latestActionRef.current;
       if (occupied || isReleasing) return false;
       setSubmission(count => count + 1);
       let optimisticFailed = false;
+      let failedOptimisticId: string | undefined;
       const accepted = await hub.sendOptimisticPrompt(payload.prompt, {
         acquireControl: !steer,
         expectedTurnId: steer ? currentTurnId ?? undefined : undefined,
@@ -282,9 +283,16 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
         permissionMode: payload.permissionMode,
         effort: payload.effort,
         attachments: payload.attachments,
-        onOptimisticFailed: () => { optimisticFailed = true; },
+        onOptimisticFailed: (optId) => {
+          optimisticFailed = true;
+          failedOptimisticId = optId;
+        },
       });
-      return accepted ? true : optimisticFailed ? 'failed_optimistic' : false;
+      if (accepted) return true;
+      if (!optimisticFailed) return false;
+      return failedOptimisticId
+        ? { status: 'failed_optimistic', optimisticId: failedOptimisticId }
+        : 'failed_optimistic';
     },
     [],
   );
@@ -302,7 +310,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     const attachments = optItem?.optimisticAttachments;
     void hub.retryOptimisticPrompt(optId).then((accepted) => {
       if (accepted && (promptText || attachments?.length)) {
-        composerDraftHandoffRef.current?.clearIfMatches?.(promptText, originScopeKey, attachments);
+        composerDraftHandoffRef.current?.clearIfMatches?.(promptText, originScopeKey, attachments, optId);
       }
     });
   }, []);

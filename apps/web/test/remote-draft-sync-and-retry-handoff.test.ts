@@ -111,7 +111,16 @@ import {
   replayUserSlots,
 } from '../src/lib/remoteFollowUps';
 import { clearPlatformTenantCaches } from '../src/lib/platformCacheReset';
-import { mergeOptimisticTranscript, type OptimisticRemotePrompt } from '../src/state/agentHubFsm';
+import {
+  matchRetryDraftClear,
+  rebindPendingRemoteSubmitDraft,
+  recordFailedRemoteSubmitDraft,
+} from '../src/lib/remoteComposerDraftHandoff';
+import {
+  mergeOptimisticTranscript,
+  type OptimisticRemoteAttachment,
+  type OptimisticRemotePrompt,
+} from '../src/state/agentHubFsm';
 import {
   buildDraftStorageKey,
   buildSessionDraftScopeKey,
@@ -121,6 +130,7 @@ import {
 } from '../src/state/useSharedDraft';
 import { readSessionDraft, writeSessionDraft } from '../src/utils/experienceContinuity';
 import { AgentHubComposer, type AgentHubComposerSubmitPayload } from '../src/components/AgentHubComposer';
+import { ComposerQuotesTray } from '../src/components/ComposerAuxiliaryBars';
 import {
   AgentHubComposerDock,
   readRemoteSessionQuotes,
@@ -227,10 +237,12 @@ function createDockHarness() {
       }
     }
     let composerProps: Record<string, unknown> | null = null;
+    let quotesTrayProps: Record<string, unknown> | null = null;
     walk(tree, (el) => {
       if (el.type === AgentHubComposer) composerProps = el.props;
+      if (el.type === ComposerQuotesTray) quotesTrayProps = el.props;
     });
-    return { composerProps };
+    return { composerProps, quotesTrayProps };
   };
   const unmount = () => {
     for (const eff of h.effects) eff.cleanup?.();
@@ -535,6 +547,137 @@ describe('AgentHubComposerDock retry draft & quote clearing', () => {
     expect(readSessionDraft(scopeKey)).toBe('brand new draft');
     expect(readRemoteSessionQuotes(scopeKey).map((q) => q.text)).toEqual(['new snippet']);
     expect(sharedDraftClearSpy).not.toHaveBeenCalled();
+    harness.unmount();
+  });
+
+  it('keeps distinct failed attempts with identical formatted text isolated by attemptId, quote IDs, and attachments', () => {
+    const scopeKey = 'remote::dev_1::hub_dup';
+    const quoteA = { id: 'quote-A', label: 'note.md', text: 'same snippet' };
+    const quoteB = { id: 'quote-B', label: 'note.md', text: 'same snippet' };
+    const attA: OptimisticRemoteAttachment = {
+      name: 'a.png', media_type: 'image/png', encoding: 'base64', data: 'QUFB',
+    };
+    const attB: OptimisticRemoteAttachment = {
+      name: 'b.png', media_type: 'image/png', encoding: 'base64', data: 'QkJC',
+    };
+    const formatted = formatQuotedPrompt('summarize', [quoteA]);
+    expect(formatQuotedPrompt('summarize', [quoteB])).toBe(formatted);
+
+    // 1. Exact attemptId binding (with rebind on retry-failure)
+    recordFailedRemoteSubmitDraft(scopeKey, formatted, 'summarize', [quoteA], {
+      attemptId: 'opt_A', attachments: [attA],
+    });
+    recordFailedRemoteSubmitDraft(scopeKey, formatted, 'summarize', [quoteB], {
+      attemptId: 'opt_B', attachments: [attB],
+    });
+    rebindPendingRemoteSubmitDraft('opt_A', 'opt_A2');
+
+    const retryOldA = matchRetryDraftClear(scopeKey, formatted, 'summarize', [quoteB], {
+      attemptId: 'opt_A2', submittedAttachments: [attA], currentAttachments: [attB],
+    });
+    expect(retryOldA).toEqual({ clearDraft: false, matchedRawDraft: null, quoteIdsToRemove: [] });
+
+    const retryB = matchRetryDraftClear(scopeKey, formatted, 'summarize', [quoteB], {
+      attemptId: 'opt_B', submittedAttachments: [attB], currentAttachments: [attB],
+    });
+    expect(retryB).toEqual({
+      clearDraft: true, matchedRawDraft: 'summarize', quoteIdsToRemove: ['quote-B'],
+    });
+
+    // 2. Without attemptId: disambiguate by attachment identity, never overwrite A with B
+    recordFailedRemoteSubmitDraft(scopeKey, formatted, 'summarize', [quoteA], { attachments: [attA] });
+    recordFailedRemoteSubmitDraft(scopeKey, formatted, 'summarize', [quoteB], { attachments: [attB] });
+
+    const retryANoId = matchRetryDraftClear(scopeKey, formatted, 'summarize', [quoteB], {
+      submittedAttachments: [attA], currentAttachments: [attB],
+    });
+    expect(retryANoId).toEqual({ clearDraft: false, matchedRawDraft: null, quoteIdsToRemove: [] });
+
+    const retryBNoId = matchRetryDraftClear(scopeKey, formatted, 'summarize', [quoteB], {
+      submittedAttachments: [attB], currentAttachments: [attB],
+    });
+    expect(retryBNoId).toEqual({
+      clearDraft: true, matchedRawDraft: 'summarize', quoteIdsToRemove: ['quote-B'],
+    });
+
+    // 3. Ambiguous double failure (same formatted text, different quote IDs, no attemptId/attachments) -> do not clear
+    recordFailedRemoteSubmitDraft(scopeKey, formatted, 'summarize', [quoteA]);
+    recordFailedRemoteSubmitDraft(scopeKey, formatted, 'summarize', [quoteB]);
+    const ambiguous = matchRetryDraftClear(scopeKey, formatted, 'summarize', [quoteB]);
+    expect(ambiguous).toEqual({ clearDraft: false, matchedRawDraft: null, quoteIdsToRemove: [] });
+  });
+
+  it('preserves newer draft, quote-B, and attachment-B in composer dock when retrying older identical-text failed submit A', async () => {
+    installFakeDom();
+    const session = makeRemoteSession({ hubSessionId: 'hub_dup_dock' });
+    const scopeKey = buildSessionDraftScopeKey(session);
+    const quoteA = { id: 'quote-A', label: 'note.md', text: 'same snippet' };
+    const attA: OptimisticRemoteAttachment = {
+      name: 'a.png', media_type: 'image/png', encoding: 'base64', data: 'QUFB',
+    };
+    const attB: OptimisticRemoteAttachment = {
+      name: 'b.png', media_type: 'image/png', encoding: 'base64', data: 'QkJC',
+    };
+
+    writeSessionDraft(scopeKey, 'summarize');
+    writeRemoteSessionQuotes(scopeKey, [quoteA]);
+
+    const handoffRef: { current: ComposerDraftHandoff | null } = { current: null };
+    const dispatched: AgentHubComposerSubmitPayload[] = [];
+    const failedIds = ['opt_A', 'opt_B'];
+    const onDispatchPayload = vi.fn(async (payload: AgentHubComposerSubmitPayload) => {
+      dispatched.push(payload);
+      return { status: 'failed_optimistic' as const, optimisticId: failedIds.shift() };
+    });
+
+    const harness = createDockHarness();
+    const props = makeDockProps(session, handoffRef, onDispatchPayload);
+    let stagedAttachments: OptimisticRemoteAttachment[] = [attA];
+    props.queue.attachments = stagedAttachments;
+    props.queue.setAttachments = vi.fn((updater) => {
+      stagedAttachments = typeof updater === 'function' ? updater(stagedAttachments) : updater;
+      props.queue.attachments = stagedAttachments;
+    });
+
+    // Attempt A fails
+    const first = harness.render(props);
+    await (first.composerProps!.onSubmitPrompt as (p: AgentHubComposerSubmitPayload) => Promise<void>)({
+      prompt: 'summarize',
+      attachments: [attA],
+    });
+
+    // Replace quote-A -> new quote-B (same text, different ID) and attA -> attB, then Attempt B fails
+    (first.quotesTrayProps!.onRemove as (id: string) => void)('quote-A');
+    handoffRef.current!.addQuote!('note.md', 'same snippet');
+    const quoteBId = readRemoteSessionQuotes(scopeKey)[0]!.id;
+    expect(quoteBId).not.toBe('quote-A');
+    stagedAttachments = [attB];
+    props.queue.attachments = stagedAttachments;
+    const second = harness.render(props);
+    await (second.composerProps!.onSubmitPrompt as (p: AgentHubComposerSubmitPayload) => Promise<void>)({
+      prompt: 'summarize',
+      attachments: [attB],
+    });
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[0]!.prompt).toBe(dispatched[1]!.prompt);
+
+    // Retry old A -> must NOT clear draft 'summarize', quoteB, or attB
+    handoffRef.current!.clearIfMatches!(dispatched[0]!.prompt, scopeKey, [attA], 'opt_A');
+    const afterRetryA = harness.render(props);
+    expect(afterRetryA.composerProps!.promptDraft).toBe('summarize');
+    expect(readSessionDraft(scopeKey)).toBe('summarize');
+    expect(readRemoteSessionQuotes(scopeKey).map((q) => q.id)).toEqual([quoteBId]);
+    expect(stagedAttachments).toEqual([attB]);
+    expect(sharedDraftClearSpy).not.toHaveBeenCalled();
+
+    // Retry B -> clears draft 'summarize', quoteB, and attB
+    handoffRef.current!.clearIfMatches!(dispatched[1]!.prompt, scopeKey, [attB], 'opt_B');
+    const afterRetryB = harness.render(props);
+    expect(afterRetryB.composerProps!.promptDraft).toBe('');
+    expect(readSessionDraft(scopeKey)).toBe('');
+    expect(readRemoteSessionQuotes(scopeKey)).toEqual([]);
+    expect(stagedAttachments).toEqual([]);
+    expect(sharedDraftClearSpy).toHaveBeenCalledTimes(1);
     harness.unmount();
   });
 });

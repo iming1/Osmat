@@ -16,9 +16,28 @@ const MAX_PENDING_RETRIES_PER_SCOPE = 8;
 const remoteQuotesByScope = new Map<string, QuotedSnippet[]>();
 
 export interface PendingRetryDraftSignature {
+  attemptId?: string;
   submittedPrompt: string;
   rawDraft: string;
   quoteIds: readonly string[];
+  attachmentKeys: readonly string[];
+}
+
+export interface RecordFailedRemoteSubmitOptions {
+  attemptId?: string;
+  attachments?: readonly OptimisticRemoteAttachment[];
+}
+
+export interface ClearPendingRemoteSubmitOptions {
+  attemptId?: string;
+  quoteIds?: readonly string[];
+  attachments?: readonly OptimisticRemoteAttachment[];
+}
+
+export interface MatchRetryDraftClearOptions {
+  attemptId?: string;
+  submittedAttachments?: readonly OptimisticRemoteAttachment[];
+  currentAttachments?: readonly OptimisticRemoteAttachment[];
 }
 
 export interface RetryDraftClearMatch {
@@ -28,6 +47,81 @@ export interface RetryDraftClearMatch {
 }
 
 const pendingRetryDraftsByScope = new Map<string, PendingRetryDraftSignature[]>();
+
+const NO_RETRY_CLEAR: RetryDraftClearMatch = {
+  clearDraft: false,
+  matchedRawDraft: null,
+  quoteIdsToRemove: [],
+};
+
+function attachmentSignature(file: OptimisticRemoteAttachment): string {
+  return `${file.name}\0${file.media_type}\0${file.encoding}\0${file.data}`;
+}
+
+function toAttachmentKeys(attachments?: readonly OptimisticRemoteAttachment[]): string[] {
+  if (!attachments || attachments.length === 0) return [];
+  return attachments.map(attachmentSignature).sort();
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((item, idx) => item === right[idx]);
+}
+
+function hasAllMultisetItems(required: readonly string[], available: readonly string[]): boolean {
+  if (required.length === 0) return true;
+  if (available.length < required.length) return false;
+  const counts = new Map<string, number>();
+  for (const item of available) counts.set(item, (counts.get(item) ?? 0) + 1);
+  for (const item of required) {
+    const count = counts.get(item) ?? 0;
+    if (count <= 0) return false;
+    counts.set(item, count - 1);
+  }
+  return true;
+}
+
+function areAttachmentsCompatible(
+  requiredKeys: readonly string[],
+  currentAttachments?: readonly OptimisticRemoteAttachment[],
+): boolean {
+  if (currentAttachments === undefined) return true;
+  if (requiredKeys.length === 0) return currentAttachments.length === 0;
+  return hasAllMultisetItems(requiredKeys, toAttachmentKeys(currentAttachments));
+}
+
+function removePendingAt(scopeKey: string, pending: readonly PendingRetryDraftSignature[], index: number): void {
+  const remaining = pending.filter((_, i) => i !== index);
+  if (remaining.length === 0) {
+    pendingRetryDraftsByScope.delete(scopeKey);
+  } else {
+    pendingRetryDraftsByScope.set(scopeKey, remaining);
+  }
+}
+
+function buildMatchFromCandidate(
+  candidate: PendingRetryDraftSignature,
+  currentDraft: string,
+  currentQuotes: readonly QuotedSnippet[],
+  currentAttachments?: readonly OptimisticRemoteAttachment[],
+): RetryDraftClearMatch {
+  const currentQuoteIds = new Set(currentQuotes.map((q) => q.id));
+  const quoteIdsToRemove = candidate.quoteIds.filter((id) => currentQuoteIds.has(id));
+  const quotesCompatible =
+    candidate.quoteIds.length > 0
+      ? candidate.quoteIds.every((id) => currentQuoteIds.has(id))
+      : currentQuotes.length === 0;
+  const attachmentsCompatible = areAttachmentsCompatible(candidate.attachmentKeys, currentAttachments);
+  const draftMatches =
+    Boolean(currentDraft.trim())
+    && currentDraft.trim() === candidate.rawDraft.trim()
+    && quotesCompatible
+    && attachmentsCompatible;
+  return {
+    clearDraft: draftMatches,
+    matchedRawDraft: draftMatches ? candidate.rawDraft : null,
+    quoteIdsToRemove,
+  };
+}
 
 export function readRemoteSessionQuotes(scopeKey: string): QuotedSnippet[] {
   return remoteQuotesByScope.get(scopeKey) ?? [];
@@ -65,6 +159,7 @@ export function recordFailedRemoteSubmitDraft(
   submittedPrompt: string,
   rawDraft: string,
   quotes: readonly QuotedSnippet[],
+  options?: RecordFailedRemoteSubmitOptions,
 ): void {
   const normalizedPrompt = submittedPrompt.trim();
   if (!scopeKey || !normalizedPrompt) return;
@@ -73,12 +168,26 @@ export function recordFailedRemoteSubmitDraft(
     if (oldestKey !== undefined) pendingRetryDraftsByScope.delete(oldestKey);
   }
   const existing = pendingRetryDraftsByScope.get(scopeKey) ?? [];
+  const attemptId = options?.attemptId?.trim() || undefined;
+  const quoteIds = quotes.map((q) => q.id);
+  const attachmentKeys = toAttachmentKeys(options?.attachments);
   const nextEntry: PendingRetryDraftSignature = {
+    ...(attemptId ? { attemptId } : {}),
     submittedPrompt: normalizedPrompt,
     rawDraft,
-    quoteIds: quotes.map((q) => q.id),
+    quoteIds,
+    attachmentKeys,
   };
-  const deduped = existing.filter((entry) => entry.submittedPrompt !== normalizedPrompt);
+  const deduped = existing.filter((entry) => {
+    if (attemptId) return entry.attemptId !== attemptId;
+    if (entry.attemptId) return true;
+    return !(
+      entry.submittedPrompt === normalizedPrompt
+      && entry.rawDraft.trim() === rawDraft.trim()
+      && sameStringList(entry.quoteIds, quoteIds)
+      && sameStringList(entry.attachmentKeys, attachmentKeys)
+    );
+  });
   deduped.push(nextEntry);
   if (deduped.length > MAX_PENDING_RETRIES_PER_SCOPE) {
     deduped.splice(0, deduped.length - MAX_PENDING_RETRIES_PER_SCOPE);
@@ -86,12 +195,40 @@ export function recordFailedRemoteSubmitDraft(
   pendingRetryDraftsByScope.set(scopeKey, deduped);
 }
 
-export function clearPendingRemoteSubmitDraft(scopeKey: string, submittedPrompt: string): void {
+export function rebindPendingRemoteSubmitDraft(fromAttemptId: string, toAttemptId: string): void {
+  const fromId = fromAttemptId.trim();
+  const toId = toAttemptId.trim();
+  if (!fromId || !toId || fromId === toId) return;
+  for (const [scopeKey, entries] of pendingRetryDraftsByScope.entries()) {
+    let changed = false;
+    const next = entries.map((entry) => {
+      if (entry.attemptId !== fromId) return entry;
+      changed = true;
+      return { ...entry, attemptId: toId };
+    });
+    if (changed) pendingRetryDraftsByScope.set(scopeKey, next);
+  }
+}
+
+export function clearPendingRemoteSubmitDraft(
+  scopeKey: string,
+  submittedPrompt: string,
+  options?: ClearPendingRemoteSubmitOptions,
+): void {
   const normalizedPrompt = submittedPrompt.trim();
-  if (!scopeKey || !normalizedPrompt) return;
+  if (!scopeKey || (!normalizedPrompt && !options?.attemptId)) return;
   const existing = pendingRetryDraftsByScope.get(scopeKey);
   if (!existing) return;
-  const remaining = existing.filter((entry) => entry.submittedPrompt !== normalizedPrompt);
+  const targetAttemptId = options?.attemptId?.trim() || undefined;
+  const targetQuoteIds = options?.quoteIds;
+  const targetAttachmentKeys = options?.attachments !== undefined ? toAttachmentKeys(options.attachments) : undefined;
+  const remaining = existing.filter((entry) => {
+    if (targetAttemptId) return entry.attemptId !== targetAttemptId;
+    if (entry.submittedPrompt !== normalizedPrompt) return true;
+    if (targetQuoteIds !== undefined && !sameStringList(entry.quoteIds, targetQuoteIds)) return true;
+    if (targetAttachmentKeys !== undefined && !sameStringList(entry.attachmentKeys, targetAttachmentKeys)) return true;
+    return false;
+  });
   if (remaining.length === 0) {
     pendingRetryDraftsByScope.delete(scopeKey);
   } else {
@@ -104,35 +241,54 @@ export function matchRetryDraftClear(
   submittedText: string,
   currentDraft: string,
   currentQuotes: readonly QuotedSnippet[],
+  options?: MatchRetryDraftClearOptions,
 ): RetryDraftClearMatch {
   const expected = submittedText.trim();
-  if (!expected) {
-    return { clearDraft: false, matchedRawDraft: null, quoteIdsToRemove: [] };
-  }
+  if (!expected) return NO_RETRY_CLEAR;
 
+  const attemptId = options?.attemptId?.trim() || undefined;
+  const submittedAttachmentKeys =
+    options?.submittedAttachments !== undefined ? toAttachmentKeys(options.submittedAttachments) : undefined;
   const pending = pendingRetryDraftsByScope.get(scopeKey);
+
   if (pending && pending.length > 0) {
-    for (let idx = pending.length - 1; idx >= 0; idx -= 1) {
-      const candidate = pending[idx]!;
-      if (candidate.submittedPrompt !== expected) continue;
-      const remainingPending = pending.filter((_, i) => i !== idx);
-      if (remainingPending.length === 0) {
-        pendingRetryDraftsByScope.delete(scopeKey);
-      } else {
-        pendingRetryDraftsByScope.set(scopeKey, remainingPending);
+    if (attemptId) {
+      const exactIdx = pending.findIndex((entry) => entry.attemptId === attemptId);
+      if (exactIdx >= 0) {
+        const candidate = pending[exactIdx]!;
+        removePendingAt(scopeKey, pending, exactIdx);
+        return buildMatchFromCandidate(candidate, currentDraft, currentQuotes, options?.currentAttachments);
       }
-      const draftMatches = currentDraft.trim() === candidate.rawDraft.trim();
-      const currentQuoteIds = new Set(currentQuotes.map((q) => q.id));
-      const quoteIdsToRemove = candidate.quoteIds.filter((id) => currentQuoteIds.has(id));
-      return {
-        clearDraft: draftMatches && Boolean(currentDraft.trim()),
-        matchedRawDraft: draftMatches ? candidate.rawDraft : null,
-        quoteIdsToRemove,
-      };
+      if (pending.some((entry) => entry.submittedPrompt === expected)) {
+        return NO_RETRY_CLEAR;
+      }
+    } else {
+      const promptMatches = pending
+        .map((entry, idx) => ({ entry, idx }))
+        .filter(({ entry }) => entry.submittedPrompt === expected);
+      if (promptMatches.length > 0) {
+        const narrowed =
+          submittedAttachmentKeys !== undefined
+            ? promptMatches.filter(({ entry }) => sameStringList(entry.attachmentKeys, submittedAttachmentKeys))
+            : promptMatches;
+        if (narrowed.length !== 1) {
+          return NO_RETRY_CLEAR;
+        }
+        const { entry, idx } = narrowed[0]!;
+        removePendingAt(scopeKey, pending, idx);
+        return buildMatchFromCandidate(entry, currentDraft, currentQuotes, options?.currentAttachments);
+      }
     }
   }
 
-  if (currentDraft.trim() === expected) {
+  if (
+    submittedAttachmentKeys !== undefined
+    && !areAttachmentsCompatible(submittedAttachmentKeys, options?.currentAttachments)
+  ) {
+    return NO_RETRY_CLEAR;
+  }
+
+  if (currentDraft.trim() === expected && currentQuotes.length === 0) {
     return { clearDraft: true, matchedRawDraft: currentDraft, quoteIdsToRemove: [] };
   }
 
@@ -148,7 +304,7 @@ export function matchRetryDraftClear(
     }
   }
 
-  return { clearDraft: false, matchedRawDraft: null, quoteIdsToRemove: [] };
+  return NO_RETRY_CLEAR;
 }
 
 function isSameAttachment(a: OptimisticRemoteAttachment, b: OptimisticRemoteAttachment): boolean {

@@ -100,6 +100,20 @@ export function addRemoteSessionQuote(
 
 type ComposerProps = ComponentProps<typeof AgentHubComposer>;
 
+export type RemoteDispatchOutcome =
+  | boolean
+  | 'failed_optimistic'
+  | { status: 'failed_optimistic'; optimisticId?: string };
+
+const isFailedOptimisticOutcome = (outcome: RemoteDispatchOutcome): boolean =>
+  outcome === 'failed_optimistic'
+  || (typeof outcome === 'object' && outcome !== null && outcome.status === 'failed_optimistic');
+
+const getFailedOptimisticId = (outcome: RemoteDispatchOutcome): string | undefined =>
+  typeof outcome === 'object' && outcome !== null && outcome.status === 'failed_optimistic'
+    ? outcome.optimisticId
+    : undefined;
+
 export interface ComposerDraftHandoff {
   flush: () => void;
   markMigrated: () => void;
@@ -107,6 +121,7 @@ export interface ComposerDraftHandoff {
     submittedText: string,
     expectedScopeKey: string,
     submittedAttachments?: readonly OptimisticRemoteAttachment[],
+    attemptId?: string,
   ) => void;
   addQuote?: (label: string, text: string) => void;
 }
@@ -150,7 +165,7 @@ export interface AgentHubComposerDockProps {
   syncDrafts: boolean;
   folded?: boolean;
   onExpandFolded?: () => void;
-  onDispatchPayload: (payload: AgentHubComposerSubmitPayload, steer?: boolean) => Promise<boolean | 'failed_optimistic'>;
+  onDispatchPayload: (payload: AgentHubComposerSubmitPayload, steer?: boolean) => Promise<RemoteDispatchOutcome>;
 }
 
 export const AgentHubComposerDock = memo(function AgentHubComposerDock({
@@ -397,9 +412,14 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         submittedText: string,
         expectedScopeKey: string,
         submittedAttachments?: readonly OptimisticRemoteAttachment[],
+        attemptId?: string,
       ) => {
         if (!expectedScopeKey || expectedScopeKey !== activeDraftScopeKey) return;
-        const match = matchRetryDraftClear(sessionScopeKey, submittedText, draftRef.current, quotesRef.current);
+        const match = matchRetryDraftClear(sessionScopeKey, submittedText, draftRef.current, quotesRef.current, {
+          attemptId,
+          submittedAttachments,
+          currentAttachments: queue.attachments,
+        });
         if (match.quoteIdsToRemove.length > 0) {
           const removeSet = new Set(match.quoteIdsToRemove);
           const remaining = readRemoteSessionQuotes(sessionScopeKey).filter((q) => !removeSet.has(q.id));
@@ -493,7 +513,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       };
       let accepted = false;
       let enqueueOutcome: RemoteEnqueueOutcome | undefined;
-      let directOutcome: boolean | 'failed_optimistic' = false;
+      let directOutcome: RemoteDispatchOutcome = false;
       try {
         if (defer) {
           consumeRemoteEnqueueOutcome(session);
@@ -512,16 +532,22 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         inFlightSubmittedDraftByScope.delete(capturedScopeKey);
       }
       if (!accepted) {
-        recordFailedRemoteSubmitDraft(capturedScopeKey, mergedPrompt, original, currentQuotes);
+        recordFailedRemoteSubmitDraft(capturedScopeKey, mergedPrompt, original, currentQuotes, {
+          attemptId: defer ? undefined : getFailedOptimisticId(directOutcome),
+          attachments: payload.attachments,
+        });
         const deterministicNonDelivery = defer
           ? enqueueOutcome !== 'indeterminate'
-          : directOutcome !== 'failed_optimistic' || !hasDirectPromptCmdId(session.runnerId, session.hubSessionId);
+          : !isFailedOptimisticOutcome(directOutcome) || !hasDirectPromptCmdId(session.runnerId, session.hubSessionId);
         if (deterministicNonDelivery) {
           restoreDraftIfUnchanged();
         }
         return;
       }
-      clearPendingRemoteSubmitDraft(capturedScopeKey, mergedPrompt);
+      clearPendingRemoteSubmitDraft(capturedScopeKey, mergedPrompt, {
+        quoteIds: currentQuotes.map((q) => q.id),
+        attachments: payload.attachments,
+      });
       if (defer) triggerTactileFeedback('confirm');
       const submittedIds = currentQuotes.length > 0 ? new Set(currentQuotes.map((q) => q.id)) : null;
       if (submittedIds) {
@@ -630,7 +656,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         appendQueuedToDraft(target.command.text, target.command.attachments, capturedScopeKey, capturedTarget, capturedDraftScope);
         return;
       }
-      let outcome: boolean | 'failed_optimistic' = false;
+      let outcome: RemoteDispatchOutcome = false;
       try {
         outcome = canDirectNow
           ? await onDispatchPayload(payload, !goal && allowSteerNow)
@@ -638,7 +664,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       } catch {
         outcome = false;
       }
-      if (outcome === 'failed_optimistic') return;
+      if (isFailedOptimisticOutcome(outcome)) return;
       const stillSameScope = mountedRef.current && activeScopeKeyRef.current === capturedScopeKey;
       if (outcome) {
         if (stillSameScope) triggerTactileFeedback('confirm');

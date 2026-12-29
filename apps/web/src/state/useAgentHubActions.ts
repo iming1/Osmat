@@ -17,6 +17,7 @@ import {
 } from '../lib/agenthubRemoteClient';
 import { releaseSessionControl, takeOverIdleCodex, type ConfirmedControlSession, type ControlProgress } from '../lib/codexTakeover';
 import { commitConfirmedControl, isSameActiveRemoteTarget, migrateNativeWriterBusyPrompts, resolveControlPhaseAfterCancel } from '../lib/codexControlView';
+import { rebindPendingRemoteSubmitDraft } from '../lib/remoteComposerDraftHandoff';
 import {
   applyAcceptedTurnStartToSessions,
   applyDispatchOutcomeToOptimisticPrompt,
@@ -569,7 +570,8 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           setControlPhase(p => transitionControlFsm(p, { type: 'CMD_FAIL', action: 'prompt', fallbackControlled: Boolean(current?.controlConnected) }));
         }
         onToastRef.current(errMsg);
-        opts.onOptimisticFailed?.();
+        if (opts.replaceOptimisticId) rebindPendingRemoteSubmitDraft(opts.replaceOptimisticId, optId);
+        opts.onOptimisticFailed?.(optId);
         return false;
       } finally {
         if (connEpoch === activeConnectionEpochRef.current) sendingPromptSessionsRef.current.delete(sessionLockKey);
