@@ -128,6 +128,7 @@ export function canApplyTurnStart(
   turnId?: string,
 ): boolean {
   if (session.hostGeneration && session.hostGeneration !== generation) return false;
+  if (turnId && turnId === session.failedTurnId) return false;
   if (session.currentTurnId) return session.currentTurnId === turnId;
   return (session.bindingStateAtMs ?? 0) <= startedAt;
 }
@@ -390,7 +391,7 @@ export function applyAcceptedTurnStartToSessions(
     return {
       ...s,
       controlConnected: true,
-      ...(nextTurn ? { executionState: 'running', currentTurnId: turnId } : {}),
+      ...(nextTurn ? { executionState: 'running', currentTurnId: turnId, failedTurnId: undefined } : {}),
       ...(nextBindingStateAtMs !== undefined ? { bindingStateAtMs: nextBindingStateAtMs } : {}),
       ...(shouldStamp ? { bindingCursor: undefined } : {}),
     };

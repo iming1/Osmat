@@ -215,6 +215,7 @@ export interface RemoteSessionInfo {
   providerSessionId?: string;
   parentProviderSessionId?: string;
   currentTurnId?: string | null;
+  failedTurnId?: string;
   bindingStateAtMs?: number;
   bindingCursor?: number;
   model?: string;

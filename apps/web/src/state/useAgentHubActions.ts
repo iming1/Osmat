@@ -22,8 +22,6 @@ import {
   applyDispatchOutcomeToOptimisticPrompt,
   applyLaunchDispatchOutcomeToOptimisticPrompt,
   buildLaunchWorkspaceCommands,
-  buildOptimisticSendPromptEntry,
-  buildSendPromptCommand,
   canApplyTurnStart,
   canInterruptAfterStart,
   clearMatchingSessionDraft,
@@ -51,14 +49,14 @@ import {
   upsertCandidateSession,
   type PendingCandidateConnect,
 } from '../lib/remoteCandidateConnect';
-import { acquireDirectPromptCmdId, clearDirectPromptCmdId } from '../lib/remoteInFlightJournal';
+import { dispatchRemotePrompt } from './agentHubSendPrompt';
 import { resolveWireWorkspaceId } from '../lib/agenthubSessionTree';
 import { findRemoteModel, resolveRemoteAgentModelOptions, resolveRemoteEffort } from '../lib/agenthubWorkspaceFormat';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { rememberSentImages } from './remotePromptImages';
 import {
   applyBindingUpdatesToSessions, approvalAttemptKey, clearApprovalCommandAttempts, clearQuestionCommandAttempts,
-  questionAttemptKey, rememberApprovalCommandAttempt, rememberQuestionCommandAttempt, removeApproval, removeQuestion, remoteUserKey,
+  questionAttemptKey, rememberApprovalCommandAttempt, rememberQuestionCommandAttempt, removeApproval, removeQuestion,
   transitionControlFsm,
   type OptimisticRemotePrompt,
 } from './agentHubFsm';
@@ -500,7 +498,6 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
     async (rawText: string, acquireOrOpts: boolean | SendRemotePromptOptions = true, target = activeSession) => {
       const opts: SendRemotePromptOptions =
         typeof acquireOrOpts === 'boolean' ? { acquireControl: acquireOrOpts } : acquireOrOpts;
-      const acquireControl = !opts.expectedTurnId && opts.acquireControl !== false;
       const text = rawText.trim();
       const hasAttachments = Boolean(opts.attachments && opts.attachments.length > 0);
       if ((!text && !hasAttachments) || !target) return false;
@@ -519,35 +516,17 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         const optId = `opt_${makeClientCmdId().replace(/-/g, '').slice(0, 10)}`;
         const selected = activeSession?.runnerId === runnerId && activeSession.hubSessionId === hubSessionId;
         const epoch = navigationEpochRef.current;
-        const startedAt = Date.now();
-        const effort = opts.expectedTurnId ? undefined : resolveRemoteEffort(runner, target.agent, opts.model || target.model, opts.effort, fallbackOsmatModels);
-        const command = buildSendPromptCommand({
-          text,
-          acquireControl,
-          expectedTurnId: opts.expectedTurnId,
-          permissionMode: remotePermissionSettings(opts.permissionMode).permission_mode,
-          model: opts.model,
-          effort,
-          attachments: opts.attachments,
-        });
-        const clientCmdId = acquireDirectPromptCmdId(runnerId, hubSessionId, command);
-        rememberSentImages(runnerId, hubSessionId, clientCmdId, opts.attachments);
-        setOptimisticPrompts((prev) => [
-          ...retainUnreconciled(prev, opts.replaceOptimisticId),
-          buildOptimisticSendPromptEntry({
-            id: optId, runnerId, hubSessionId, text, clientCmdId, createdAt: startedAt,
-            hostGeneration: hostGen, command, acquireControl, expectedTurnId: opts.expectedTurnId,
-            priorUserKeys: selected ? new Set(canonicalItems.filter(item => item.kind === 'user')
-              .map(item => opts.expectedTurnId ? item.id : remoteUserKey(item))) : undefined,
-            permissionMode: opts.permissionMode, model: opts.model, effort, attachments: opts.attachments,
-          }),
-        ]);
-        if (selected && acquireControl && !target.controlConnected) {
+        const effort = resolveRemoteEffort(runner, target.agent, opts.model || target.model, opts.effort, fallbackOsmatModels);
+        if (selected && !opts.expectedTurnId && opts.acquireControl !== false && !target.controlConnected) {
           setControlPhase((p) => transitionControlFsm(p, { type: 'BEGIN_ACQUIRE' }));
         }
         triggerTactileFeedback('tick');
-        const res = await dispatch(runnerId, hubSessionId, hostGen, command, clientCmdId);
-        if (res.ok || res.outcome === 'not_delivered') clearDirectPromptCmdId(runnerId, hubSessionId, clientCmdId);
+        const { res, command, acquireControl, startedAt } = await dispatchRemotePrompt({
+          target, hostGen, text, options: { ...opts, effort }, localDirect: !!runner?.localDirect,
+          optId, selected, setOptimisticPrompts, sessionsRef, setSessions, canonicalItems, dispatch,
+          sameConnection: () => connEpoch === activeConnectionEpochRef.current,
+          isCurrent: () => selected && epoch === navigationEpochRef.current && connEpoch === activeConnectionEpochRef.current,
+        });
         if (connEpoch !== activeConnectionEpochRef.current) return false;
         const stillSelected = selected && epoch === navigationEpochRef.current;
         const errMsg = res.errorMessage ?? '发送远端指令失败';
@@ -563,6 +542,9 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           return true;
         }
         triggerTactileFeedback('reject');
+        if (res.errorCode === 'session_control_lost' || res.errorCode === 'session_not_bound') {
+          void refreshSnapshot({ silent: true, forceHello: true });
+        }
         if (stillSelected && isUnknownOutcomeError(res.errorCode)) void refreshActiveHistory(true, { background: true });
         if (stillSelected) {
           const current = sessionsRef.current.find(s => s.runnerId === runnerId && s.hubSessionId === hubSessionId);

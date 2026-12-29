@@ -460,6 +460,7 @@ export interface AgentHubComposerProps {
   canSteer?: boolean;
   runningSend?: RunningSendMode;
   queueLength?: number;
+  queueItemId?: string;
   sendingQueued?: boolean;
   queueMutating?: boolean;
   queuedState?: 'waiting' | 'sending' | 'failed';

@@ -89,6 +89,7 @@ export interface OptimisticRemoteAttachment {
 export interface OptimisticRemotePrompt {
   id: string;
   turnId?: string;
+  turnEnded?: boolean;
   runnerId: string;
   hubSessionId: string;
   text: string;
@@ -330,11 +331,14 @@ export function pruneReconciledOptimisticPrompts(
   hubSessionId: string,
   commands?: ReadonlyArray<RemoteCommandRecord>,
   interruptedTurns?: ReadonlySet<string>,
+  failedTurnId?: string,
 ): OptimisticRemotePrompt[] {
-  const updated = commands?.length ? optimisticList.map(item => {
-    if (item.runnerId !== runnerId || item.hubSessionId !== hubSessionId || !item.clientCmdId) return item;
-    const receipt = commands?.find(({ command }) => command.client_cmd_id === item.clientCmdId)?.receipt;
-    return receipt ? promptWithReceipt(item, receipt) : item;
+  const updated = commands?.length || failedTurnId ? optimisticList.map(item => {
+    if (item.runnerId !== runnerId || item.hubSessionId !== hubSessionId) return item;
+    const receipt = item.clientCmdId && commands?.find(({ command }) => command.client_cmd_id === item.clientCmdId)?.receipt;
+    const next = receipt ? promptWithReceipt(item, receipt) : item;
+    return failedTurnId && next.status === 'sent' && !next.turnEnded &&
+      (next.turnId ?? next.expectedTurnId) === failedTurnId ? { ...next, turnEnded: true } : next;
   }) : optimisticList;
   const scoped = updated.filter(
     (item) => item.runnerId === runnerId && item.hubSessionId === hubSessionId,
@@ -376,7 +380,8 @@ export function mergeOptimisticTranscript(
       text: promptWithFiles(opt.text, opt.attachments),
       images,
       timestamp: opt.createdAt,
-      optimisticStatus: opt.status,
+      optimisticStatus: opt.turnEnded ? undefined : opt.status,
+      ...(opt.turnEnded && { turnId: opt.turnId ?? opt.expectedTurnId }),
       optimisticId: opt.id,
       optimisticErrorCode: opt.errorCode,
       ...(opt.errorMessage ? { optimisticError: opt.errorMessage } : {}),
@@ -386,7 +391,13 @@ export function mergeOptimisticTranscript(
   }
 
   const items = restorePromptImages(canonical, runnerId, hubSessionId, commands ?? [], matchedImages);
-  return pending.length > 0 ? [...items, ...pending] : items;
+  if (!pending.length) return items;
+  const merged = [...items];
+  for (const item of pending) {
+    const index = item.turnId ? merged.findIndex(entry => entry.id === `err:${item.turnId}`) : -1;
+    merged.splice(index === -1 ? merged.length : index, 0, item);
+  }
+  return merged;
 }
 
 /* ==========================================================================
@@ -525,6 +536,7 @@ export function applyBindingUpdatesToSessions(
         agent: nextAgent,
         ...(resolvedProviderSid ? { providerSessionId: resolvedProviderSid } : {}),
         currentTurnId: nextTurnId,
+        failedTurnId: undefined,
       });
     }
   }

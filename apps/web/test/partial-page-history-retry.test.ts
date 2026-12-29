@@ -129,6 +129,8 @@ import {
 } from '../src/state/agentHubPreload';
 import { useAgentHubStore } from '../src/state/useAgentHubStore';
 import { searchWorkstationBatch, unreadHistoryTargets } from '../src/lib/searchSyncedMessages';
+import { readSubagentPreview } from '../src/components/ContextSubagentsPanel';
+import type { AgentHubSidebarSubItem } from '../src/lib/agenthubSessionTree';
 
 const RUNNER_ID = 'desk-1';
 const HUB_ID = 'hub-multi';
@@ -266,6 +268,47 @@ describe('Partial-page cache state and multi-page history retry', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     clearCachedRemoteSessionEvents();
+  });
+
+  it('opens a bound subagent read-only, requests preview only for a discovered child, and rejects changed bindings', async () => {
+    const hub = { sessions: [session], runners: [runner], browserOnline: true } as ReturnType<typeof useAgentHubStore>;
+    const child = {
+      runnerId: RUNNER_ID, providerSessionId: session.providerSessionId, canOpen: true, boundSession: session,
+    } as AgentHubSidebarSubItem;
+    const detail = makeDetailResponse();
+    const commands: unknown[] = [];
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      if (init?.body) {
+        const body = JSON.parse(String(init.body));
+        commands.push(body.command);
+        return Response.json({ receipt: { client_cmd_id: body.client_cmd_id, status: 'accepted', result: { binding: detail.binding } } });
+      }
+      if (String(input).includes('/sessions/')) return Response.json(detail);
+      const event = makeMessageEvent(400, 'msg', 'Only this child', 'turn-1');
+      const foreign = { ...makeMessageEvent(399, 'foreign', 'Unexpected', 'turn-2'), runner_id: 'another' };
+      return Response.json({ cursor: 400, has_more: false, events: [foreign, event] });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const controller = new AbortController();
+    const preview = () => readSubagentPreview(hub, child, controller.signal);
+    expect((await preview())?.map(item => item.text)).toEqual(['Only this child']);
+    expect(commands).toHaveLength(0);
+    detail.binding.hub_session_id = 'replaced';
+    expect(await preview()).toBeUndefined();
+    detail.binding.hub_session_id = HUB_ID;
+    hub.sessions = [];
+    child.boundSession = undefined;
+    child.candidate = { provider: 'codex', providerSessionId: child.providerSessionId, title: 'child', workspacePath: WORKSPACE };
+    expect((await preview())?.map(item => item.text)).toEqual(['Only this child']);
+    expect(commands).toMatchObject([{ action: 'connect', mode: 'preview', sandbox: 'read-only', approval_policy: 'untrusted' }]);
+    expect(peekRemoteSession(session)).toBeUndefined();
+    fetcher.mockClear();
+    hub.runners = [{ ...runner, hostGeneration: '' }];
+    await preview();
+    hub.runners = [runner];
+    controller.abort();
+    await preview();
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it('searches only authorized bound history on demand with no preview command or cursor update', async () => {

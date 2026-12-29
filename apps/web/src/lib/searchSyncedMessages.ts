@@ -34,14 +34,27 @@ export function discoverySearchEntries(
 
 type MessageHit = { session: RemoteSessionInfo; snippet: string };
 
-function currentHistory(session: RemoteSessionInfo) {
+export function currentHistory(session: RemoteSessionInfo) {
   const cached = peekRemoteSession(session);
   const binding = cached?.bindingSnapshot?.binding;
   const generation = binding?.host_generation || cached?.preloadedFor?.hostGeneration;
   const nativeId = binding?.provider_session_id || cached?.preloadedFor?.providerSessionId;
-  if ((generation && generation !== session.hostGeneration) ||
+  if ((binding?.hub_session_id && binding.hub_session_id !== session.hubSessionId) ||
+      (generation && generation !== session.hostGeneration) ||
       (nativeId && !sameProviderSessionId(nativeId, session.providerSessionId))) return;
   return cached;
+}
+
+export async function readSyncedTranscript(hub: AgentHubGlobalStore, session: RemoteSessionInfo, signal: AbortSignal) {
+  const source = () => ({ sessions: hub.sessions, runners: hub.runners, alreadyPreviewed: new Set<string>() });
+  const result = await readRemoteHistory(session, currentHistory(session) ?? null, signal, source, undefined, false, true, true);
+  if (!result || signal.aborted) return;
+  const binding = result.detail?.binding;
+  if ((binding?.hub_session_id && binding.hub_session_id !== session.hubSessionId) ||
+      (binding?.host_generation && binding.host_generation !== session.hostGeneration) ||
+      (binding?.provider_session_id && session.providerSessionId && !sameProviderSessionId(binding.provider_session_id, session.providerSessionId))) return;
+  const events = result.events.filter(event => event.runner_id === session.runnerId);
+  return foldRemoteEvents(events, session.hubSessionId, result.commands).items;
 }
 
 function messageMatcher(query: string, signal: AbortSignal) {
@@ -103,18 +116,14 @@ export async function searchWorkstationBatch(
     return live.sessions.find(item => item.runnerId === target.runnerId && item.hubSessionId === target.hubSessionId &&
       item.hostGeneration === target.hostGeneration && sameProviderSessionId(item.providerSessionId, target.providerSessionId));
   };
-  const source = () => ({ sessions: hub.sessions, runners: hub.runners, alreadyPreviewed: new Set<string>() });
   let checked = 0;
   for (const target of targets.slice(0, 5)) {
     if (signal.aborted || hub.fromCache || !hub.browserOnline) break;
     const session = current(target);
     if (!session) { checked++; continue; }
-    const result = await readRemoteHistory(session, currentHistory(session) ?? null, signal, source, undefined, false, true, true);
-    if (!result || signal.aborted) break;
-    const binding = result.detail?.binding;
-    if ((binding?.host_generation && binding.host_generation !== session.hostGeneration) ||
-        (binding?.provider_session_id && session.providerSessionId && !sameProviderSessionId(binding.provider_session_id, session.providerSessionId))) break;
-    const snippet = await match(foldRemoteEvents(result.events, session.hubSessionId, result.commands).items);
+    const items = await readSyncedTranscript(hub, session, signal);
+    if (!items) break;
+    const snippet = await match(items);
     if (signal.aborted) break;
     if (snippet) hits.push({ session, snippet });
     checked++;

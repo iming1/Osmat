@@ -3,6 +3,7 @@ import { clearAgentHubInsightsCache, preloadRemoteUsageSummary } from '../lib/ag
 import { enrichSessionsWithRunners, isRemoteSessionRunning } from '../lib/agenthubSessionTree';
 import { useDesktopPreviews } from './desktopPreviewActivity';
 import { remoteRequestSignal } from '../lib/agenthubRemoteFetch';
+import { settleFailedTurn, type FailedRemoteTurn } from '../lib/remoteTurnRetry';
 import { syncControlPhaseForSession } from '../lib/codexControlView';
 import { nativeSessionId } from '../lib/conversationList';
 import type { OsmatProductStore } from '../types/product';
@@ -35,7 +36,7 @@ import {
 } from './agentHubPreload';
 import {
   applyHistoryRetryDecision, canReadPureLocalHistory, hasLoadedHistory, reconcileHistoryRefresh,
-  readRemoteHistory, resolveActiveContextUsage, resolveActiveFoldedTranscript, resolveBackgroundHistoryGate,
+  readRemoteHistory, settleHistoryFailure, resolveActiveContextUsage, resolveActiveFoldedTranscript, resolveBackgroundHistoryGate,
   resolveFailedHistoryRetry, resolveLoadedHistoryRetry, resolvePreloadedAdoption, shouldPreferLocalBackgroundPoll,
   type HistoryRetryDecision,
 } from './agentHubHistory';
@@ -189,10 +190,18 @@ export function useAgentHubStore(params: {
   const recordRateLimit = useCallback((retryAfterMs?: number) => {
     bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
   }, [endpointKey]);
+  const onTurnFailed = useCallback((failure: FailedRemoteTurn) => {
+    const now = Date.now();
+    setSessions(prev => {
+      const next = settleFailedTurn(prev, failure, now);
+      sessionsRef.current = next;
+      return next;
+    });
+  }, []);
   const historySource = useCallback(() => ({
     sessions: sessionsRef.current, runners: runnersRef.current, alreadyPreviewed: autoPreviewedKeysRef.current,
-    streamConnected: streamStateRef.current === 'connected',
-  }), []);
+    streamConnected: streamStateRef.current === 'connected', onTurnFailed,
+  }), [onTurnFailed]);
   const preloader = useMemo(() => createRemotePreloader(historySource, {
     ...bindRateLimitCooldown(rateLimitRef.current, endpointKey),
     isAuthPaused: () => authGuardRef.current.isPaused(),
@@ -433,6 +442,7 @@ export function useAgentHubStore(params: {
           localDirect: runnersRef.current.some(runner => runner.id === target.runnerId && runner.localDirect) });
         if (adopted) {
           if (adopted.bindingUpdate) applyBindings([adopted.bindingUpdate], adopted.requestedAt);
+          settleHistoryFailure(historySource, target, adopted.events);
           const nextEvents = stabilizeEvents(activeEventsRef.current, adopted.events);
           if (nextEvents !== activeEventsRef.current) commitActiveEvents(nextEvents, targetKey);
           setActiveCommands(prev => stabilizeCommands(prev, adopted.commands));
@@ -483,6 +493,7 @@ export function useAgentHubStore(params: {
         result, cachedHit, liveEvents: activeEventsRef.current, isBackground, currentSession: current, detailRequestedAt, runnerId: target.runnerId,
       });
       if (bindingUpdate) applyBindings([bindingUpdate], detailRequestedAt);
+      settleHistoryFailure(historySource, target, result.events);
       outcome = 'ready';
       if (!merged) return;
 
@@ -580,6 +591,7 @@ export function useAgentHubStore(params: {
       timersRef,
       preloader,
       applyBindings,
+      onTurnFailed,
       commitActiveEvents,
       hydrateRunnerHello,
       refreshSnapshot,
@@ -589,7 +601,7 @@ export function useAgentHubStore(params: {
       setGlobalApprovals,
       setGlobalQuestions,
     });
-  }, [applyBindings, commitActiveEvents, configured, endpointKey, hydrateRunnerHello, network.online, preloader, refreshActiveHistory, refreshSnapshot]);
+  }, [applyBindings, commitActiveEvents, configured, endpointKey, hydrateRunnerHello, network.online, onTurnFailed, preloader, refreshActiveHistory, refreshSnapshot]);
 
   useEffect(() => {
     setActiveRemoteCacheKey(remoteTargetCacheKey(activeTarget));
@@ -691,8 +703,8 @@ export function useAgentHubStore(params: {
   );
   useEffect(() => {
     if (!activeTarget || activeTarget !== historyOwner) return;
-    setOptimisticPrompts(prev => pruneReconciledOptimisticPrompts(prev, activeFolded.items, activeTarget.runnerId, activeTarget.hubSessionId, activeCommands, activeFolded.interruptedTurns));
-  }, [activeFolded, activeTarget, activeCommands, historyOwner, optimisticPrompts]);
+    setOptimisticPrompts(prev => pruneReconciledOptimisticPrompts(prev, activeFolded.items, activeTarget.runnerId, activeTarget.hubSessionId, activeCommands, activeFolded.interruptedTurns, activeSession?.failedTurnId));
+  }, [activeFolded, activeTarget, activeCommands, activeSession?.failedTurnId, historyOwner, optimisticPrompts]);
 
   const activeItems = useMemo<MergedRemoteTranscriptItem[]>(() => {
     const next = activeTarget ? mergeOptimisticTranscript(activeFolded.items, optimisticPrompts, activeTarget.runnerId, activeTarget.hubSessionId, activeCommands, activeFolded.interruptedTurns) : [];

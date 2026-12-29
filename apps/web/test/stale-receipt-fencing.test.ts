@@ -190,6 +190,51 @@ describe('useAgentHubStore stale SSE receipt cursor fencing', () => {
     streamSpy.onEvent = null;
   });
 
+  it('does not restart a failed turn when its accepted HTTP receipt arrives after the quota error', async () => {
+    setupBrowserGlobals();
+    const binding = {
+      hub_session_id: 'hub-1', workspace_path: 'ws-1', host_generation: 'gen-1', provider_session_id: 'thread-1',
+      execution_state: 'idle', control_connected: true, current_turn_id: null,
+    };
+    const failure = { cursor: 51, runner_id: 'pc', payload: { type: 'event', event: {
+      kind: 'error', hub_session_id: 'hub-1', raw: { params: {
+        turnId: 'early', willRetry: false, error: { message: 'Usage limit reached' },
+      } },
+    } } };
+    let acknowledge: (() => void) | undefined;
+    vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.includes('/commands')) {
+        const body = JSON.parse(String(init.body));
+        await new Promise<void>(resolve => { acknowledge = resolve; });
+        return Response.json({ receipt: { client_cmd_id: body.client_cmd_id, status: 'accepted', result: { turn: { id: 'early' } } } });
+      }
+      if (url.includes('/events')) return Response.json({ cursor: acknowledge ? 51 : 50, events: acknowledge ? [failure] : [] });
+      if (url.includes('/sessions/pc/hub-1')) return Response.json({ binding, cursor: acknowledge ? 51 : 50, commands: [] });
+      if (url.includes('/sessions')) return Response.json({
+        cursor: 50, runners: [{ id: 'pc', online: true, host_generation: 'gen-1', workspaces: ['ws-1'] }],
+        sessions: [{ runner_id: 'pc', agent: 'codex', binding }],
+      });
+      return Response.json({ ok: true });
+    });
+    const mounted = reactHarness.mount(() => useAgentHubStore({
+      agentHubBaseUrl: 'https://hub.example.test', hasAgentHubAuth: true,
+      initialTarget: { runnerId: 'pc', hubSessionId: 'hub-1' }, onToast: vi.fn(),
+    }));
+    await vi.waitFor(() => expect(mounted.get().activeSession?.controlConnected).toBe(true));
+    const sent = mounted.get().sendOptimisticPrompt('first', { acquireControl: true });
+    await vi.waitFor(() => expect(acknowledge).toBeTypeOf('function'));
+    streamSpy.onEvent?.(failure);
+    await mounted.get().refreshActiveHistory(true);
+    await vi.waitFor(() => expect(mounted.get().activeItems.map(item => item.id)).toContain('err:early'));
+    acknowledge!();
+    expect(await sent).toBe(true);
+    await vi.waitFor(() => expect(mounted.get().hasPendingOptimisticPrompt).toBe(false));
+    expect(mounted.get().activeSession?.currentTurnId).toBeNull();
+    expect(mounted.get().activeSession?.executionState).not.toBe('running');
+    expect(mounted.get().activeItems.map(item => item.text)).toEqual(['first', 'Usage limit reached']);
+  });
+
   it('gates replayed receipt bindings and history refresh behind snapshotCursorRef while still clearing matching optimistic prompts', async () => {
     setupBrowserGlobals();
     let historyFetchCount = 0;
