@@ -34,6 +34,7 @@ import {
   prepareSafeProfileDir,
   stopChildProcess,
 } from './smoke-cdp-harness.mjs';
+import { runLandscapeDrawerSmoke } from './smoke-landscape-drawer.mjs';
 
 const ROOT = process.cwd();
 const args = process.argv.slice(2);
@@ -42,6 +43,45 @@ const screenshotsDir = ssIdx >= 0 && args[ssIdx + 1] ? resolve(args[ssIdx + 1]) 
 if (screenshotsDir) mkdirSync(screenshotsDir, { recursive: true });
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function checkSidechatFocus(cdp, sessionId, mobile) {
+  const trigger = mobile ? '.session-actions > button' : '.header-action-pill[aria-controls="osmat-context-sidebar"]';
+  const key = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      const text = type === 'keyDown' && key === 'Enter' ? '\r' : '';
+      await cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode, text }, sessionId);
+    }
+  };
+  const waitFor = expression => cdp.eval(sessionId, `(async () => {
+    const until = performance.now() + 3000;
+    while (performance.now() < until) {
+      if (${expression}) return true;
+      await new Promise(requestAnimationFrame);
+    }
+    return false;
+  })()`);
+  for (const action of mobile ? ['escape', 'back'] : ['escape', 'back', 'outside']) {
+    await cdp.eval(sessionId, `document.querySelector('${trigger}').focus()`);
+    await key('Enter', 13);
+    if (mobile) {
+      const menuItem = `Array.from(document.querySelectorAll('.session-actions-menu button')).find(button => /侧聊|Sidechat/.test(button.textContent))`;
+      if (!await waitFor(menuItem)) return 'missing sidechat menu item';
+      await cdp.eval(sessionId, `${menuItem}.focus()`);
+      await key('Enter', 13);
+    }
+    if (!await waitFor(`document.activeElement?.id === 'osmat-context-sidebar'`)) {
+      return `${action}: focus did not enter drawer from ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 120)')}`;
+    }
+    const target = action === 'outside' ? '.remote-composer-card .is-model' : trigger;
+    if (action === 'outside') await cdp.eval(sessionId, `document.querySelector('${target}').focus()`);
+    if (action === 'back') await cdp.eval(sessionId, `document.querySelector('.ctx-sidebar-header button').focus()`);
+    if (action === 'back') await key('Enter', 13);
+    else await key('Escape', 27);
+    if (!await waitFor(`!document.getElementById('osmat-context-sidebar') && document.activeElement === document.querySelector('${target}')`)) {
+      return `${action}: focus lost to ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 85)')}`;
+    }
+  }
+}
 
 async function runScenario(cdp, baseUrl, spec, failures) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
@@ -352,6 +392,8 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       writeFileSync(join(screenshotsDir, `${spec.name}.png`), Buffer.from(shot.data, 'base64'));
     }
 
+    const focusIssue = await checkSidechatFocus(cdp, sessionId, spec.mobile);
+    if (focusIssue) failures.push(`[${spec.name}] Sidechat ${focusIssue}`);
     const effort = await cdp.eval(sessionId, `(async () => {
       const button = document.querySelector('.remote-composer-card .is-model');
       button.click();
@@ -364,13 +406,36 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       const card = button.closest('form').getBoundingClientRect();
       const ideal = innerWidth <= 700 ? card.left + (card.width - bounds.width) / 2 : trigger.left;
       const left = Math.max(12, Math.min(ideal, innerWidth - 12 - bounds.width));
-      const picker = menu.querySelector('.ah-effort-model');
-      if (picker) {
-        picker.click();
-        await new Promise(requestAnimationFrame);
-        if (!menu.querySelector('.ah-model-list')) return 'missing model list';
-      }
+      const frame = () => new Promise(requestAnimationFrame);
+      const row = index => document.querySelector('.ah-model-list .composer-model-scroll button:nth-child(' + index + ')');
+      const slider = () => document.querySelector('.ah-effort-strip input');
+      if (!row(2) || !slider()) return 'missing model list or effort';
+      if (innerWidth <= 700 && document.activeElement.matches('textarea, input[type=search]')) return 'automatic keyboard';
+      const sliderBottom = slider().getBoundingClientRect().bottom;
+      row(1).click();
+      await frame();
+      if (row(1) || !slider() || Math.abs(sliderBottom - slider().getBoundingClientRect().bottom) > 1) return 'effort moved';
+      document.querySelector('.ah-effort-model').click();
+      await frame();
+      row(2).focus();
+      row(2).click();
+      await frame();
+      if (document.querySelector('.ah-effort-bar, .is-model-wrap .is-effort')) return 'fixed model left a stale effort';
+      if (document.activeElement !== button) return 'fixed model selection lost focus';
       button.click();
+      await frame();
+      row(1).click();
+      await frame();
+      if (!slider() || row(1)) return 'fixed to adjustable did not reveal the slider';
+      const effortButton = document.querySelector('.is-model-wrap .is-effort');
+      effortButton.click();
+      await frame();
+      if (slider()) return 'effort did not close';
+      effortButton.click();
+      await frame();
+      if (!slider() || row(1)) return 'effort did not open directly';
+      effortButton.click();
+      await frame();
       return bounds.right <= innerWidth - 11 && Math.abs(bounds.left - left) < 1.5 &&
         button.innerText.trim() ? null : { left, actual: bounds.left, width: bounds.width };
     })()`);
@@ -540,135 +605,6 @@ async function runScenario(cdp, baseUrl, spec, failures) {
   }
 }
 
-async function runLandscapeDrawerSmoke(cdp, baseUrl, failures) {
-  const cases = [
-    { name: 'mobile-landscape-drawer', width: 667, height: 375, withQueue: false },
-    { name: 'mobile-landscape-ultra-short', width: 640, height: 170, withQueue: true },
-  ];
-  for (const spec of cases) {
-    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-    try {
-      await cdp.send('Page.enable', {}, sessionId);
-      await cdp.send('Runtime.enable', {}, sessionId);
-      await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: spec.width,
-        height: spec.height,
-        deviceScaleFactor: 2,
-        mobile: true,
-      }, sessionId);
-      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, sessionId);
-      await cdp.send('Page.navigate', { url: baseUrl }, sessionId);
-      for (let i = 0; i < 40; i += 1) {
-        if (await cdp.eval(sessionId, `Boolean(document.querySelector('.mobile-menu-btn'))`)) break;
-        await delay(150);
-      }
-      await dismissDiscoveryDialog(cdp, sessionId);
-      await delay(150);
-      await cdp.eval(sessionId, `document.querySelector('.mobile-menu-btn')?.click()`);
-      await delay(300);
-
-      if (spec.withQueue) {
-        await cdp.eval(sessionId, `(() => {
-          const aside = document.querySelector('.remote-sidebar.is-drawer');
-          const panel = aside?.querySelector('.ah-sb-panel');
-          if (!aside || !panel) return;
-          const sec = document.createElement('section');
-          sec.className = 'remote-attention-queue';
-          for (let i = 0; i < 3; i += 1) {
-            const item = document.createElement('div');
-            item.className = 'remote-attention-item';
-            item.textContent = 'Pending approval #' + (i + 1) + ' — execute command in workspace';
-            sec.appendChild(item);
-          }
-          aside.insertBefore(sec, panel);
-        })()`);
-        await delay(100);
-      }
-
-      const before = await cdp.eval(sessionId, `(() => {
-        const drawer = document.querySelector('.remote-sidebar.is-drawer');
-        const tree = document.querySelector('.remote-session-tree');
-        const footer = document.querySelector('.remote-sidebar-footer');
-        if (!drawer || !tree || !footer) return { found: false };
-        const dRect = drawer.getBoundingClientRect();
-        const fRect = footer.getBoundingClientRect();
-        return {
-          found: true,
-          vh: window.innerHeight,
-          drawerOverflowY: getComputedStyle(drawer).overflowY,
-          drawerClientH: Math.round(drawer.clientHeight),
-          drawerScrollH: Math.round(drawer.scrollHeight),
-          drawerCenterX: Math.round(dRect.left + dRect.width / 2),
-          drawerCenterY: Math.round(dRect.top + dRect.height / 2),
-          treeOverflowY: getComputedStyle(tree).overflowY,
-          treeClientH: Math.round(tree.clientHeight),
-          treeScrollH: Math.round(tree.scrollHeight),
-          footerBottom: Math.round(fRect.bottom),
-        };
-      })()`);
-
-      if (!before.found) {
-        failures.push(`[${spec.name}] Landscape drawer elements not found`);
-        continue;
-      }
-      if (before.drawerOverflowY !== 'auto') {
-        failures.push(`[${spec.name}] Expected outer drawer overflow-y=auto, got ${before.drawerOverflowY}`);
-      }
-      if (!spec.withQueue) {
-        if (before.drawerScrollH > before.drawerClientH + 1) {
-          failures.push(`[${spec.name}] Unexpected outer drawer overflow at ${spec.width}x${spec.height} (scrollH=${before.drawerScrollH} > clientH=${before.drawerClientH})`);
-        }
-        if (before.treeOverflowY !== 'auto' || before.treeClientH < 120 || before.treeScrollH <= before.treeClientH) {
-          failures.push(`[${spec.name}] Session tree not scrollable with adequate height (overflowY=${before.treeOverflowY}, clientH=${before.treeClientH}, scrollH=${before.treeScrollH})`);
-        }
-        const treeMoved = await cdp.eval(sessionId, `(() => {
-          const tree = document.querySelector('.remote-session-tree');
-          tree.scrollTop = 240;
-          return Math.round(tree.scrollTop);
-        })()`);
-        if (treeMoved <= 0) failures.push(`[${spec.name}] Session tree failed to scroll (scrollTop=${treeMoved})`);
-        if (before.footerBottom > before.vh + 1) {
-          failures.push(`[${spec.name}] Drawer footer clipped at ${spec.width}x${spec.height} (bottom=${before.footerBottom} > vh=${before.vh})`);
-        }
-      } else {
-        if (before.drawerScrollH <= before.drawerClientH) {
-          failures.push(`[${spec.name}] Expected fixed chrome to overflow ${spec.height}px viewport (scrollH=${before.drawerScrollH}, clientH=${before.drawerClientH})`);
-        }
-        for (let step = 0; step < 2; step += 1) {
-          await cdp.send('Input.dispatchMouseEvent', {
-            type: 'mouseWheel',
-            x: before.drawerCenterX,
-            y: before.drawerCenterY,
-            deltaX: 0,
-            deltaY: 240,
-          }, sessionId);
-          await delay(140);
-        }
-        const after = await cdp.eval(sessionId, `(() => {
-          const drawer = document.querySelector('.remote-sidebar.is-drawer');
-          const footer = document.querySelector('.remote-sidebar-footer');
-          const fRect = footer.getBoundingClientRect();
-          return {
-            drawerScrollTop: Math.round(drawer.scrollTop),
-            footerTop: Math.round(fRect.top),
-            footerBottom: Math.round(fRect.bottom),
-            vh: window.innerHeight,
-          };
-        })()`);
-        if (after.drawerScrollTop <= 0 || after.footerTop < -1 || after.footerBottom > after.vh + 1) {
-          failures.push(`[${spec.name}] Ultra-short drawer footer unreachable after wheel scroll: ${JSON.stringify(after)}`);
-        }
-      }
-      console.log(
-        `[OK] ${spec.name} (${spec.width}x${spec.height}, drawerOverflowY=${before.drawerOverflowY}, drawer=${before.drawerClientH}/${before.drawerScrollH}px, tree=${before.treeClientH}/${before.treeScrollH}px)`,
-      );
-    } finally {
-      await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
-    }
-  }
-}
-
 async function main() {
   const staticDir = join(ROOT, 'apps/web/dist');
   const serverEntry = join(ROOT, 'apps/server/dist/index.js');
@@ -696,8 +632,12 @@ async function main() {
     workspaceDir,
     autoStartRunner: false,
     skipAdbProbe: true,
+    fetchImpl: async request => String(request).endsWith('/models')
+      ? Response.json({ data: [{ id: 'adjustable', supportedEfforts: ['low', 'high'] }, { id: 'fixed', supportedEfforts: [] }] })
+      : new Response(null, { status: 404 }),
   });
 
+  server.productStore.updateSettings({ upstreamBaseUrl: 'https://viewport.invalid/v1', defaultModelId: 'adjustable' });
   const { url } = await server.start(0, '127.0.0.1');
   const seeded = server.productStore.createSession({ title: '真视口冒烟会话' });
   const now = new Date().toISOString();
