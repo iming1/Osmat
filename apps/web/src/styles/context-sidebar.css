@@ -155,6 +155,8 @@
 .ctx-subagents .ah-tree-subdot.is-running { background: var(--cds-clay-ink); }
 .ctx-subagent-empty { margin: auto; display: grid; gap: 12px; justify-items: center; color: var(--remote-secondary); }
 .ctx-subagent-log { padding: 0 10px 10px; font-size: .9375rem; overflow-wrap: anywhere; }
+.ctx-subagent-log:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: -2px; border-radius: 10px; }
+.ctx-subagents .remote-icon-btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
 @media (hover: hover) {
   .ctx-subagents .ah-tree-subrow:hover { background: var(--remote-hover); }
 }

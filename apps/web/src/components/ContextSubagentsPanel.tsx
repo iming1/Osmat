@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { dispatchRemoteCommand, makeClientCmdId, splitThinkingContent, type RemoteTranscriptItem } from '../lib/agenthubRemoteClient';
 import { buildAgentHubSidebarModel, resolveCandidateConnectPlan, sameProviderSessionId, type AgentHubSidebarSubItem } from '../lib/agenthubSessionTree';
 import { subagentLabels } from '../lib/agenthubSubagentHelpers';
@@ -15,6 +15,7 @@ type PanelProps = {
   hub: AgentHubGlobalStore;
   parentKey?: string;
   isEn: boolean;
+  backButtonRef?: RefObject<HTMLButtonElement | null>;
   onOpenSession?: (runnerId: string, hubSessionId: string) => void;
 };
 
@@ -52,7 +53,7 @@ function statusText(child: AgentHubSidebarSubItem, isEn: boolean) {
   return isEn ? 'Idle' : '空闲';
 }
 
-export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: PanelProps) {
+export function ContextSubagentsPanel({ hub, parentKey, isEn, backButtonRef, onOpenSession }: PanelProps) {
   const parents = useMemo(() => buildAgentHubSidebarModel({
     runners: hub.runners, sessions: hub.sessions, selectedRunnerId: 'all', selectedAgentId: 'all',
     searchQuery: '', pendingCountForSession: hub.pendingCountForSession, isEn,
@@ -70,17 +71,37 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   const child = children[index];
   const [preview, setPreview] = useState<{ items?: readonly RemoteTranscriptItem[]; loading: boolean; stale?: boolean }>({ loading: false });
   const request = useRef<AbortController | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
+  const lastOpenedId = useRef<string | null>(null);
+  const pendingReturnFocus = useRef(false);
+  const previewId = child ? selected?.id : undefined;
   useEffect(() => {
     if (!child) {
-      setSelected(undefined);
+      const shouldRestore = pendingReturnFocus.current || Boolean(selected);
+      pendingReturnFocus.current = false;
+      if (selected) setSelected(undefined);
+      if (shouldRestore) {
+        const opener = lastOpenedId.current
+          ? children.find(item => sameProviderSessionId(item.providerSessionId, lastOpenedId.current!))
+          : undefined;
+        const target = (opener ? rowRefs.current.get(opener.key) : undefined)
+          ?? (children[0] ? rowRefs.current.get(children[0].key) : undefined)
+          ?? backButtonRef?.current;
+        target?.focus({ preventScroll: true });
+      }
       return;
     }
-    const unregister = registerOverlayBackHandler(() => setSelected(undefined));
+    (backButtonRef?.current ?? refreshButtonRef.current)?.focus({ preventScroll: true });
+    const unregister = registerOverlayBackHandler(() => {
+      pendingReturnFocus.current = true;
+      setSelected(undefined);
+    });
     return () => {
       unregister();
       request.current?.abort();
     };
-  }, [child && selected?.id]);
+  }, [previewId]);
 
   const read = async (target: AgentHubSidebarSubItem) => {
     request.current?.abort();
@@ -102,7 +123,13 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
         <IconSwarm size={24} />{isEn ? 'No subagents in this session' : '此会话暂无子代理'}
       </div>}
       {children.map((item, position) => (
-        <button type="button" key={item.key} className="ah-tree-subrow" onClick={() => void read(item)}>
+        <button
+          ref={(el) => { if (el) rowRefs.current.set(item.key, el); else rowRefs.current.delete(item.key); }}
+          type="button"
+          key={item.key}
+          className="ah-tree-subrow"
+          onClick={() => { lastOpenedId.current = item.providerSessionId; void read(item); }}
+        >
           <span className={`ah-tree-subdot is-${item.status.dotClass}`} aria-hidden="true" />
           <span className="ah-tree-subcopy">
             <span className="ah-tree-subtitle">{labels[position]}</span>
@@ -123,11 +150,13 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
     <section className="ctx-subagents">
       <div className="ah-preview-footer">
         <span>{statusText(child, isEn)} · {isEn ? 'Read only' : '只读'}</span>
-        <button type="button" className="remote-icon-btn" disabled={preview.loading} onClick={() => void read(child)}
+        <button ref={refreshButtonRef} type="button" className="remote-icon-btn" aria-disabled={preview.loading || undefined}
+          onClick={() => { if (!preview.loading) void read(child); }}
           aria-label={isEn ? 'Refresh preview' : '刷新预览'}><IconRefresh size={16} /></button>
       </div>
       <strong className="ctx-subagent-parent">{labels[index]}</strong>
-      <div className="ctx-subagent-log" role="log" aria-busy={preview.loading}>
+      <div className="ctx-subagent-log" role="log" tabIndex={0}
+        aria-label={isEn ? `${labels[index]} transcript` : `${labels[index]} 代理日志`} aria-busy={preview.loading}>
         {entries?.map(item => item.kind === 'user' ? <p key={item.id} className="sidechat-question">{item.text}</p> :
           <MarkdownView key={item.id} content={item.text} />)}
         {preview.stale && !isActive && <span>{isEn ? 'Refresh failed. Showing cached messages.' : '刷新失败，显示已缓存消息。'}</span>}
