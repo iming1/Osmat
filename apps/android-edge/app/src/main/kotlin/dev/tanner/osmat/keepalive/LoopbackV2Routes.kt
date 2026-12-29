@@ -49,6 +49,8 @@ internal class LoopbackV2Routes(
     private val dovetClient: DovetGatewayClient? = null,
 ) {
 
+    private val historyReads = LoopbackHistoryReads(agentHubClient)
+
     private fun hasAgentHubAuthOrOriginChanged(
         previous: SecureConfigStore.AgentHubGatewayConfig,
         next: SecureConfigStore.AgentHubGatewayConfig,
@@ -115,6 +117,8 @@ internal class LoopbackV2Routes(
 
         val method = req.method
         val path = req.path
+        fun historyReadId() = safeHeaders.entries.firstOrNull { it.key.equals("X-Osmat-History-Id", ignoreCase = true) }
+            ?.value?.trim().orEmpty()
 
         when {
             (method == "GET" || method == "HEAD") && path == "/v1/tools" -> {
@@ -288,7 +292,7 @@ internal class LoopbackV2Routes(
                     ?: body["action"].strOrNull()?.let(::listOf)
                     ?: emptyList()
                 val shot = body["includeScreenshot"].boolOrNull() == true
-                val res = runBlocking { shizukuExecutor.executeActions(actions, includeScreenshot = shot) }
+                val res = runBlocking { shizukuExecutor.executeActions(actions, includeScreenshot = shot, expectedTap = body["expectedTap"]) }
                 respond(200, res.toString())
                 return true
             }
@@ -679,6 +683,12 @@ internal class LoopbackV2Routes(
                 return true
             }
 
+            method == "POST" && path == "/v1/agenthub/history/cancel" -> {
+                historyReads.cancel(historyReadId())
+                respond(200, """{"ok":true}""")
+                return true
+            }
+
             path.startsWith("/v3/remote/") -> {
                 val normalizedPath = AgentHubGatewayClient.normalizeRemoteV3Path(path)
                 if (normalizedPath == null) {
@@ -694,7 +704,7 @@ internal class LoopbackV2Routes(
                 if (method == "POST" && normalizedPath == "/v3/remote/push/fcm/register") {
                     OsmatPushManager.awaitPendingFcmOps()
                 }
-                val res = agentHubClient.proxyJson(method, pathWithQuery, reqBody)
+                val res = historyReads.proxy(method, pathWithQuery, reqBody, historyReadId())
                 respond(res.status, res.bodyJson, retryAfter = res.retryAfter)
                 return true
             }
