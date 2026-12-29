@@ -8,6 +8,7 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import { IconArrowUp, IconStop, IconTrash } from './Icons';
 import { MarkdownView } from './MarkdownView';
+import { canAutoFocusInput, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import '../styles/sidechat.css';
 
 type Message = { role: 'user' | 'assistant'; content: string };
@@ -22,11 +23,13 @@ function recentText(store: OsmatProductStore, remote?: AgentHubGlobalStore) {
   }).join('\n');
 }
 
-export function Sidechat({ host, store, remote, isEn }: {
-  host: HTMLDivElement | null; store: OsmatProductStore; remote?: AgentHubGlobalStore; isEn: boolean;
+export function Sidechat({ host, store, remote, isEn, isMobile = false }: {
+  host: HTMLDivElement | null; store: OsmatProductStore; remote?: AgentHubGlobalStore; isEn: boolean; isMobile?: boolean;
 }) {
   const log = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
+  const imeGuard = useImeCompositionGuard({ scopeKey: host ? 'open' : 'closed' });
   const [history, setHistory] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [quote, setQuote] = useState('');
@@ -36,9 +39,13 @@ export function Sidechat({ host, store, remote, isEn }: {
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [history, pending, host]);
+  useEffect(() => {
+    if (host && canAutoFocusInput()) textareaRef.current?.focus({ preventScroll: true });
+  }, [host]);
   if (!host) return null;
 
   const send = async () => {
+    imeGuard.reset();
     const question = draft.trim();
     if (!question || request.current) return;
     const controller = new AbortController();
@@ -99,12 +106,18 @@ export function Sidechat({ host, store, remote, isEn }: {
             onClick={() => { setHistory([]); setQuote(''); setError(''); }}><IconTrash size={17} /></button>}
         </div>
         <form onSubmit={event => { event.preventDefault(); void send(); }}>
-          <textarea rows={2} maxLength={4000} value={draft} readOnly={Boolean(pending)}
+          <textarea ref={textareaRef} rows={2} maxLength={4000} value={draft} readOnly={Boolean(pending)}
             aria-label={isEn ? 'Side question' : '侧聊问题'} placeholder={isEn ? 'Ask here…' : '输入问题…'}
+            onCompositionStart={imeGuard.onCompositionStart}
+            onCompositionEnd={imeGuard.onCompositionEnd}
+            onBlur={imeGuard.onBlur}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              if (imeGuard.isComposingKeyEvent(event)) return;
+              if (isMobile && !(event.ctrlKey || event.metaKey)) return;
+              if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
+                if (event.repeat) return;
                 void send();
               }
             }} />

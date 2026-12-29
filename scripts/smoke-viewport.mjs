@@ -68,7 +68,10 @@ async function checkSidechatFocus(cdp, sessionId, mobile) {
       await cdp.eval(sessionId, `${menuItem}.focus()`);
       await key('Enter', 13);
     }
-    if (!await waitFor(`document.activeElement?.id === 'osmat-context-sidebar'`)) {
+    const focusTarget = mobile
+      ? `document.activeElement?.id === 'osmat-context-sidebar'`
+      : `document.activeElement?.matches('#osmat-context-sidebar textarea')`;
+    if (!await waitFor(focusTarget)) {
       return `${action}: focus did not enter drawer from ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 120)')}`;
     }
     const target = action === 'outside' ? '.remote-composer-card .is-model' : trigger;

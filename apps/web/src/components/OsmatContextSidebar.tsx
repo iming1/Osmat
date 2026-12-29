@@ -87,7 +87,9 @@ export function OsmatContextSidebar({
     };
   }, [drawerOpen]);
   useEffect(() => {
-    if (drawerOpen) asideRef.current?.focus({ preventScroll: true });
+    if (drawerOpen && asideRef.current && !asideRef.current.contains(document.activeElement)) {
+      asideRef.current.focus({ preventScroll: true });
+    }
   }, [drawerOpen, tab]);
   const close = () => store.setRightSidebarOpen(false);
   const { dragBind } = useBottomSheetPhysics({
