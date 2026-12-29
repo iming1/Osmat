@@ -241,7 +241,6 @@ export function useProductSessionPagination(deps: {
     const sid = sessionId.trim();
     if (!sid) return;
     const totalEntries = Number.isFinite(entryCount) ? Math.max(0, Math.trunc(entryCount)) : 0;
-    olderLoadSeqRef.current += 1;
     const nextEntry: SessionPaginationState = {
       totalEntries,
       loadedOffset: 0,
@@ -408,6 +407,7 @@ export function useProductSessionPagination(deps: {
       clearLoading();
       return false;
     }
+    if (!paginationBySessionRef.current[sid]?.hasMoreOlder) return false;
     if (!page || page.session.sessionId !== sid || !Array.isArray(page.session.entries)) {
       clearLoading();
       return false;

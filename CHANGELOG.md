@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复后台会话结束并取回完整历史时，误丢弃当前会话正在加载的上一页；只忽略已补全会话自己的过期分页。
 - 修复长会话在尾页分页加载后完成新一轮对话对账（`settlePostRunSession` / 断线重连收尾）时未重置分页状态的问题：由 `useProductSessionPagination` 暴露 `markSessionHistoryComplete` 在全量规范历史替换 `session.entries` 时将分页状态重置为 `loadedOffset: 0` 与 `hasMoreOlder: false`（解除 `deferInitialPreview` 卡滞），并在 `loadOlderHistory` 与 `prependOlderSessionEntries` 补充防重复前置提升守卫，避免上滑加载更早消息时顺序错乱。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
