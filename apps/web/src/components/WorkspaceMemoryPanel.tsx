@@ -189,7 +189,11 @@ export function WorkspaceMemoryPanel({ store, root, en }: {
           message={loadError}
           isEn={en}
           retrying={pending === 'read'}
-          onRetry={() => void request('read')}
+          disabled={busy || !!changed}
+          onRetry={() => {
+            if (busy || changed) return;
+            void request('read');
+          }}
         />
       )}
       {(status || (pending === 'read' && !loadError)) && (

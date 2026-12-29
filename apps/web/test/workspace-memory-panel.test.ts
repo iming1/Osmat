@@ -334,6 +334,88 @@ describe('WorkspaceMemoryPanel plain-language copy and edit UX', () => {
     expect(collectElements(tree).find((el) => el.type === 'textarea')?.props.value).toBe('Initial workspace summary');
   });
 
+  it('disables InlineErrorBanner Retry while unsaved draft exists after refresh failure and re-enables after Cancel', async () => {
+    const fetchProductJson = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, memory: makeMemory({ text: 'Alpha' }) } })
+      .mockResolvedValueOnce({ ok: false, status: 503, data: null })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, memory: makeMemory({ revision: 2, text: 'Alpha (server)' }) } });
+
+    const { render, InlineErrorBanner } = await mountWorkspaceMemoryPanel({ en: true, fetchProductJson });
+    render();
+    await flushMicrotasks();
+    let tree = render();
+
+    // Explicit refresh fails while existing memory remains editable.
+    const refreshBtn = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode) === 'Refresh',
+    );
+    expect(refreshBtn).toBeDefined();
+    expect(refreshBtn!.props.disabled).toBe(false);
+    (refreshBtn!.props.onClick as () => void)();
+    await flushMicrotasks();
+    tree = render();
+
+    expect(fetchProductJson).toHaveBeenCalledTimes(2);
+    expect(collectElements(tree).find((el) => el.type === InlineErrorBanner)).toBeDefined();
+
+    // User edits the summary draft.
+    const textarea = collectElements(tree).find((el) => el.type === 'textarea');
+    (textarea!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'Edited Alpha' },
+    });
+    tree = render();
+
+    // Both Refresh and InlineErrorBanner Retry must be disabled to protect unsaved edits.
+    const refreshAfterEdit = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode) === 'Refresh',
+    );
+    expect(refreshAfterEdit?.props.disabled).toBe(true);
+
+    const bannerAfterEdit = collectElements(tree).find((el) => el.type === InlineErrorBanner);
+    expect(bannerAfterEdit).toBeDefined();
+    expect(bannerAfterEdit!.props.retrying).toBe(false);
+    expect(bannerAfterEdit!.props.disabled).toBe(true);
+
+    const renderedBannerDisabled = InlineErrorBanner(
+      bannerAfterEdit!.props as Parameters<typeof InlineErrorBanner>[0],
+    );
+    const retryBtnDisabled = collectElements(renderedBannerDisabled).find((el) => el.type === 'button');
+    expect(retryBtnDisabled?.props.disabled).toBe(true);
+    expect(textContent(retryBtnDisabled?.props.children as ReactNode)).toBe('Retry');
+
+    // Even direct invocation of onRetry while dirty must not issue a read or overwrite draft.
+    (bannerAfterEdit!.props.onRetry as () => void)();
+    await flushMicrotasks();
+    tree = render();
+    expect(fetchProductJson).toHaveBeenCalledTimes(2);
+    expect(collectElements(tree).find((el) => el.type === 'textarea')?.props.value).toBe('Edited Alpha');
+
+    // Discarding edits via Cancel re-enables Retry so the user can recover.
+    const cancelBtn = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode) === 'Cancel',
+    );
+    expect(cancelBtn).toBeDefined();
+    (cancelBtn!.props.onClick as () => void)();
+    tree = render();
+
+    const bannerAfterCancel = collectElements(tree).find((el) => el.type === InlineErrorBanner);
+    expect(bannerAfterCancel?.props.disabled).toBe(false);
+    const renderedBannerEnabled = InlineErrorBanner(
+      bannerAfterCancel!.props as Parameters<typeof InlineErrorBanner>[0],
+    );
+    const retryBtnEnabled = collectElements(renderedBannerEnabled).find((el) => el.type === 'button');
+    expect(retryBtnEnabled?.props.disabled).toBe(false);
+
+    (bannerAfterCancel!.props.onRetry as () => void)();
+    await flushMicrotasks();
+    tree = render();
+
+    expect(fetchProductJson).toHaveBeenCalledTimes(3);
+    expect(collectElements(tree).find((el) => el.type === InlineErrorBanner)).toBeUndefined();
+    expect(collectElements(tree).find((el) => el.type === 'textarea')?.props.value).toBe('Alpha (server)');
+  });
+
   it('renders topic promotion confirmation inline inside the triggering topic row', async () => {
     const { render } = await mountWorkspaceMemoryPanel({ en: true });
     render();
