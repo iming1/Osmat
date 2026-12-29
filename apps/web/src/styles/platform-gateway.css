@@ -540,12 +540,12 @@
 }
 
 .platform-push-status.is-alert {
-  color: light-dark(#991b1b, #fca5a5);
+  color: var(--danger-ink);
   font-weight: 500;
 }
 
 .platform-push-status.is-ok {
-  color: light-dark(#166534, #86efac);
+  color: var(--ok-ink);
   font-weight: 500;
 }
 
