@@ -255,6 +255,79 @@ describe('Bounded multi-pass localStorage quota recovery', () => {
     }
   });
 
+  it('falls back to the least-compacted fitting candidate when restoring raw sessions hits quota due to a concurrent same-origin tab write', () => {
+    const unpinned = Array.from({ length: 7 }, (_, idx) =>
+      makeSession({
+        sessionId: `sess_tab_unpinned_${idx}`,
+        title: `Unpinned ${idx}`,
+        pinned: false,
+        updatedAt: `2026-12-${String(10 + idx).padStart(2, '0')}T00:00:00.000Z`,
+        entries: [makeEntry(`e_tu_${idx}`, 'user', 'U'.repeat(160))],
+      }),
+    );
+    const pinned = makeSession({
+      sessionId: 'sess_tab_pinned',
+      title: 'Pinned',
+      pinned: true,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      entries: [makeEntry('e_tp', 'user', 'P'.repeat(160))],
+    });
+
+    const initialSessions = [...unpinned, pinned];
+    const initialSessionsRaw = JSON.stringify(initialSessions);
+    expect(initialSessionsRaw.length).toBeLessThan(4500);
+
+    const auxKey = 'osmat.v2.drafts';
+    const auxValue = { draft: 'X'.repeat(4990) };
+    expect(JSON.stringify(auxValue).length).toBe(5002);
+
+    const { store, dispatched } = installMockWindow({
+      initial: { [LS_PRODUCT_KEYS.sessions]: initialSessionsRaw },
+      maxTotalBytes: 4500,
+    });
+
+    // Simulate another same-origin tab consuming 2200 chars right after the first session probe write
+    const origSetItem = window.localStorage.setItem;
+    let injectedPeerWrite = false;
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      origSetItem(k, v);
+      if (!injectedPeerWrite && k === LS_PRODUCT_KEYS.sessions) {
+        injectedPeerWrite = true;
+        store.set('osmat.peer.tab', 'T'.repeat(2200));
+      }
+    });
+
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(auxKey, auxValue);
+      expect(injectedPeerWrite).toBe(true);
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe('quota_exceeded');
+      expect(result.key).toBe(auxKey);
+      expect(store.has(auxKey)).toBe(false);
+      expect(warnings).toEqual([{ key: auxKey, activeSessionId: undefined }]);
+      expect(dispatched.some((ev) => ev.type === OSMAT_LOCAL_STORAGE_QUOTA_EVENT)).toBe(true);
+
+      const saved = JSON.parse(store.get(LS_PRODUCT_KEYS.sessions) ?? '[]') as PersistentChatSession[];
+      // Instead of leaving only the 1 pinned session from the most-compacted probe,
+      // rollback searches candidates and restores the least-compacted fitting version (keeping unpinned sessions).
+      expect(saved.length).toBeGreaterThan(1);
+      expect(saved.find((s) => s.sessionId === 'sess_tab_pinned')?.entries).toHaveLength(1);
+
+      const savedById = new Map(saved.map((s) => [s.sessionId, s]));
+      const uniqueTouched = unpinned.filter((s) => {
+        const next = savedById.get(s.sessionId);
+        return !next || next.entries.length < s.entries.length;
+      }).length;
+      expect(result.compactedSessions).toBe(uniqueTouched);
+      expect(result.compactedEntries).toBe(uniqueTouched);
+    } finally {
+      off();
+    }
+  });
+
   it('restores original sessions cache and preserves existing auxiliary key when target cannot fit alongside protected sessions', () => {
     const unpinned = Array.from({ length: 4 }, (_, idx) =>
       makeSession({

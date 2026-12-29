@@ -247,6 +247,30 @@ function buildSessionCompactionCandidates(
   return candidates;
 }
 
+function restoreLeastCompactedCandidate(
+  candidates: SessionCompactionCandidate[],
+  mostCompactedIndex: number,
+): SessionCompactionCandidate {
+  let bestIndex = mostCompactedIndex;
+  let low = 0;
+  let high = mostCompactedIndex - 1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = candidates[mid]!;
+    try {
+      window.localStorage.setItem(SESSIONS_STORAGE_KEY, candidate.serialized);
+      bestIndex = mid;
+      high = mid - 1;
+    } catch (restoreErr) {
+      if (!isQuotaExceededError(restoreErr)) {
+        break;
+      }
+      low = mid + 1;
+    }
+  }
+  return candidates[bestIndex]!;
+}
+
 function tryCompactAuxiliaryStorageForQuota(
   key: string,
   serialized: string,
@@ -302,43 +326,29 @@ function tryCompactAuxiliaryStorageForQuota(
           try {
             window.localStorage.setItem(key, serialized);
           } catch (retryErr) {
-            let restored = false;
+            let compactedSessions = 0;
+            let compactedEntries = 0;
             try {
               window.localStorage.setItem(SESSIONS_STORAGE_KEY, raw);
-              restored = true;
-            } catch {
-              restored = false;
+            } catch (restoreRawErr) {
+              const fallback = isQuotaExceededError(restoreRawErr)
+                ? restoreLeastCompactedCandidate(candidates, mostCompactedIndex)
+                : mostCompacted;
+              compactedSessions = fallback.compactedSessions;
+              compactedEntries = fallback.compactedEntries;
             }
             if (!isQuotaExceededError(retryErr)) {
               return { kind: 'error', error: retryErr };
             }
             return {
               kind: 'quota_exceeded',
-              compactedSessions: restored ? 0 : mostCompacted.compactedSessions,
-              compactedEntries: restored ? 0 : mostCompacted.compactedEntries,
+              compactedSessions,
+              compactedEntries,
               error: retryErr,
             };
           }
 
-          let bestIndex = mostCompactedIndex;
-          let low = 0;
-          let high = mostCompactedIndex - 1;
-          while (low <= high) {
-            const mid = Math.floor((low + high) / 2);
-            const candidate = candidates[mid]!;
-            try {
-              window.localStorage.setItem(SESSIONS_STORAGE_KEY, candidate.serialized);
-              bestIndex = mid;
-              high = mid - 1;
-            } catch (restoreErr) {
-              if (!isQuotaExceededError(restoreErr)) {
-                break;
-              }
-              low = mid + 1;
-            }
-          }
-
-          const chosen = candidates[bestIndex]!;
+          const chosen = restoreLeastCompactedCandidate(candidates, mostCompactedIndex);
           return {
             kind: 'saved',
             compactedSessions: chosen.compactedSessions,
