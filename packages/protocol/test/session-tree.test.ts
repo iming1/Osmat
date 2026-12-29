@@ -499,6 +499,87 @@ describe('session-tree legacy flat branch helpers', () => {
     expect(indexSiblingBranches(toolCycle).size).toBe(0);
   });
 
+  it('indexSiblingBranches keeps active-path terminal assistant when another branch continues a tool loop', () => {
+    // u1 -> a1 -> u2 -> a3 (user follow-up path)
+    // u1 -> a1 -> tc -> tr -> a1b (inactive tool-loop continuation off a1)
+    // u1 -> a2 (sibling reply to u1)
+    const forkedAssistant: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Question 1'),
+      mk('a1', 'u1', 'assistant', 'Reply 1'),
+      mk('u2', 'a1', 'user', 'Follow-up on Reply 1'),
+      mk('a3', 'u2', 'assistant', 'Follow-up answer'),
+      mk('a2', 'u1', 'assistant', 'Reply 2'),
+      mk('tc', 'a1', 'tool_call', '{"path":"a.ts"}'),
+      mk('tr', 'tc', 'tool_result', 'ok'),
+      mk('a1b', 'tr', 'assistant', 'Tool-continued Reply 1b'),
+    ];
+
+    // Active path u1 -> a1 -> u2 -> a3: a1 is terminal on this path and must keep 2-item nav to a2
+    const userPathIndex = indexSiblingBranches(forkedAssistant, new Set(['u1', 'a1', 'u2', 'a3']));
+    expect(userPathIndex.size).toBe(1);
+    expect(userPathIndex.get('a1')).toEqual({
+      index: 0,
+      total: 2,
+      prevLeafId: null,
+      nextLeafId: 'a2',
+      siblings: [
+        { entryId: 'a1', leafId: 'a1b' },
+        { entryId: 'a2', leafId: 'a2' },
+      ],
+    });
+
+    // Active path u1 -> a1 -> tc -> tr -> a1b: a1 is intermediate, a1b is terminal and pairs with a2
+    const toolPathIndex = indexSiblingBranches(forkedAssistant, new Set(['u1', 'a1', 'tc', 'tr', 'a1b']));
+    expect(toolPathIndex.size).toBe(1);
+    expect(toolPathIndex.has('a1')).toBe(false);
+    expect(toolPathIndex.get('a1b')).toEqual({
+      index: 1,
+      total: 2,
+      prevLeafId: 'a2',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'a2', leafId: 'a2' },
+        { entryId: 'a1b', leafId: 'a1b' },
+      ],
+    });
+
+    // Active path u1 -> a2: pairs with terminal leaf a1b on the sibling branch
+    const siblingPathIndex = indexSiblingBranches(forkedAssistant, new Set(['u1', 'a2']));
+    expect(siblingPathIndex.size).toBe(1);
+    expect(siblingPathIndex.get('a2')).toEqual({
+      index: 0,
+      total: 2,
+      prevLeafId: null,
+      nextLeafId: 'a1b',
+      siblings: [
+        { entryId: 'a2', leafId: 'a2' },
+        { entryId: 'a1b', leafId: 'a1b' },
+      ],
+    });
+
+    // Without sibling a2, neither active path produces a false sibling group between a1 and a1b
+    const noOtherSibling = forkedAssistant.filter((e) => e.id !== 'a2');
+    expect(indexSiblingBranches(noOtherSibling, new Set(['u1', 'a1', 'u2', 'a3'])).size).toBe(0);
+    expect(indexSiblingBranches(noOtherSibling, new Set(['u1', 'a1', 'tc', 'tr', 'a1b'])).size).toBe(0);
+
+    // Shared tool_result branching into two assistant replies still excludes ancestor a1
+    const sharedToolResultFork: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Inspect'),
+      mk('a1', 'u1', 'assistant', 'Running tool'),
+      mk('tc', 'a1', 'tool_call', '{"path":"x.ts"}'),
+      mk('tr', 'tc', 'tool_result', 'data'),
+      mk('a1b', 'tr', 'assistant', 'Interpretation B'),
+      mk('a1c', 'tr', 'assistant', 'Interpretation C'),
+    ];
+    const sharedForkIndex = indexSiblingBranches(
+      sharedToolResultFork,
+      new Set(['u1', 'a1', 'tc', 'tr', 'a1c']),
+    );
+    expect(sharedForkIndex.size).toBe(1);
+    expect(sharedForkIndex.has('a1')).toBe(false);
+    expect(sharedForkIndex.get('a1c')?.prevLeafId).toBe('a1b');
+  });
+
   it('sameBranchSiblingInfo compares fields and sibling targets structurally', () => {
     const base: BranchSiblingInfo = {
       index: 1,
