@@ -31,10 +31,10 @@ function makeTempDir(prefix = 'osmat-bg-iso-'): string {
 }
 
 function echoStdinCommand(readyToken: string): string {
-  const script = `console.log(${JSON.stringify(readyToken)}); process.stdin.on('data', d => console.log('stdin:' + d.toString().trim())); setTimeout(() => process.exit(), 30000)`;
+  const script = `console.log(process.argv[1]); process.stdin.on('data', d => console.log('stdin:' + d.toString().trim())); setTimeout(() => process.exit(), 30000)`;
   return process.platform === 'win32'
-    ? `& '${process.execPath.replaceAll("'", "''")}' -e "${script.replaceAll('"', '\\"')}"`
-    : `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+    ? `& '${process.execPath.replaceAll("'", "''")}' -e '${script.replaceAll("'", "''")}' '${readyToken.replaceAll("'", "''")}'`
+    : `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)} ${JSON.stringify(readyToken)}`;
 }
 
 afterEach(async () => {
