@@ -6,6 +6,7 @@ import {
   ARCHIVE_LEGACY_KEY as LEGACY_KEY,
   ARCHIVE_MAX_STORED_KEYS as MAX_STORED_KEYS,
   ARCHIVE_OFFLINE_PENDING_KEY as OFFLINE_PENDING_KEY,
+  createOfflineOpId,
   importLegacyKeysFrom,
   mergeOfflinePendingIntoScope,
   migrateOfflinePendingToLegacyScope,
@@ -184,6 +185,9 @@ function readPendingMap(key = pendingKey()): PendingMap {
       const seq = Number.isSafeInteger((entry as PendingEntry).seq) && (entry as PendingEntry).seq >= 0
         ? (entry as PendingEntry).seq
         : 0;
+      const opId = typeof (entry as PendingEntry).opId === 'string' && (entry as PendingEntry).opId
+        ? (entry as PendingEntry).opId
+        : undefined;
       const importedOfflineToken = typeof (entry as PendingEntry).importedOfflineToken === 'string'
         ? (entry as PendingEntry).importedOfflineToken
         : undefined;
@@ -191,6 +195,7 @@ function readPendingMap(key = pendingKey()): PendingMap {
       result[k] = {
         archived: (entry as PendingEntry).archived,
         seq,
+        ...(opId ? { opId } : {}),
         ...(importedOfflineToken ? { importedOfflineToken } : {}),
         ...(acked ? { acked } : {}),
       };
@@ -258,23 +263,27 @@ export function writeArchivedRemoteSessionKeys(next: ReadonlySet<string>): void 
   const previous = readArchivedRemoteSessionKeys();
   const targetPendingKey = storageKey === LEGACY_KEY ? OFFLINE_PENDING_KEY : pendingKey();
   const changes = readPendingMap(targetPendingKey);
-  const preserveImportedToken = targetPendingKey !== OFFLINE_PENDING_KEY;
+  const isOfflineTarget = targetPendingKey === OFFLINE_PENDING_KEY;
   let mutated = false;
   for (const key of previous) {
     if (!next.has(key)) {
-      const token = preserveImportedToken ? changes[key]?.importedOfflineToken : undefined;
-      changes[key] = token
-        ? { archived: false, seq: allocateSeq(changes), importedOfflineToken: token }
-        : { archived: false, seq: allocateSeq(changes) };
+      const token = isOfflineTarget ? undefined : changes[key]?.importedOfflineToken;
+      changes[key] = isOfflineTarget
+        ? { archived: false, seq: allocateSeq(changes), opId: createOfflineOpId() }
+        : token
+          ? { archived: false, seq: allocateSeq(changes), importedOfflineToken: token }
+          : { archived: false, seq: allocateSeq(changes) };
       mutated = true;
     }
   }
   for (const key of next) {
     if (!previous.has(key)) {
-      const token = preserveImportedToken ? changes[key]?.importedOfflineToken : undefined;
-      changes[key] = token
-        ? { archived: true, seq: allocateSeq(changes), importedOfflineToken: token }
-        : { archived: true, seq: allocateSeq(changes) };
+      const token = isOfflineTarget ? undefined : changes[key]?.importedOfflineToken;
+      changes[key] = isOfflineTarget
+        ? { archived: true, seq: allocateSeq(changes), opId: createOfflineOpId() }
+        : token
+          ? { archived: true, seq: allocateSeq(changes), importedOfflineToken: token }
+          : { archived: true, seq: allocateSeq(changes) };
       mutated = true;
     }
   }

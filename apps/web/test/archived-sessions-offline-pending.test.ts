@@ -445,7 +445,7 @@ describe('archivedSessionsStore — offline pending queue & mirror generation fe
     // User unarchives the session while offline -> offlinePending gets seq: 1 (archived: false).
     writeArchivedRemoteSessionKeys(new Set());
     expect(JSON.parse(localStorage.getItem(OFFLINE_PENDING_KEY) || '{}')).toEqual({
-      [key]: { archived: false, seq: 1 },
+      [key]: { archived: false, seq: 1, opId: expect.any(String) },
     });
 
     const serverKeys = new Set<string>([key]);

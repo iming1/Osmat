@@ -13,6 +13,7 @@ export const ARCHIVE_MAX_STORED_KEYS = 4000;
 export interface ArchivePendingEntry {
   archived: boolean;
   seq: number;
+  opId?: string;
   importedOfflineToken?: string;
   acked?: true;
 }
@@ -20,13 +21,25 @@ export interface ArchivePendingEntry {
 export type ArchivePendingMap = Record<string, ArchivePendingEntry>;
 
 const importedOfflineByScope = new Map<string, Record<string, string>>();
+let offlineOpCounter = 0;
+
+export function createOfflineOpId(): string {
+  const randomUuid = typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : null;
+  if (randomUuid) return randomUuid;
+  offlineOpCounter += 1;
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${offlineOpCounter}`;
+}
 
 function importedOfflineKey(storageKey: string): string {
   return storageKey + '.offlineImported';
 }
 
 function offlineEntryToken(entry: ArchivePendingEntry): string {
-  return `${entry.archived ? 1 : 0}:${entry.seq}`;
+  return entry.opId
+    ? `${entry.archived ? 1 : 0}:${entry.seq}:${entry.opId}`
+    : `${entry.archived ? 1 : 0}:${entry.seq}`;
 }
 
 export function resetImportedOfflineCache(): void {
