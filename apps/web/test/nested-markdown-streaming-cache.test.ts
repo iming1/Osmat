@@ -82,6 +82,7 @@ vi.mock('../src/components/MarkdownExtras', async (importOriginal) => {
 
 import { MarkdownBlockItem, RemoteLinkContext } from '../src/components/MarkdownCodeAndBlocks';
 import { splitMarkdownBlocks } from '../src/components/MarkdownExtras';
+import { parseMarkdownAlert, visitMarkdownHighlightSegments } from '../src/components/markdownInlineParser';
 import { MarkdownView } from '../src/components/MarkdownView';
 import { NestedMarkdownBody, type NestedMarkdownBlockProps } from '../src/components/NestedMarkdownBody';
 import { EMPTY_STREAMING_CACHE } from '../src/components/markdownStreamingCache';
@@ -140,14 +141,9 @@ function extractDetailsBody(rawBlock: string): string {
   return summaryHit ? summaryHit[2]!.trim() : innerRaw;
 }
 
-function extractQuoteInner(rawBlock: string): { isAlert: boolean; body: string } {
+function extractQuoteInner(rawBlock: string): string {
   const stripped = rawBlock.split('\n').map((l) => l.trimStart().replace(/^>\s?/, ''));
-  const alertHit = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(stripped[0] ?? '');
-  if (alertHit) {
-    const rest = [alertHit[2], ...stripped.slice(1)].filter((s) => s !== undefined && s !== '').join('\n');
-    return { isAlert: true, body: rest };
-  }
-  return { isAlert: false, body: stripped.join('\n').trim() };
+  return parseMarkdownAlert(stripped)?.body ?? stripped.join('\n').trim();
 }
 
 function buildLongInnerMarkdown(targetBytes: number): string {
@@ -172,6 +168,26 @@ afterEach(() => {
 });
 
 describe('NestedMarkdownBody streaming cache & parity', () => {
+  const alertWithCode = ['> [!NOTE]', '> ```txt', '> alpha', '>', '> beta', '> ```'].join('\n');
+
+  it.each([false, true])('preserves empty code lines inside a callout (streaming=%s)', (isStreaming) => {
+    const html = renderToStaticMarkup(createElement(MarkdownView, { content: alertWithCode, isStreaming }));
+    expect(html).toContain('<code>alpha\n\nbeta</code>');
+  });
+
+  it('indexes the original code inside a callout for in-chat search', () => {
+    const segments: string[] = [];
+    visitMarkdownHighlightSegments(alertWithCode, (text) => segments.push(text));
+    expect(segments).toEqual(['alpha\n\nbeta']);
+  });
+
+  it('keeps a paragraph break after text on the callout marker line', () => {
+    const content = '> [!TIP] First paragraph\n>\n> Second paragraph';
+    const html = renderToStaticMarkup(createElement(MarkdownView, { content }));
+    expect(html).toContain('<p class="md-paragraph">First paragraph</p>');
+    expect(html).toContain('<p class="md-paragraph">Second paragraph</p>');
+  });
+
   it('matches splitMarkdownBlocks incrementally for <details>, GFM callouts, and blockquotes', () => {
     const inner = [
       'First paragraph with **bold**.',
@@ -203,14 +219,14 @@ describe('NestedMarkdownBody streaming cache & parity', () => {
         doc: alertDoc,
         keyBase: 'k-ab-',
         wrapperClassName: 'md-alert-body',
-        extract: (s: string) => extractQuoteInner(s).body,
+        extract: extractQuoteInner,
       },
       {
         name: 'blockquote',
         doc: quoteDoc,
         keyBase: 'k-qb-',
         wrapperClassName: undefined,
-        extract: (s: string) => extractQuoteInner(s).body,
+        extract: extractQuoteInner,
       },
     ];
 

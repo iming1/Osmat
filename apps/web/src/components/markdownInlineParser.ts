@@ -230,6 +230,14 @@ export function parseFencedCodeBlock(
   return { lang, code: body, isValidClosingFence };
 }
 
+export function parseMarkdownAlert(stripped: readonly string[]) {
+  const marker = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(stripped[0] ?? '');
+  if (!marker) return null;
+  const lines = stripped.slice(1);
+  if (marker[2]) lines.unshift(marker[2]);
+  return { kind: marker[1]!.toUpperCase(), body: lines.join('\n') };
+}
+
 function visitListNodes(nodes: readonly NestedListItemNode[], onSegment: (segment: string) => void): void {
   for (const item of nodes) {
     visitInlineHighlightSegments(item.text, onSegment);
@@ -302,9 +310,9 @@ function visitMarkdownBlockHighlightSegments(
 
   if (lines.every((l) => l.trimStart().startsWith('>') || !l.trim())) {
     const stripped = lines.map((l) => l.trimStart().replace(/^>\s?/, ''));
-    const alertHit = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(stripped[0] ?? '');
-    if (alertHit) {
-      const rest = [alertHit[2], ...stripped.slice(1)].filter((s) => s !== undefined && s !== '').join('\n');
+    const alert = parseMarkdownAlert(stripped);
+    if (alert) {
+      const rest = alert.body;
       if (rest && nestDepth < 2) {
         for (const innerBlock of splitMarkdownBlocks(rest)) {
           visitMarkdownBlockHighlightSegments(innerBlock, onSegment, nestDepth + 1);
