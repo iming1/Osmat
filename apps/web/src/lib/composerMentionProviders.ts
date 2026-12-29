@@ -225,38 +225,85 @@ function resolveModelMentionToken(
   return null;
 }
 
-function formatStrippedMentionGap(prefix: string, trailing: string): string {
-  if (!trailing) return prefix;
-  return /^[ \t]+$/.test(prefix) ? trailing : `${prefix}${trailing}`;
+interface MatchedModelMention {
+  start: number;
+  end: number;
+  modelId: string;
 }
 
-function normalizeMentionStrippedText(text: string): string {
-  return text.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').trim();
+function collectModelMentionSpans(
+  text: string,
+  models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
+): MatchedModelMention[] {
+  if (!/@model:/i.test(text)) return [];
+  const { byId, byName } = buildModelMentionLookup(models);
+  const allowCatalogFallback = models.length === 0;
+  const matches: MatchedModelMention[] = [];
+  for (const m of text.matchAll(MODEL_MENTION_TOKEN_RE)) {
+    const prefix = m[1] ?? '';
+    const rawToken = m[2] ?? '';
+    const resolved = resolveModelMentionToken(rawToken, byId, byName, allowCatalogFallback);
+    if (!resolved) continue;
+    const matchIndex = m.index ?? 0;
+    const start = matchIndex + prefix.length;
+    const end = matchIndex + m[0].length - resolved.trailing.length;
+    matches.push({ start, end, modelId: resolved.resolved });
+  }
+  return matches;
+}
+
+function removeMentionSpan(text: string, start: number, end: number): string {
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const leftSpaces = /[ \t]+$/.exec(before)?.[0] ?? '';
+  const rightSpaces = /^[ \t]+/.exec(after)?.[0] ?? '';
+  const beforeNoSpaces = before.slice(0, before.length - leftSpaces.length);
+  const afterNoSpaces = after.slice(rightSpaces.length);
+  const atLineStart = beforeNoSpaces.length === 0 || beforeNoSpaces.endsWith('\n');
+  const atLineEnd = afterNoSpaces.length === 0 || afterNoSpaces.startsWith('\n') || afterNoSpaces.startsWith('\r\n');
+
+  if (atLineStart && atLineEnd) {
+    if (afterNoSpaces.startsWith('\r\n')) return beforeNoSpaces + afterNoSpaces.slice(2);
+    if (afterNoSpaces.startsWith('\n')) return beforeNoSpaces + afterNoSpaces.slice(1);
+    if (beforeNoSpaces.endsWith('\r\n')) return beforeNoSpaces.slice(0, -2);
+    if (beforeNoSpaces.endsWith('\n')) return beforeNoSpaces.slice(0, -1);
+    return '';
+  }
+  if (atLineStart) {
+    return before + afterNoSpaces;
+  }
+  if (atLineEnd) {
+    return beforeNoSpaces + afterNoSpaces;
+  }
+  return beforeNoSpaces + after;
+}
+
+function removeMentionSpans(text: string, spans: readonly MatchedModelMention[]): string {
+  let cleaned = text;
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const { start, end } = spans[i]!;
+    cleaned = removeMentionSpan(cleaned, start, end);
+  }
+  return cleaned;
 }
 
 export function parseModelMentionsFromPrompt(
   text: string,
   models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
 ): { mentionedModelIds: string[]; cleanedPrompt: string } {
-  if (!/@model:/i.test(text)) {
+  const matches = collectModelMentionSpans(text, models);
+  if (matches.length === 0) {
     return { mentionedModelIds: [], cleanedPrompt: text };
   }
-  const { byId, byName } = buildModelMentionLookup(models);
   const seen = new Set<string>();
   const mentionedModelIds: string[] = [];
-  const cleaned = text.replace(MODEL_MENTION_TOKEN_RE, (full, prefix: string, rawToken: string) => {
-    const match = resolveModelMentionToken(rawToken, byId, byName, models.length === 0);
-    if (!match) return full;
-    if (!seen.has(match.resolved) && mentionedModelIds.length < 4) {
-      seen.add(match.resolved);
-      mentionedModelIds.push(match.resolved);
+  for (const match of matches) {
+    if (!seen.has(match.modelId) && mentionedModelIds.length < 4) {
+      seen.add(match.modelId);
+      mentionedModelIds.push(match.modelId);
     }
-    return formatStrippedMentionGap(prefix, match.trailing);
-  });
-  return {
-    mentionedModelIds,
-    cleanedPrompt: mentionedModelIds.length > 0 ? normalizeMentionStrippedText(cleaned) : text,
-  };
+  }
+  return { mentionedModelIds, cleanedPrompt: removeMentionSpans(text, matches) };
 }
 
 export function stripModelMentionsFromPrompt(
@@ -264,18 +311,14 @@ export function stripModelMentionsFromPrompt(
   models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
   targetModelId?: string,
 ): string {
-  if (!/@model:/i.test(text)) return text;
-  const { byId, byName } = buildModelMentionLookup(models);
+  const matches = collectModelMentionSpans(text, models);
+  if (matches.length === 0) return text;
   const targetLower = targetModelId?.trim().toLowerCase();
-  let changed = false;
-  const cleaned = text.replace(MODEL_MENTION_TOKEN_RE, (full, prefix: string, rawToken: string) => {
-    const match = resolveModelMentionToken(rawToken, byId, byName, models.length === 0);
-    if (!match) return full;
-    if (targetLower !== undefined && match.resolved.toLowerCase() !== targetLower) return full;
-    changed = true;
-    return formatStrippedMentionGap(prefix, match.trailing);
-  });
-  return changed ? normalizeMentionStrippedText(cleaned) : text;
+  const toRemove = targetLower === undefined
+    ? matches
+    : matches.filter((m) => m.modelId.toLowerCase() === targetLower);
+  if (toRemove.length === 0) return text;
+  return removeMentionSpans(text, toRemove);
 }
 
 export function buildTypedArgumentMentionItem(

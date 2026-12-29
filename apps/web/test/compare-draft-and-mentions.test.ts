@@ -86,6 +86,58 @@ describe('stripModelMentionsFromPrompt', () => {
     expect(stripModelMentionsFromPrompt(unchanged, CATALOG, 'gpt-4o')).toBe(unchanged);
     expect(stripModelMentionsFromPrompt(unchanged, CATALOG)).toBe(unchanged);
   });
+
+  it('preserves unrelated Python indentation, tabs, Markdown structure, and internal spacing when stripping mentions', () => {
+    // Reviewer repro: Python block preceded by @model: mention on same line or own line
+    const pythonSameLine = "@model:gpt-4o if ready:\n    print('x')\n        return True";
+    expect(stripModelMentionsFromPrompt(pythonSameLine, CATALOG, 'gpt-4o')).toBe(
+      "if ready:\n    print('x')\n        return True",
+    );
+
+    const pythonOwnLine = "@model:claude-sonnet-4 @model:gpt-4o\nif ready:\n    print('x')";
+    expect(stripModelMentionsFromPrompt(pythonOwnLine, CATALOG, 'claude-sonnet-4')).toBe(
+      "@model:gpt-4o\nif ready:\n    print('x')",
+    );
+    expect(stripModelMentionsFromPrompt(pythonOwnLine, CATALOG)).toBe(
+      "if ready:\n    print('x')",
+    );
+
+    // Tabs, Markdown nested lists, fenced code blocks, and intentional double spaces
+    const markdownDraft = [
+      '@model:gpt-4o Review:',
+      '- item 1',
+      '  - nested  item',
+      '',
+      '```py',
+      'if ready:',
+      "    print('a  b')",
+      '\treturn 1',
+      '```',
+      '@model:claude-sonnet-4',
+    ].join('\n');
+    const expectedMarkdown = [
+      'Review:',
+      '- item 1',
+      '  - nested  item',
+      '',
+      '```py',
+      'if ready:',
+      "    print('a  b')",
+      '\treturn 1',
+      '```',
+    ].join('\n');
+    expect(stripModelMentionsFromPrompt(markdownDraft, CATALOG)).toBe(expectedMarkdown);
+    expect(parseModelMentionsFromPrompt(markdownDraft, CATALOG)).toEqual({
+      mentionedModelIds: ['gpt-4o', 'claude-sonnet-4'],
+      cleanedPrompt: expectedMarkdown,
+    });
+
+    // Indented line with inline mention keeps its leading indentation; autocomplete trailing space clears cleanly
+    expect(stripModelMentionsFromPrompt("if ready:\n    @model:gpt-4o print('x')", CATALOG, 'gpt-4o')).toBe(
+      "if ready:\n    print('x')",
+    );
+    expect(stripModelMentionsFromPrompt('@model:gpt-4o ', CATALOG, 'gpt-4o')).toBe('');
+  });
 });
 
 describe('resolveEffectiveCompareTargets stale picker pruning', () => {
@@ -370,5 +422,44 @@ describe('updateCompareSelectionAndDraft (MultiModelSelectedBar onRemove / onCle
 
     const remainingTargets = resolveEffectiveCompareTargets(pickerIds, composerTextRef.current, CATALOG);
     expect(remainingTargets.modelIds).toEqual([]);
+  });
+
+  it('preserves multi-line code indentation in live text and persisted draft when removing or clearing compare models', () => {
+    const scopeKey = 'local:sess_py_indent';
+    const initialDraft = "@model:claude-sonnet-4 @model:gpt-4o\nif ready:\n    print('x')";
+    writeSessionDraft(scopeKey, initialDraft);
+
+    let pickerIds = ['claude-sonnet-4', 'gpt-4o'];
+    const setComposerText = vi.fn();
+    const composerTextRef = { current: initialDraft };
+    const store = {
+      get compareModelIds() {
+        return pickerIds;
+      },
+      setCompareModelIds: (next: string[]) => {
+        pickerIds = next;
+      },
+      models: CATALOG,
+      setComposerText,
+    };
+
+    updateCompareSelectionAndDraft({
+      store,
+      composerTextRef,
+      draftScopeKey: scopeKey,
+      removeModelId: 'claude-sonnet-4',
+    });
+    expect(composerTextRef.current).toBe("@model:gpt-4o\nif ready:\n    print('x')");
+    expect(setComposerText).toHaveBeenCalledWith("@model:gpt-4o\nif ready:\n    print('x')");
+    expect(readSessionDraft(scopeKey)).toBe("@model:gpt-4o\nif ready:\n    print('x')");
+
+    updateCompareSelectionAndDraft({
+      store,
+      composerTextRef,
+      draftScopeKey: scopeKey,
+    });
+    expect(composerTextRef.current).toBe("if ready:\n    print('x')");
+    expect(setComposerText).toHaveBeenLastCalledWith("if ready:\n    print('x')");
+    expect(readSessionDraft(scopeKey)).toBe("if ready:\n    print('x')");
   });
 });
