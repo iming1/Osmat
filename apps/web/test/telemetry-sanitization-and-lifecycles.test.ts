@@ -356,7 +356,7 @@ describe('telemetry sanitization, honest runner state, resume recovery & Windows
       dismissAllOverlays: () => {},
     };
     resetCursors(h);
-    DeviceDetailSheet({
+    const initialTree = DeviceDetailSheet({
       target: liveTarget,
       remoteDesktop: stubRemote,
       isEn: true,
@@ -364,6 +364,7 @@ describe('telemetry sanitization, honest runner state, resume recovery & Windows
       onViewTasks: () => {},
       onToast: () => {},
     });
+    expect(renderToStaticMarkup(initialTree)).not.toContain('dev-detail-avatar-dot is-online');
     await flushMicrotasks();
 
     expect(fetchedUrls.some((u) => u.includes('/v1/desktop/system-status'))).toBe(true);
@@ -377,7 +378,8 @@ describe('telemetry sanitization, honest runner state, resume recovery & Windows
       onToast: () => {},
     });
     const html = renderToStaticMarkup(tree);
-    expect(html).not.toContain('dev-detail-avatar-dot is-online');
+    expect(html).toContain('dev-detail-avatar-dot is-online');
+    expect(html).toContain('In Use');
     expect(html).toContain('Runner Offline');
     const remoteBtn = findButton(tree, (txt) => txt.includes('Remote Control'));
     expect((remoteBtn?.props as { disabled?: boolean })?.disabled).toBe(true);
