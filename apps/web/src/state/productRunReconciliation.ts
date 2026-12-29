@@ -9,6 +9,7 @@ import type { ConnectionRuntimeMode } from '../types/product';
 import { fetchProductSession, persistLocalSessionTurn, sortSessionsList } from './productApiClient';
 import { mergeSessionEntriesPreservingLive } from './productSessionTree';
 import { findCanonicalPersistedUserEntry } from './productRunSnapshotCompletion';
+import { fetchRunSnapshot, type CaptureRunPage } from './productSessionPagination';
 import { syncAndroidSessionOverlay } from './productSseClient';
 
 /**
@@ -68,7 +69,8 @@ export function reconcileServerHubPostRunSession(params: {
       preRunEntryIds,
     }),
   );
-  if (persisted) return canonical;
+  if (persisted || (canonical.entries[0]?.parentId && canonical.activeLeafId &&
+      canonical.activeLeafId !== userEntry.parentId && !preRunEntryIds.has(canonical.activeLeafId))) return canonical;
   return {
     ...canonical,
     entries: mergeSessionEntriesPreservingLive(canonical.entries, liveEntries),
@@ -77,6 +79,7 @@ export function reconcileServerHubPostRunSession(params: {
 }
 
 export async function settlePostRunSession(params: {
+  captureRunPage?: CaptureRunPage;
   connectionMode: ConnectionRuntimeMode;
   sessionId: string;
   myEpoch: number;
@@ -103,7 +106,7 @@ export async function settlePostRunSession(params: {
     setSessions, refreshAgentHub, refreshBootstrap,
   } = params;
   if (connectionMode === 'server-hub') {
-    const canonical = prefetchedCanonical !== undefined ? prefetchedCanonical : await fetchProductSession(sessionId);
+    const canonical = prefetchedCanonical !== undefined ? prefetchedCanonical : await fetchRunSnapshot(params);
     if (myEpoch === runEpochRef.current) {
       if (!deletedSessionIdsRef.current.has(sessionId) && canonical) {
         const nextSess = reconcileServerHubPostRunSession({
