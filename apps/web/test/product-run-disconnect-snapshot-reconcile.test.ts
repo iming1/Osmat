@@ -206,6 +206,19 @@ afterEach(() => {
 });
 
 describe('inspectCanonicalSnapshotRunCompletion pure structural classifier', () => {
+  it('does not substitute a later turn or a matching sibling for the adopted user', () => {
+    const sent = makeEntry({ id: 'sent', kind: 'user', parentId: null, content: 'first' });
+    const next = makeEntry({ id: 'next', kind: 'user', parentId: sent.id, content: 'second' });
+    const answer = makeEntry({ id: 'answer', kind: 'assistant', parentId: next.id, content: 'second reply' });
+    const canonical = makeSession('s1', [sent, next, answer], answer.id);
+    const context = { preRunEntryIds: new Set<string>(), userEntry: sent, adoptedUserEntryId: sent.id };
+    expect(inspectCanonicalSnapshotRunCompletion(canonical, context).status).toBe('incomplete');
+    const sibling = makeSession('s1', [{ ...sent, id: 'sibling' }, { ...answer, parentId: 'sibling' }], answer.id);
+    expect(inspectCanonicalSnapshotRunCompletion(sibling, context).status).toBe('incomplete');
+    expect(inspectCanonicalSnapshotRunCompletion(canonical, { ...context, userEntry: next, adoptedUserEntryId: next.id }).status)
+      .toBe('completed');
+  });
+
   it('classifies a new non-error assistant leaf anchored to the persisted user entry as completed', () => {
     const u0 = makeEntry({ id: 'u0', kind: 'user', content: 'prev' });
     const a0 = makeEntry({ id: 'a0', parentId: 'u0', kind: 'assistant', content: 'prev reply' });

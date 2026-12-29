@@ -77,18 +77,15 @@ export function inspectCanonicalSnapshotRunCompletion(
   if (!leaf.isError && leaf.toolCalls && leaf.toolCalls.length > 0) {
     return { status: 'incomplete' };
   }
-  if (ctx.userEntry) {
-    const persistedUser = findCanonicalPersistedUserEntry({
+  if (ctx.adoptedUserEntryId || ctx.userEntry) {
+    const expectedUserId = ctx.adoptedUserEntryId || (ctx.userEntry && findCanonicalPersistedUserEntry({
       entries: activeBranch,
       userEntry: ctx.userEntry,
-      adoptedUserEntryId: ctx.adoptedUserEntryId,
       preRunEntryIds: ctx.preRunEntryIds,
-    });
-    if (!persistedUser) {
+    })?.id);
+    if (!expectedUserId || activeBranch.findLast(entry => entry.kind === 'user')?.id !== expectedUserId) {
       return { status: 'incomplete' };
     }
-  } else if (ctx.adoptedUserEntryId && !activeBranch.some((e) => e.id === ctx.adoptedUserEntryId)) {
-    return { status: 'incomplete' };
   }
   if (leaf.isError) {
     return { status: 'error', assistantEntry: leaf };
