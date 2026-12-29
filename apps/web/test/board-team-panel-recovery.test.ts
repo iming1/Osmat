@@ -14,6 +14,7 @@ import type { OsmatProductStore } from '../src/types/product';
 type AnyEl = ReactElement<Record<string, unknown>>;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -372,6 +373,67 @@ describe('ContextBoardPanel recovery controls', () => {
     expect(extractText(tree)).toContain('No cards yet');
     harness.unmount();
   });
+
+  it('skips overlapping 3s auto-poll ticks on sustained slow responses (>3s) while manual refresh still supersedes', async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const harness = installHookHarness('en');
+    const first = createDeferred<{ ok: boolean; status: number; data: Record<string, unknown> | null }>();
+    const second = createDeferred<{ ok: boolean; status: number; data: Record<string, unknown> | null }>();
+    const manual = createDeferred<{ ok: boolean; status: number; data: Record<string, unknown> | null }>();
+    const signals: AbortSignal[] = [];
+    const fetchMock = vi.fn((_url: string, init?: { signal?: AbortSignal }) => {
+      if (init?.signal) signals.push(init.signal);
+      if (fetchMock.mock.calls.length === 1) return first.promise;
+      if (fetchMock.mock.calls.length === 2) return second.promise;
+      return manual.promise;
+    });
+    vi.doMock('../src/state/productApiClient', () => ({
+      fetchProductJson: fetchMock,
+      jsonPost: (method: string, body: unknown) => ({ method, body: JSON.stringify(body) }),
+      resolveHubApiUrl: (path: string) => path,
+    }));
+
+    const { ContextBoardPanel } = await import('../src/components/ContextBoardPanel');
+    const store = makeStore();
+
+    harness.runRender(() => ContextBoardPanel({ store, active: true, refresh: 0 }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Advance past two 3s poll ticks while initial 4s+ load is still in flight
+    vi.advanceTimersByTime(6_500);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Slow initial response resolves -> exits loading skeleton and renders board
+    first.resolve({ ok: true, status: 200, data: { board: makeBoard([makeCard('slow-1')]) } });
+    await flush();
+    let tree = harness.runRender(() => ContextBoardPanel({ store, active: true, refresh: 0 }));
+    expect(extractText(tree)).toContain('Card slow-1');
+
+    // Once idle, next 3s tick starts poll #2; subsequent 3s tick skips while poll #2 is in flight
+    vi.advanceTimersByTime(3_000);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(3_000);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Manual header refresh explicitly supersedes the in-flight slow poll
+    harness.runRender(() => ContextBoardPanel({ store, active: true, refresh: 1 }));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Late resolution of superseded poll #2 is ignored; manual refresh populates UI
+    second.resolve({ ok: true, status: 200, data: { board: makeBoard([makeCard('stale-2')]) } });
+    await flush();
+    manual.resolve({ ok: true, status: 200, data: { board: makeBoard([makeCard('fresh-3')]) } });
+    await flush();
+    tree = harness.runRender(() => ContextBoardPanel({ store, active: true, refresh: 1 }));
+    expect(extractText(tree)).toContain('Card fresh-3');
+    expect(extractText(tree)).not.toContain('Card stale-2');
+    harness.unmount();
+  });
 });
 
 describe('ContextTeamPanel recovery controls', () => {
@@ -488,6 +550,67 @@ describe('ContextTeamPanel recovery controls', () => {
     await flush();
     tree = harness.runRender(() => ContextTeamPanel({ store, active: true, refresh: 1 }));
     expect(collectElements(tree).find((el) => el.props.role === 'alert')).toBeUndefined();
+    harness.unmount();
+  });
+
+  it('skips overlapping 3s auto-poll ticks on sustained slow responses (>3s) while manual refresh still supersedes', async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const harness = installHookHarness('en');
+    const first = createDeferred<{ ok: boolean; status: number; data: Record<string, unknown> | null }>();
+    const second = createDeferred<{ ok: boolean; status: number; data: Record<string, unknown> | null }>();
+    const manual = createDeferred<{ ok: boolean; status: number; data: Record<string, unknown> | null }>();
+    const signals: AbortSignal[] = [];
+    const fetchMock = vi.fn((_url: string, init?: { signal?: AbortSignal }) => {
+      if (init?.signal) signals.push(init.signal);
+      if (fetchMock.mock.calls.length === 1) return first.promise;
+      if (fetchMock.mock.calls.length === 2) return second.promise;
+      return manual.promise;
+    });
+    vi.doMock('../src/state/productApiClient', () => ({
+      fetchProductJson: fetchMock,
+      jsonPost: (method: string, body: unknown) => ({ method, body: JSON.stringify(body) }),
+      resolveHubApiUrl: (path: string) => path,
+    }));
+
+    const { ContextTeamPanel } = await import('../src/components/ContextTeamPanel');
+    const store = makeStore();
+
+    harness.runRender(() => ContextTeamPanel({ store, active: true, refresh: 0 }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Advance past two 3s poll ticks while initial slow load is still in flight
+    vi.advanceTimersByTime(6_500);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Slow initial response resolves -> exits loading skeleton and renders team
+    first.resolve({ ok: true, status: 200, data: { teams: [makeTeam('slow-1')] } });
+    await flush();
+    let tree = harness.runRender(() => ContextTeamPanel({ store, active: true, refresh: 0 }));
+    expect(extractText(tree)).toContain('Team slow-1');
+
+    // Once idle, next 3s tick starts poll #2; subsequent 3s tick skips while poll #2 is in flight
+    vi.advanceTimersByTime(3_000);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(3_000);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Manual header refresh explicitly supersedes the in-flight slow poll
+    harness.runRender(() => ContextTeamPanel({ store, active: true, refresh: 1 }));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Late resolution of superseded poll #2 is ignored; manual refresh populates UI
+    second.resolve({ ok: true, status: 200, data: { teams: [makeTeam('stale-2')] } });
+    await flush();
+    manual.resolve({ ok: true, status: 200, data: { teams: [makeTeam('fresh-3')] } });
+    await flush();
+    tree = harness.runRender(() => ContextTeamPanel({ store, active: true, refresh: 1 }));
+    expect(extractText(tree)).toContain('Team fresh-3');
+    expect(extractText(tree)).not.toContain('Team stale-2');
     harness.unmount();
   });
 });

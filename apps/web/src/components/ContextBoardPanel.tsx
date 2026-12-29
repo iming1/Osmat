@@ -39,6 +39,7 @@ export function ContextBoardPanel({
   const [followUp, setFollowUp] = useState<{ id: string; text: string } | null>(null);
   const [deleting, setDeleting] = useState('');
   const reqSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
   const hasBoardRef = useRef(false);
 
   const loadFailed = isEn ? 'Could not load the board. Check the connection to the local service.' : '无法读取看板，请检查与本机服务的连接。';
@@ -48,8 +49,15 @@ export function ContextBoardPanel({
     setDeleting((prev) => (prev && !nextBoard.cards.some((card) => card.id === prev) ? '' : prev));
   }, []);
 
-  const loadBoard = useCallback(async (opts?: { signal?: AbortSignal; showLoading?: boolean; clearError?: boolean }) => {
+  const loadBoard = useCallback(async (opts?: {
+    signal?: AbortSignal;
+    showLoading?: boolean;
+    clearError?: boolean;
+    skipIfInFlight?: boolean;
+  }) => {
+    if (opts?.skipIfInFlight && inFlightRef.current) return;
     const seq = ++reqSeqRef.current;
+    inFlightRef.current = true;
     if (opts?.showLoading) setLoading(true);
     if (opts?.clearError && hasBoardRef.current) setError('');
     try {
@@ -63,7 +71,10 @@ export function ContextBoardPanel({
       else setError((prev) => (prev === loadFailed ? '' : prev));
       applyBoard(res.data.board as TaskBoard);
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (seq === reqSeqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   }, [applyBoard, loadFailed]);
 
@@ -72,7 +83,9 @@ export function ContextBoardPanel({
     const ctrl = new AbortController();
     void loadBoard({ signal: ctrl.signal, showLoading: true, clearError: true });
     const timer = globalThis.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) void loadBoard({ signal: ctrl.signal });
+      if (typeof document === 'undefined' || !document.hidden) {
+        void loadBoard({ signal: ctrl.signal, skipIfInFlight: true });
+      }
     }, 3_000);
     return () => { globalThis.clearInterval(timer); ctrl.abort(); };
   }, [active, refresh, retrySeq, loadBoard]);

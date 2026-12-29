@@ -46,11 +46,19 @@ export function ContextTeamPanel({
   const [busy, setBusy] = useState(false);
   const [confirmingEnd, setConfirmingEnd] = useState(false);
   const reqSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
   const hasTeamsRef = useRef(false);
 
   const loadFailed = isEn ? 'Could not load the team. Check the connection to the local service.' : '无法读取团队，请检查与本机服务的连接。';
-  const loadTeams = useCallback(async (opts?: { signal?: AbortSignal; showLoading?: boolean; clearError?: boolean }) => {
+  const loadTeams = useCallback(async (opts?: {
+    signal?: AbortSignal;
+    showLoading?: boolean;
+    clearError?: boolean;
+    skipIfInFlight?: boolean;
+  }) => {
+    if (opts?.skipIfInFlight && inFlightRef.current) return;
     const seq = ++reqSeqRef.current;
+    inFlightRef.current = true;
     if (opts?.showLoading) setLoading(true);
     if (opts?.clearError && hasTeamsRef.current) setError('');
     try {
@@ -65,7 +73,10 @@ export function ContextTeamPanel({
       hasTeamsRef.current = true;
       setTeams(res.data.teams as AgentTeam[]);
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (seq === reqSeqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   }, [loadFailed]);
 
@@ -74,7 +85,9 @@ export function ContextTeamPanel({
     const ctrl = new AbortController();
     void loadTeams({ signal: ctrl.signal, showLoading: true, clearError: true });
     const timer = globalThis.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) void loadTeams({ signal: ctrl.signal });
+      if (typeof document === 'undefined' || !document.hidden) {
+        void loadTeams({ signal: ctrl.signal, skipIfInFlight: true });
+      }
     }, 3_000);
     return () => { globalThis.clearInterval(timer); ctrl.abort(); };
   }, [active, refresh, retrySeq, loadTeams]);
