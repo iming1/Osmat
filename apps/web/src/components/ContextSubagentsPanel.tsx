@@ -1,6 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { dispatchRemoteCommand, makeClientCmdId, splitThinkingContent, type RemoteTranscriptItem } from '../lib/agenthubRemoteClient';
-import { buildAgentHubSidebarModel, resolveCandidateConnectPlan, sameProviderSessionId, type AgentHubSidebarSubItem } from '../lib/agenthubSessionTree';
+import {
+  buildAgentHubSidebarModel,
+  isRemoteSessionRunning,
+  resolveCandidateConnectPlan,
+  sameProviderSessionId,
+  type AgentHubSidebarSubItem,
+} from '../lib/agenthubSessionTree';
 import { subagentLabels } from '../lib/agenthubSubagentHelpers';
 import { conversationSelectionKey } from '../lib/conversationList';
 import { createOptimisticCandidateSession } from '../lib/remoteCandidateConnect';
@@ -10,6 +16,37 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { IconChevronRight, IconRefresh, IconSwarm } from './Icons';
 import { MarkdownView } from './MarkdownView';
 import { registerOverlayBackHandler } from './Primitives';
+import { JumpToLatest } from './TimelineMessageActions';
+
+const DEFAULT_VISIBLE_COUNT = 16;
+const BOTTOM_FOLLOW_THRESHOLD_PX = 24;
+
+type AnchorSnapshot = {
+  id: string;
+  scrollTop: number;
+  offset: number;
+};
+
+function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.clientHeight - el.scrollTop <= BOTTOM_FOLLOW_THRESHOLD_PX;
+}
+
+function measureEntryOffset(container: HTMLElement, entry: HTMLElement): number {
+  const cRect = container.getBoundingClientRect();
+  const eRect = entry.getBoundingClientRect();
+  if (eRect.top !== 0 || eRect.height !== 0 || cRect.top !== 0 || cRect.height !== 0) {
+    return eRect.top - cRect.top + container.scrollTop;
+  }
+  return entry.offsetTop;
+}
+
+function findEntryById(container: HTMLElement, id: string): HTMLElement | null {
+  const nodes = container.querySelectorAll<HTMLElement>('[data-subagent-entry-id]');
+  for (const node of nodes) {
+    if (node.dataset.subagentEntryId === id) return node;
+  }
+  return null;
+}
 
 type PanelProps = {
   hub: AgentHubGlobalStore;
@@ -70,6 +107,38 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   const child = children[index];
   const [preview, setPreview] = useState<{ items?: readonly RemoteTranscriptItem[]; loading: boolean; stale?: boolean }>({ loading: false });
   const request = useRef<AbortController | null>(null);
+  const selectedKey = child ? `${child.runnerId}:${child.providerSessionId}` : '';
+  const [windowState, setWindowState] = useState<{ key: string; count: number }>({ key: '', count: DEFAULT_VISIBLE_COUNT });
+  const [stickToBottom, setStickToBottom] = useState(true);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const prevMetaRef = useRef<{ key: string; len: number }>({ key: '', len: 0 });
+  const pendingAnchorRef = useRef<AnchorSnapshot | null>(null);
+
+  const isActive = Boolean(child && active && active.runnerId === child.runnerId && active.hubSessionId === child.hubSessionId);
+  const isLiveStreaming = Boolean(isActive && isRemoteSessionRunning(active));
+  const transcript = child ? (isActive ? hub.activeItems : preview.items) : undefined;
+  const allEntries = useMemo(() => (
+    transcript
+      ?.filter(item => item.kind === 'user' || item.kind === 'assistant')
+      .map(item => ({ ...item, text: splitThinkingContent(item.text, true).cleanText.trim() }))
+      .filter(item => item.text) ?? []
+  ), [transcript]);
+
+  const baseVisibleCount = windowState.key === selectedKey ? windowState.count : DEFAULT_VISIBLE_COUNT;
+  const appendedWhilePaused = Boolean(
+    selectedKey &&
+    prevMetaRef.current.key === selectedKey &&
+    prevMetaRef.current.len > 0 &&
+    allEntries.length > prevMetaRef.current.len &&
+    !stickToBottomRef.current,
+  );
+  const incomingDelta = appendedWhilePaused ? allEntries.length - prevMetaRef.current.len : 0;
+  const effectiveVisibleCount = baseVisibleCount + incomingDelta;
+  const hiddenCount = Math.max(0, allEntries.length - effectiveVisibleCount);
+  const visibleEntries = hiddenCount > 0 ? allEntries.slice(-effectiveVisibleCount) : allEntries;
+  const lastEntry = visibleEntries[visibleEntries.length - 1];
+
   useEffect(() => {
     if (!child) {
       setSelected(undefined);
@@ -81,6 +150,41 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
       request.current?.abort();
     };
   }, [child && selected?.id]);
+
+  useLayoutEffect(() => {
+    stickToBottomRef.current = true;
+    setStickToBottom(true);
+    pendingAnchorRef.current = null;
+    setWindowState({ key: selectedKey, count: DEFAULT_VISIBLE_COUNT });
+  }, [selectedKey]);
+
+  useLayoutEffect(() => {
+    if (incomingDelta > 0) {
+      setWindowState(prev => ({
+        key: selectedKey,
+        count: (prev.key === selectedKey ? prev.count : DEFAULT_VISIBLE_COUNT) + incomingDelta,
+      }));
+    }
+    prevMetaRef.current = { key: selectedKey, len: allEntries.length };
+    const logEl = logRef.current;
+    if (!selectedKey || !logEl) return;
+    const pending = pendingAnchorRef.current;
+    if (pending) {
+      pendingAnchorRef.current = null;
+      const anchorEl = findEntryById(logEl, pending.id);
+      if (anchorEl) {
+        const delta = measureEntryOffset(logEl, anchorEl) - pending.offset;
+        logEl.scrollTop = Math.max(0, pending.scrollTop + delta);
+      }
+      const nearBottom = isNearBottom(logEl);
+      stickToBottomRef.current = nearBottom;
+      setStickToBottom(prev => (prev === nearBottom ? prev : nearBottom));
+      return;
+    }
+    if (stickToBottomRef.current && visibleEntries.length > 0) {
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }, [selectedKey, incomingDelta, allEntries.length, visibleEntries.length, lastEntry?.id, lastEntry?.text, preview.loading]);
 
   const read = async (target: AgentHubSidebarSubItem) => {
     request.current?.abort();
@@ -95,6 +199,36 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
     if (controller.signal.aborted) return;
     setPreview({ items: items ?? cached, loading: false, stale: !items && !!cached });
   };
+
+  const expandWindow = (nextCount: number) => {
+    const logEl = logRef.current;
+    const firstEntry = logEl?.querySelector<HTMLElement>('[data-subagent-entry-id]');
+    const anchorId = firstEntry?.dataset.subagentEntryId;
+    if (logEl && firstEntry && anchorId) {
+      pendingAnchorRef.current = {
+        id: anchorId,
+        scrollTop: logEl.scrollTop,
+        offset: measureEntryOffset(logEl, firstEntry),
+      };
+    }
+    stickToBottomRef.current = false;
+    setStickToBottom(false);
+    setWindowState({ key: selectedKey, count: nextCount });
+  };
+
+  const handleLogScroll = (event: UIEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    const nearBottom = isNearBottom(event.currentTarget);
+    stickToBottomRef.current = nearBottom;
+    setStickToBottom(prev => (prev === nearBottom ? prev : nearBottom));
+  };
+
+  const jumpToLatest = () => {
+    stickToBottomRef.current = true;
+    setStickToBottom(true);
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  };
+
   if (!child) return (
     <section className="ctx-subagents">
       {parent && <strong className="ctx-subagent-parent">{parent.title}</strong>}
@@ -115,27 +249,53 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
       ))}
     </section>
   );
-  const isActive = active && active.runnerId === child.runnerId && active.hubSessionId === child.hubSessionId;
-  const transcript = isActive ? hub.activeItems : preview.items;
-  const entries = transcript?.filter(item => item.kind === 'user' || item.kind === 'assistant')
-    .map(item => ({ ...item, text: splitThinkingContent(item.text, true).cleanText.trim() })).filter(item => item.text).slice(-16);
+
+  const loadStep = Math.min(DEFAULT_VISIBLE_COUNT, hiddenCount);
   return (
-    <section className="ctx-subagents">
+    <section className="ctx-subagents is-preview">
       <div className="ah-preview-footer">
         <span>{statusText(child, isEn)} · {isEn ? 'Read only' : '只读'}</span>
         <button type="button" className="remote-icon-btn" disabled={preview.loading} onClick={() => void read(child)}
           aria-label={isEn ? 'Refresh preview' : '刷新预览'}><IconRefresh size={16} /></button>
       </div>
       <strong className="ctx-subagent-parent">{labels[index]}</strong>
-      <div className="ctx-subagent-log" role="log" aria-busy={preview.loading}>
-        {entries?.map(item => item.kind === 'user' ? <p key={item.id} className="sidechat-question">{item.text}</p> :
-          <MarkdownView key={item.id} content={item.text} />)}
-        {preview.stale && !isActive && <span>{isEn ? 'Refresh failed. Showing cached messages.' : '刷新失败，显示已缓存消息。'}</span>}
-        {preview.loading ? <span className="osmat-text-shimmer">{isEn ? 'Loading…' : '正在读取…'}</span> :
-          !entries?.length && <span>{transcript ? (isEn ? 'No visible messages' : '暂无可显示的消息') :
-            (isEn ? 'Preview unavailable. Refresh to retry.' : '预览不可用，请刷新重试。')}</span>}
+      <div className="ctx-subagent-log-stage">
+        <div ref={logRef} className="ctx-subagent-log" role="log" aria-busy={preview.loading} onScroll={handleLogScroll}>
+          {hiddenCount > 0 && (
+            <div className="ctx-subagent-window-bar">
+              <span className="ctx-subagent-window-count">
+                {isEn
+                  ? `${hiddenCount} earlier ${hiddenCount === 1 ? 'message' : 'messages'} hidden`
+                  : `已隐藏 ${hiddenCount} 条更早消息`}
+              </span>
+              <div className="ctx-subagent-window-actions">
+                <button type="button" className="ctx-subagent-window-btn"
+                  onClick={() => expandWindow(effectiveVisibleCount + DEFAULT_VISIBLE_COUNT)}>
+                  {isEn ? `Load earlier (+${loadStep})` : `加载更早 (+${loadStep})`}
+                </button>
+                <button type="button" className="ctx-subagent-window-btn"
+                  onClick={() => expandWindow(allEntries.length)}>
+                  {isEn ? 'Show all' : '显示全部'}
+                </button>
+              </div>
+            </div>
+          )}
+          {visibleEntries.map((item, entryIndex) => (
+            <div key={item.id} className="ctx-subagent-entry" data-subagent-entry-id={item.id}>
+              {item.kind === 'user' ? <p className="sidechat-question">{item.text}</p> :
+                <MarkdownView content={item.text} isStreaming={isLiveStreaming && entryIndex === visibleEntries.length - 1} />}
+            </div>
+          ))}
+          {preview.stale && !isActive && <span>{isEn ? 'Refresh failed. Showing cached messages.' : '刷新失败，显示已缓存消息。'}</span>}
+          {preview.loading ? <span className="osmat-text-shimmer">{isEn ? 'Loading…' : '正在读取…'}</span> :
+            !visibleEntries.length && <span>{transcript ? (isEn ? 'No visible messages' : '暂无可显示的消息') :
+              (isEn ? 'Preview unavailable. Refresh to retry.' : '预览不可用，请刷新重试。')}</span>}
+        </div>
+        {!stickToBottom && visibleEntries.length > 0 && (
+          <JumpToLatest isEn={isEn} running={isLiveStreaming} onClick={jumpToLatest} />
+        )}
       </div>
-      {onOpenSession && child.hubSessionId && child.canOpen && <button type="button" className="btn btn-subtle"
+      {onOpenSession && child.hubSessionId && child.canOpen && <button type="button" className="btn btn-subtle ctx-subagent-open-btn"
         onClick={() => onOpenSession(child.runnerId, child.hubSessionId!)}>{isEn ? 'Open full session' : '打开完整会话'}</button>}
     </section>
   );
