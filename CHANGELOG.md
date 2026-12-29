@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 修复 `SessionActionsMenu` 子菜单无障碍语义与键盘导航：为共享 `useMenuPopoverKeyboard` 增加可选 `onStepBack` 与 `onOpenSubmenu` 回调（支持 `ArrowRight` 进入子菜单、`ArrowLeft` 与 `Escape` 逐级返回及 IME 组合输入守卫，既有单层菜单保持不变）；为 `SessionActionsMenu` 主页面 `remote` / `formats` 入口补齐 `aria-haspopup="menu"`、`aria-expanded={false}` 与 `data-submenu-trigger`，为子页返回按钮补充中英文 `aria-label`（`返回会话操作` / `Back to Chat actions`）并保留紧凑视觉文案，返回主页时将焦点恢复至来源子菜单触发项（触发项不可用时回退至首个可用 `menuitem`），同步补充双语回归测试。
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
