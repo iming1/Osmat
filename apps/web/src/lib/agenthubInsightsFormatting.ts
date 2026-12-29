@@ -27,7 +27,7 @@ const INCLUSIVE_PROVIDER_RE =
   /(?:^|[\s/_:.-])(?:openai|gemini|google|codex|chatgpt|deepseek|qwen|mistral|xai|grok|groq|moonshot|kimi|glm|zhipu|minimax|doubao)(?:$|[\s/_:.-])|^(?:gpt-|o[134](?:-|$)|gemini-|codex)/i;
 
 export function pluginBusyKey(plugin: Pick<RemotePluginItem, 'id' | 'runner_id'>): string {
-  return `${plugin.runner_id ?? 'hub'}-${plugin.id}`;
+  return JSON.stringify([plugin.runner_id ?? null, plugin.id]);
 }
 
 export function asFiniteNonNegative(value: number | undefined | null): number | null {
