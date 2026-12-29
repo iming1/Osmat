@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 打开同为 SQLite v14 的自定义助手数据库时，按实际表结构补齐会话权限列，保留已有会话和角色快照；列已存在时不重复迁移。
 - 修复规划模式（`permissionPolicy`）跨会话串台与 `generationParams` 生命周期遗漏：将 `permissionPolicy` 纳入 `PersistentChatSession` 与 SQLite v14 持久化（兼容旧库 `NULL` 回退 `harnessMode`），切会话时按会话恢复并支持在切换 `strengthProfile` / `harnessMode` 时自动清除规划模式；并行对比（`compareRunActions.ts`、`POST /v1/runs/compare`）与显式新建会话（`createNewSession`）透传 `generationParams`（同时迁移 Welcome 文档附件），并在网关切换、离开 Welcome 及归档/删除活跃会话时重置 `draftGenerationParams`。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

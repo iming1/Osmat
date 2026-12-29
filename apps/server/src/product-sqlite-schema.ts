@@ -316,6 +316,10 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
 
 const PRODUCT_SQLITE_SCHEMA_VERSION = 14;
 
+function readSessionColumns(db: SqliteDatabaseLike): Set<string> {
+  return new Set(db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)));
+}
+
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
   const verRow = db.prepare('PRAGMA user_version').get();
@@ -325,7 +329,7 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
       `Incompatible Osmat SQLite schema version ${userVer} (supported <= ${PRODUCT_SQLITE_SCHEMA_VERSION}); upgrade Osmat before opening this database.`,
     );
   }
-  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION) {
+  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION && readSessionColumns(db).has('permission_policy')) {
     return probeFtsTableAvailable(db) ? 'unicode61' : 'none';
   }
 
@@ -344,9 +348,7 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     if (!checkpointColumns.has('turn_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN turn_id TEXT');
     if (!checkpointColumns.has('entry_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN entry_id TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS idx_checkpoints_session_turn ON checkpoints (session_id, turn_id, seq DESC);');
-    const sessionColumns = new Set(
-      db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)),
-    );
+    const sessionColumns = readSessionColumns(db);
     if (!sessionColumns.has('effort')) db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
     if (!sessionColumns.has('generation_params_json')) db.exec('ALTER TABLE sessions ADD COLUMN generation_params_json TEXT');
     if (!sessionColumns.has('permission_policy')) db.exec('ALTER TABLE sessions ADD COLUMN permission_policy TEXT');
