@@ -192,7 +192,7 @@ export function setCachedRemoteSessionEvents(
   }
   const incremental = Boolean(
     prev?.events.length && events.length >= prev.events.length
-      && events[0] === prev.events[0] && events[prev.events.length - 1] === prev.events.at(-1),
+      && (prev.events === events || prev.events.every((event, index) => event === events[index])),
   );
   const reuseRetries = incremental
     ? Boolean(prev?.direct || options?.direct || prev?.cursorMeta.replayEpoch === nextMeta.replayEpoch)

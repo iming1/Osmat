@@ -329,6 +329,18 @@ describe('Incremental remote cache byte accounting', () => {
     expect(peekRemoteSession(incTarget)?.estBytes).toBe(peekRemoteSession(freshTarget)?.estBytes);
   });
 
+  it('does not reuse bytes if only the middle of the previous prefix changed', () => {
+    const target = { runnerId: RUNNER_ID, hubSessionId: 'hub-middle' };
+    const fresh = { runnerId: RUNNER_ID, hubSessionId: 'hub-middle-fresh' };
+    const head = makeDeltaEvent(target.hubSessionId, 1, 'first');
+    const tail = makeDeltaEvent(target.hubSessionId, 3, 'third');
+    const replacement = [head, makeHeavyEvent(target.hubSessionId, 2, 5000), tail, makeDeltaEvent(target.hubSessionId, 4, 'new')];
+    setCachedRemoteSessionEvents(RUNNER_ID, target.hubSessionId, [head, makeDeltaEvent(target.hubSessionId, 2, 'old'), tail], 3);
+    setCachedRemoteSessionEvents(RUNNER_ID, target.hubSessionId, replacement, 4);
+    setCachedRemoteSessionEvents(RUNNER_ID, fresh.hubSessionId, replacement, 4);
+    expect(peekRemoteSession(target)?.estBytes).toBe(peekRemoteSession(fresh)?.estBytes);
+  });
+
   it('falls back to a full rescan when the prefix head changes, events are truncated, or compacted', () => {
     const target = { runnerId: RUNNER_ID, hubSessionId: 'hub-fallback-bytes' };
     const heavyHead = makeHeavyEvent(target.hubSessionId, 1, 5000);
@@ -376,4 +388,3 @@ describe('Incremental remote cache byte accounting', () => {
     expect(peekRemoteSession(bg2)?.events).toHaveLength(2);
   });
 });
-
