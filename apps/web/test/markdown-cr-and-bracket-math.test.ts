@@ -15,6 +15,7 @@ import {
   splitInlineMathSegments,
 } from '../src/components/MarkdownMath';
 import { AgentHubThinkingAccordion } from '../src/components/AgentHubThinkingAccordion';
+import { scanInlineMarkdown, type InlineMarkdownTokenKind } from '../src/components/markdownInlineParser';
 import { countMarkdownOccurrences } from '../src/utils/timelineFindIndex';
 import {
   MarkdownView,
@@ -523,6 +524,8 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
       '**' + '$$a '.repeat(500),
       '**' + '$10** '.repeat(500),
       '*' + '$5* '.repeat(500),
+      '*$5* '.repeat(500),
+      '*$5*USD; formula ($x$) '.repeat(500),
       '*' + '$f^*(x) '.repeat(500),
       '_' + '$x_{i+1} '.repeat(500),
     ];
@@ -576,6 +579,41 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
         input: '*$5* ($x$)',
         expectedEmph: '<em>$5</em>',
         expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: 'Cost: *$5*USD; formula ($x$)',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: '*$5*kg ($x+1$)',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x+1</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: 'Cost: *$5*USD; formula ($x$) *note*',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: '*$5*USD; formula ($x$) and ($y$) *note*',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">y</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: '*$5*USD and *$a*b$*',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<em><code class="md-math-inline md-math-fallback">a*b</code></em>',
         findQuery: '$5',
         expectedMarks: 1,
       },
@@ -646,6 +684,19 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
     expect(thinkingHtml).toContain('<code class="md-math-inline md-math-fallback">x</code>');
     expect(countMarkdownOccurrences(multiPriceDoc, '$10.00')).toBe(1);
 
+    // Direct tokenizer check matching reviewer repro for unit-adjacent italic prices
+    const tokens: Array<[InlineMarkdownTokenKind, string]> = [];
+    scanInlineMarkdown('Cost: *$5*USD; formula ($x$)', 0, (kind, value) => {
+      tokens.push([kind, value]);
+    });
+    expect(tokens).toEqual([
+      ['plain', 'Cost: '],
+      ['italic', '$5'],
+      ['plain', 'USD; formula ('],
+      ['math', 'x'],
+      ['plain', ')'],
+    ]);
+
     // Valid italic math containing tight * / _ (superscripts, multiplication, braced/macro subscripts) must stay intact
     const validItalicMathCases: Array<[string, string]> = [
       ['*$f^*(x)$*', '<em><code class="md-math-inline md-math-fallback">f^*(x)</code></em>'],
@@ -653,6 +704,8 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
       ['*$A^*$*', '<em><code class="md-math-inline md-math-fallback">A^*</code></em>'],
       ['*$a*b$*', '<em><code class="md-math-inline md-math-fallback">a*b</code></em>'],
       ['*$5*(x+1)$*', '<em><code class="md-math-inline md-math-fallback">5*(x+1)</code></em>'],
+      ['*see $a*b$,$c$*', '<em>see <code class="md-math-inline md-math-fallback">a*b</code>,<code class="md-math-inline md-math-fallback">c</code></em>'],
+      ['*$a*b$* and *$c*d$*', '<em><code class="md-math-inline md-math-fallback">a*b</code></em> and <em><code class="md-math-inline md-math-fallback">c*d</code></em>'],
       ['_$x_{i+1}$_', '<em><code class="md-math-inline md-math-fallback">x_{i+1}</code></em>'],
       ['_$x_\\alpha$_', '<em><code class="md-math-inline md-math-fallback">x_\\alpha</code></em>'],
     ];
