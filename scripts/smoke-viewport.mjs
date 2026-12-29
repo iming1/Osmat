@@ -375,9 +375,11 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       if (row(1) || !slider() || Math.abs(sliderBottom - slider().getBoundingClientRect().bottom) > 1) return 'effort moved';
       document.querySelector('.ah-effort-model').click();
       await frame();
+      row(2).focus();
       row(2).click();
       await frame();
       if (document.querySelector('.ah-effort-bar, .is-model-wrap .is-effort')) return 'fixed model left a stale effort';
+      if (document.activeElement !== button) return 'fixed model selection lost focus';
       button.click();
       await frame();
       row(1).click();

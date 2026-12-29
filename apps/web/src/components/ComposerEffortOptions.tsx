@@ -64,6 +64,11 @@ export function ComposerModelControl<Level extends string>({
     if (!open || showModels === showList) onToggle();
     setModels(showList);
   };
+  const onPicked = (canAdjust: boolean) => {
+    if (canAdjust) return setModels(false);
+    anchorRef.current?.focus({ preventScroll: true });
+    onToggle();
+  };
 
   useComposerPopoverFocus({
     open,
@@ -106,7 +111,7 @@ export function ComposerModelControl<Level extends string>({
           className="composer-model-popover ah-effort-bar is-portaled" role="dialog" aria-label={title} style={style}>
           {showModels && (
             <div className="ah-model-list">
-              {children(canAdjust => canAdjust ? setModels(false) : onToggle())}
+              {children(onPicked)}
             </div>
           )}
           {adjustable && (
