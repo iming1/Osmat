@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 本机工作站状态查询期间切换账号，旧命令在判定是否应转发云端前即返回 499，不再以新账号发出。
 - 修复本机直连指令回执（`LocalCommandReceiptBuffer`）的代次围栏与可重试错误误写终态问题：`finalizeLocalExecuteResult` 与 `recordTranslatedLocalExecuteReceipt` 不再将可重试的 `503`（`pre_delivery: true`，如 `daemon_starting`/`host_queue_full`）与 `409`（`host_generation_mismatch`/`stale_host_generation`）写入终态 `rejected`（保留 `indeterminate` 与真实 `400` 终态语义），使同 `client_cmd_id` 重试可正常记录 `accepted`；为 `LocalCommandReceiptBuffer.record`、`ingestRawEventReceipts` 及四条异步回写路径（`executeCommandDirect`、`readSessionDirect`、`fetchLocalEventsFallback`/`fetchLocalEventsPaginated`、`reconcilePendingLocalReceipts`）补齐 `expectedClearEpoch` 围栏，并在 `routes-agenthub-v3.ts` 向 `executeCommandDirect` 透传客户端断连与切账号（`invalidateAccountCaches`）组合 `AbortSignal`，消除切账号后的跨账号回执串台。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
