@@ -214,12 +214,12 @@ describe('classifyRemoteQueueError and runRemoteEnqueueWithOutcome', () => {
       expect(classifyRemoteQueueError(Object.assign(new Error(code), { status, code }))).toBe('not_delivered');
     }
 
-    // Generic HTTP 4xx (excluding 408, 409, 429)
     expect(classifyRemoteQueueError(Object.assign(new Error('custom_validation_error'), { status: 400, code: 'custom_validation_error' }))).toBe('not_delivered');
     expect(classifyRemoteQueueError(Object.assign(new Error('gone'), { status: 410, code: 'gone' }))).toBe('not_delivered');
     expect(classifyRemoteQueueError(new Error('HTTP_422'))).toBe('not_delivered');
 
-    // Indeterminate: 500, 502, generic 503, 504, 408, 429, INVALID_JSON, timeouts, transport failures
+    expect(classifyRemoteQueueError({ status: 499, code: 'aborted' })).toBe('indeterminate');
+    expect(classifyRemoteQueueError(new Error('HTTP_499'))).toBe('indeterminate');
     expect(classifyRemoteQueueError(Object.assign(new Error('internal_error'), { status: 500, code: 'internal_error' }))).toBe('indeterminate');
     expect(classifyRemoteQueueError(Object.assign(new Error('bad_gateway'), { status: 502, code: 'bad_gateway' }))).toBe('indeterminate');
     expect(classifyRemoteQueueError(Object.assign(new Error('HTTP_503'), { status: 503, code: 'HTTP_503' }))).toBe('indeterminate');

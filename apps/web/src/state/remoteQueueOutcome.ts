@@ -61,7 +61,7 @@ export function classifyRemoteQueueError(error: unknown): RemoteQueueErrorOutcom
     : (typeof record?.message === 'string' ? record.message.trim() : '');
   if (message && !codes.includes(message)) codes.push(message);
 
-  if (codes.includes('INVALID_JSON')) return 'indeterminate';
+  if (codes.includes('INVALID_JSON') || status === 499 || codes.includes('HTTP_499')) return 'indeterminate';
   if (codes.includes('queue_conflict') || codes.includes('HTTP_409')) {
     return 'conflict';
   }
