@@ -138,7 +138,7 @@ describe('estimateTokenUsageUsd', () => {
     expect(formatOptionalUsd(usd)).toBe('$0.0091');
   });
 
-  it('falls back to cacheInputTokens before inputTokens on Anthropic-style payloads without totalInputTokens', () => {
+  it('falls back to cacheInputTokens when cacheInputTokens > inputTokens on Anthropic-style payloads without totalInputTokens', () => {
     const usage: WireTokenUsage = {
       inputTokens: 1_000,
       cacheInputTokens: 5_500,
@@ -150,6 +150,33 @@ describe('estimateTokenUsageUsd', () => {
     expect(resolveTotalPromptTokens(usage)).toBe(5_500);
     // uncached = 5500 - 4000 - 500 = 1000 (not clamped to 0!) => 0.009075
     expect(estimateTokenUsageUsd(usage, CLAUDE_PRICE)).toBeCloseTo(0.009075, 9);
+  });
+
+  it('preserves inputTokens lower bound when aggregated usage has cacheInputTokens < inputTokens and no totalInputTokens', () => {
+    const usage: WireTokenUsage = {
+      inputTokens: 1_200,
+      cacheInputTokens: 200,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 20,
+      reported: true,
+    };
+    expect(resolveTotalPromptTokens(usage)).toBe(1_200);
+    // (1200 * 2.5 + 20 * 10) / 1e6 = 0.0032 (must not undercount as 200 -> 0.0007)
+    expect(estimateTokenUsageUsd(usage, OPENAI_PRICE)).toBeCloseTo(0.0032, 9);
+
+    recordSessionRunUsage('sess-partial-cache-agg', {
+      turnsExecuted: 2,
+      usage,
+      price: OPENAI_PRICE,
+    });
+    const sessionSnap = getSessionRunUsage('sess-partial-cache-agg');
+    expect(sessionSnap?.sessionUsage?.inputTokens).toBe(1_200);
+    expect(sessionSnap?.sessionUsage?.outputTokens).toBe(20);
+    expect(sessionSnap?.sessionUsage?.totalCostUsd).toBeCloseTo(0.0032, 9);
+    const agg = getLocalUsageAggregate();
+    expect(agg.totalTokens).toBe(1_220);
+    expect(agg.totalCostUsd).toBeCloseTo(0.0032, 9);
   });
 
   it('computes OpenAI and Gemini inclusive cache token cost without double-counting cached input', () => {

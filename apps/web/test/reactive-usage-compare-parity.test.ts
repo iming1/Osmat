@@ -270,6 +270,30 @@ describe('compareRunActions usage accounting on compare_target_done', () => {
     expect(html).toContain('5.5k');
     expect(html).toContain('$0.0091');
   });
+
+  it('preserves inputTokens in ContextBreakdown and cumulative cost when aggregated cacheInputTokens < inputTokens', () => {
+    const usage: WireTokenUsage = {
+      inputTokens: 1_200,
+      cacheInputTokens: 200,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 20,
+      reported: true,
+    };
+    expect(resolveTotalPromptTokens(usage)).toBe(1_200);
+
+    const session = makeSession('sess-partial-cache');
+    const store = makeStore(session, [session]);
+    recordSessionRunUsage('sess-partial-cache', {
+      turnsExecuted: 2,
+      usage,
+      price: SAMPLE_MODELS[1]!.price,
+    });
+    const summary = computeContextUsageBreakdown(store, '');
+    const html = renderToStaticMarkup(createElement(ContextBreakdown, { store, summary, isEn: true }));
+    expect(html).toContain('1.2k in / 20 out');
+    expect(html).toContain('$0.0032');
+  });
 });
 
 describe('SettingsUsagePanel scope separation and unreported-run rendering', () => {

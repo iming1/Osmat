@@ -89,8 +89,10 @@ export function resolveTotalPromptTokens(usage: WireTokenUsage | undefined): num
   if (!usage) return 0;
   const totalInput = safeNonNegativeTokenCount(usage.totalInputTokens);
   if (totalInput > 0) return totalInput;
-  const cacheInput = safeNonNegativeTokenCount(usage.cacheInputTokens);
-  return cacheInput > 0 ? cacheInput : safeNonNegativeTokenCount(usage.inputTokens);
+  return Math.max(
+    safeNonNegativeTokenCount(usage.inputTokens),
+    safeNonNegativeTokenCount(usage.cacheInputTokens),
+  );
 }
 
 /**
