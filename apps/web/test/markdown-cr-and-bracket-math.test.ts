@@ -457,7 +457,8 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
 
   it('handles even-backslash escapes and digit-space-variable formulas while keeping currency safe', () => {
     const mathCases: Array<{ input: string; expectedMath: string[] }> = [
-      { input: '公式 $2 x + 1$ 与 $3 a = 6$。', expectedMath: ['2 x + 1', '3 a = 6'] },
+      { input: '公式 $2 x + 1$ 与 $2 x+1$ 与 $3 a = 6$。', expectedMath: ['2 x + 1', '2 x+1', '3 a = 6'] },
+      { input: '虚数与矩阵 $2 i + 1$、$2 I + J$、$3 I_0$、$2 I\'(t)$。', expectedMath: ['2 i + 1', '2 I + J', '3 I_0', "2 I'(t)"] },
       { input: '反斜杠 \\\\$x + 1$ 与 $a \\\\$ 以及 $$a \\\\$$。', expectedMath: ['x + 1', 'a \\\\', 'a \\\\'] },
       { input: '转义美元 $$a + \\$10$$ 仍可渲染。', expectedMath: ['a + \\$10'] },
     ];
@@ -469,14 +470,47 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
         createElement(MarkdownView, { content: tc.input, isStreaming: false }),
       );
       for (const math of tc.expectedMath) {
-        expect(html).toContain(`<code class="md-math-inline md-math-fallback">${math}</code>`);
+        const escaped = math.replace(/'/g, '&#x27;');
+        expect(html).toContain(`<code class="md-math-inline md-math-fallback">${escaped}</code>`);
       }
     }
 
     expect(splitInlineMathSegments('价格 $10 元，单价 $10 per month')).toBeNull();
     expect(splitInlineMathSegments('Costs $10 a month and $20 a year.')).toBeNull();
     expect(splitInlineMathSegments('Costs $10 and $20')).toBeNull();
+    expect(splitInlineMathSegments('The $5 I paid and $10 i saved.')).toBeNull();
     expect(splitInlineMathSegments('转义 \\$10、\\$x\\$ 与 \\\\\\$x$')).toBeNull();
+
+    // English prices followed by I/i pronoun phrases or contractions must not swallow subsequent math delimiters
+    const pronounPriceCases: Array<{ input: string; expectedMath: string; priceQuery: string }> = [
+      { input: 'The $5 I paid for the book; formula ($x$).', expectedMath: 'x', priceQuery: '$5' },
+      { input: 'The $12.50 i spent today; formula ($x + 1$).', expectedMath: 'x + 1', priceQuery: '$12.50' },
+      { input: "The $5 I've paid so far; formula ($a + b$).", expectedMath: 'a + b', priceQuery: '$5' },
+      { input: "The $5 I'm paying and $10 I'll owe; formula ($y$).", expectedMath: 'y', priceQuery: '$5' },
+      { input: 'The $5 I’d pay; formula ($z$).', expectedMath: 'z', priceQuery: '$5' },
+    ];
+    for (const tc of pronounPriceCases) {
+      const segments = splitInlineMathSegments(tc.input);
+      expect(segments?.filter((s) => s.type === 'math').map((s) => s.value)).toEqual([tc.expectedMath]);
+      const html = renderToStaticMarkup(
+        createElement(MarkdownView, { content: tc.input, isStreaming: false, findQuery: tc.priceQuery }),
+      );
+      expect(html).toContain(`<code class="md-math-inline md-math-fallback">${tc.expectedMath}</code>`);
+      expect(html).not.toContain(`${tc.expectedMath}$`);
+      const marks = (html.match(/class="chat-find-mark"/g) ?? []).length;
+      expect(marks).toBe(1);
+      expect(countMarkdownOccurrences(tc.input, tc.priceQuery)).toBe(1);
+    }
+
+    const pronounTokens: Array<[InlineMarkdownTokenKind, string]> = [];
+    scanInlineMarkdown('The $5 I paid for the book; formula ($x$).', 0, (kind, value) => {
+      pronounTokens.push([kind, value]);
+    });
+    expect(pronounTokens).toEqual([
+      ['plain', 'The $5 I paid for the book; formula ('],
+      ['math', 'x'],
+      ['plain', ').'],
+    ]);
 
     const spanProbe = new RegExp(`(?:${INLINE_MATH_SPAN_SOURCE})|()`);
     expect(spanProbe.exec('')?.length).toBe(2);
