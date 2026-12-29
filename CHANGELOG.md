@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复 Android 端上下文折叠误脱敏与远端指令取消回执误判：在 `OnDeviceCompactionSupport` 折叠 `pc_control`/`pc_list_devices`/`context_checkpoint` 结果时输出合法 JSON 并保留会话元数据（`runnerId`、`hubSessionId`、`cursor`、`commandId`、`status`、`state`、`code`、`has_more`、`reset`、`local`）及 AgentHub 账号标签（`agentHubOrigin`、`agentHubAuthFingerprint`），支持 `[Folded ` 与 `"folded":true` 幂等跳过且仅在移图或缩短时折叠；`PcSessionContextSupport` 直接兼容折叠 JSON 与无账号标签冲突的旧版 `[Folded ` 检查点标记（未标或跨账号远端输出继续 fail-closed 返回 `CROSS_ACCOUNT_REDACTED`）；`AndroidCrossDeviceReceiptParser` 按 `Locale.US` 统一归一化回执状态并将 `cancelled`/`canceled` 归类为终态失败（默认 `command_cancelled`、HTTP 400/409）且支持透传 `workspaceId`；抽离 `AndroidCrossDeviceResponseSupport` 替换 `AndroidCrossDevicePcClient` 中的裸 `.take(12_000)` 截断，确保超长网关错误与 `system_status` 响应始终返回合法 JSON，并补充单元测试。
 
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
