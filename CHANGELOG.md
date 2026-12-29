@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 优化 `RepoArbiter` 协作租约与资源锁活性清理性能（`repo-arbiter.ts`、`repo-arbiter-schema.ts`）：为自动活性清理增加默认 2,000ms 单调冷却守卫（`LivenessPruneGuard`，支持 `RepoArbiterOptions.pruneCooldownMs` 配置）并保持显式 `pruneExpired(nowIso?)` 无节流；在读/续期 SQL 查询中补充 `expires_at > ?` 过滤以避免冷却窗口内返回或复活过期行；在 `acquireLease` 与 `acquireResourceLock` 遇到冲突时于当前 `BEGIN IMMEDIATE` 事务内强制复查并回收死进程持有行，且仅在事务提交成功后推进冷却时间戳；将 `pruneCollabLiveness` 的多行清理批量合并进单事务（尊重 `inTransaction` 防嵌套事务），同步补充回归测试。
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
