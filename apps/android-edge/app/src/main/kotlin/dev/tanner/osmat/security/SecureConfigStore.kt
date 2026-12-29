@@ -27,7 +27,7 @@ import javax.crypto.SecretKey
 class SecureConfigStore private constructor(
     private val keyProvider: () -> SecretKey,
     private val reader: (String) -> String?,
-    private val writer: (String, String?) -> Unit,
+    private val batchWriter: (Map<String, String?>) -> Unit,
     val storageDir: File,
     private val keyResetter: (() -> SecretKey)? = null,
     private val clearStore: () -> Unit = {},
@@ -37,10 +37,10 @@ class SecureConfigStore private constructor(
     private constructor(appContext: Context, prefs: SharedPreferences) : this(
         keyProvider = AndroidMasterKeySupport::getOrCreateMasterKey,
         reader = { k -> prefs.getString(k, null) },
-        writer = { k, v -> prefs.edit().apply { if (v == null) remove(k) else putString(k, v) }.apply() },
+        batchWriter = { entries -> AndroidMasterKeySupport.commitPreferencesBatch(prefs, entries) },
         storageDir = File(appContext.filesDir, "osmat-store"),
         keyResetter = AndroidMasterKeySupport::resetAndRegenerateMasterKey,
-        clearStore = { prefs.edit().clear().apply() },
+        clearStore = { AndroidMasterKeySupport.clearPreferences(prefs) },
     )
 
     constructor(context: Context) : this(
@@ -55,7 +55,7 @@ class SecureConfigStore private constructor(
     ) : this(
         keyProvider = { secretKey },
         reader = { k -> backingMap[k] },
-        writer = { k, v -> if (v == null) backingMap.remove(k) else backingMap[k] = v },
+        batchWriter = { entries -> applyMapBatch(backingMap, entries) },
         storageDir = storageDir,
     )
 
@@ -68,7 +68,7 @@ class SecureConfigStore private constructor(
     ) : this(
         keyProvider = { secretKey },
         reader = { k -> backingMap[k] },
-        writer = { k, v -> if (v == null) backingMap.remove(k) else backingMap[k] = v },
+        batchWriter = { entries -> applyMapBatch(backingMap, entries) },
         storageDir = storageDir,
         sessionDiskStoreFactory = sessionDiskStoreFactory,
         syncFd = syncFd,
@@ -79,10 +79,11 @@ class SecureConfigStore private constructor(
         keyResetter: (() -> SecretKey)?,
         backingMap: MutableMap<String, String> = LinkedHashMap(),
         storageDir: File = Files.createTempDirectory("osmat-jvm-store").toFile(),
+        batchWriter: ((Map<String, String?>) -> Unit)? = null,
     ) : this(
         keyProvider = keyProvider,
         reader = { k -> backingMap[k] },
-        writer = { k, v -> if (v == null) backingMap.remove(k) else backingMap[k] = v },
+        batchWriter = batchWriter ?: { entries -> applyMapBatch(backingMap, entries) },
         storageDir = storageDir,
         keyResetter = keyResetter,
         clearStore = { backingMap.clear() },
@@ -234,7 +235,7 @@ class SecureConfigStore private constructor(
         keyProvider = keyProvider,
         keyResetter = keyResetter,
         reader = reader,
-        writer = writer,
+        batchWriter = batchWriter,
         clearStore = clearStore,
         encrypt = { k, plain, key -> encryptValue(plain, key, aad = "$OSMAT_PACKAGE:$k") },
         decrypt = { k, raw, key -> decryptValue(raw, key, aad = "$OSMAT_PACKAGE:$k") },
@@ -285,25 +286,32 @@ class SecureConfigStore private constructor(
                 val legacyModel = getSecret(KEY_DEFAULT_MODEL)?.trim().orEmpty()
                 val isLegacyResidue = legacyKey.isBlank() && legacyUrl == "http://127.0.0.1:3425" &&
                     (legacyModel.isEmpty() || legacyModel == "anthropic/claude-sonnet-4-5")
-                if (isLegacyResidue) {
-                    removeSecret(KEY_API_BASE_URL); removeSecret(KEY_DEFAULT_MODEL)
-                }
                 try {
-                    putSecret(KEY_LEGACY_DEFAULT_CLEANED, "true")
+                    secrets.commitBatch { batch ->
+                        if (isLegacyResidue) {
+                            batch.remove(KEY_API_BASE_URL)
+                            batch.remove(KEY_DEFAULT_MODEL)
+                        }
+                        batch.put(KEY_LEGACY_DEFAULT_CLEANED, "true")
+                    }
                 } catch (error: Exception) {
                     if (AndroidMasterKeySupport.isRecoverableKeystoreException(error)) throw error
                 }
             }
         }
+        readGatewayConfigUnlocked(::getSecret)
+    }
+
+    private fun readGatewayConfigUnlocked(getSecret: (String) -> String?): StandaloneGatewayConfig {
         val rawUrl = getSecret(KEY_API_BASE_URL)?.trim().orEmpty()
         val rawKey = getSecret(KEY_API_KEY).orEmpty()
         val rawModel = getSecret(KEY_DEFAULT_MODEL)?.trim().orEmpty()
-        val hub = getAgentHubConfig()
+        val hub = AgentHubConfigSupport.read(getSecret)
         val unified = GatewayModelProfiles.normalizeUnifiedGatewayEndpoint(
             GatewayModelProfiles.decodeStoredProfiles(getSecret(KEY_MODEL_PROFILES)),
             getSecret(KEY_ACTIVE_MODEL_PROFILE_ID), rawUrl, rawKey, rawModel,
         )
-        StandaloneGatewayConfig(
+        return StandaloneGatewayConfig(
             apiBaseUrl = unified.apiBaseUrl.ifEmpty { DEFAULT_API_BASE_URL },
             apiKey = unified.apiKey,
             wireProtocol = getSecret(KEY_WIRE_PROTOCOL)?.trim()?.ifEmpty { DEFAULT_WIRE_PROTOCOL } ?: DEFAULT_WIRE_PROTOCOL,
@@ -335,10 +343,12 @@ class SecureConfigStore private constructor(
         clearCfSecret: Boolean = false,
     ): AgentHubGatewayConfig = synchronized(configLock) {
         secrets.requireReadable(*AgentHubConfigSupport.ALL_KEYS)
-        AgentHubConfigSupport.save(
-            ::getSecret, ::putSecret, ::removeSecret,
-            baseUrl, token, cookie, cfClientId, cfClientSecret, clearAuth, clearCfSecret,
-        )
+        secrets.commitBatch { batch ->
+            AgentHubConfigSupport.save(
+                batch::get, batch::put, batch::remove,
+                baseUrl, token, cookie, cfClientId, cfClientSecret, clearAuth, clearCfSecret,
+            )
+        }
     }
 
     private val magpieKeys = MagpiePluginConfigSupport.SecretKeys(
@@ -375,11 +385,13 @@ class SecureConfigStore private constructor(
         pinnedAccountExplicit: Boolean = false,
     ): MagpiePluginConfig = synchronized(configLock) {
         secrets.requireReadable(*magpieKeys.allKeys())
-        MagpiePluginConfigSupport.saveConfig(
-            ::getSecret, ::putSecret, ::removeSecret, ::unmaskedSecret, magpieKeys,
-            enabled, reusePrimaryEndpoint, baseUrl, apiKey, clearApiKey,
-            cfClientId, cfClientSecret, clearCfSecret, pinnedAccount, enabledMcpServers, pinnedAccountExplicit,
-        )
+        secrets.commitBatch { batch ->
+            MagpiePluginConfigSupport.saveConfig(
+                batch::get, batch::put, batch::remove, ::unmaskedSecret, magpieKeys,
+                enabled, reusePrimaryEndpoint, baseUrl, apiKey, clearApiKey,
+                cfClientId, cfClientSecret, clearCfSecret, pinnedAccount, enabledMcpServers, pinnedAccountExplicit,
+            )
+        }
     }
 
     fun saveGatewayConfig(
@@ -387,33 +399,35 @@ class SecureConfigStore private constructor(
         defaultModel: String? = null, startInstruction: String? = null, clearApiKey: Boolean = false,
         modelProfiles: List<ModelProfilePatch>? = null, activeModelProfileId: String? = null,
     ): StandaloneGatewayConfig = synchronized(configLock) {
-        putSecret(KEY_LEGACY_DEFAULT_CLEANED, "true")
         secrets.requireReadable(
             KEY_MODEL_PROFILES, KEY_ACTIVE_MODEL_PROFILE_ID, KEY_API_BASE_URL, KEY_API_KEY, KEY_DEFAULT_MODEL,
             KEY_MAGPIE_REUSE_PRIMARY, KEY_MAGPIE_BASE_URL, KEY_MAGPIE_API_KEY, KEY_MAGPIE_CF_ID, KEY_MAGPIE_CF_SECRET, KEY_MAGPIE_PINNED_ACCOUNT, KEY_MAGPIE_CREDENTIAL_ORIGIN,
         )
-        val current = getGatewayConfig()
-        val prevPrimaryBase = current.apiBaseUrl
-        fun handleOriginChange(nextBase: String): Boolean = MagpiePluginConfigSupport.handlePrimaryOriginChange(
-            ::getSecret, ::putSecret, ::removeSecret, magpieKeys, prevPrimaryBase, nextBase,
-        )
-        if (modelProfiles != null || activeModelProfileId != null) {
-            GatewayModelProfiles.applyProfileGatewaySave(
-                current, modelProfiles, activeModelProfileId, wireProtocol, startInstruction,
-                DEFAULT_WIRE_PROTOCOL, DEFAULT_MODEL_ID, ::putSecret, ::removeSecret, ::handleOriginChange,
-                KEY_MODEL_PROFILES, KEY_ACTIVE_MODEL_PROFILE_ID, KEY_API_BASE_URL, KEY_API_KEY,
-                KEY_WIRE_PROTOCOL, KEY_DEFAULT_MODEL, KEY_START_INSTRUCTION,
+        secrets.commitBatch { batch ->
+            val current = readGatewayConfigUnlocked(batch::get)
+            batch.put(KEY_LEGACY_DEFAULT_CLEANED, "true")
+            val prevPrimaryBase = current.apiBaseUrl
+            fun handleOriginChange(nextBase: String): Boolean = MagpiePluginConfigSupport.handlePrimaryOriginChange(
+                batch::get, batch::put, batch::remove, magpieKeys, prevPrimaryBase, nextBase,
             )
-            return@synchronized getGatewayConfig()
+            if (modelProfiles != null || activeModelProfileId != null) {
+                GatewayModelProfiles.applyProfileGatewaySave(
+                    current, modelProfiles, activeModelProfileId, wireProtocol, startInstruction,
+                    DEFAULT_WIRE_PROTOCOL, DEFAULT_MODEL_ID, batch::put, batch::remove, ::handleOriginChange,
+                    KEY_MODEL_PROFILES, KEY_ACTIVE_MODEL_PROFILE_ID, KEY_API_BASE_URL, KEY_API_KEY,
+                    KEY_WIRE_PROTOCOL, KEY_DEFAULT_MODEL, KEY_START_INSTRUCTION,
+                )
+            } else {
+                GatewayModelProfiles.applyLegacyGatewaySave(
+                    current,
+                    apiBaseUrl, apiKey != null, unmaskedSecret(apiKey), clearApiKey, wireProtocol, defaultModel, startInstruction,
+                    DEFAULT_WIRE_PROTOCOL, DEFAULT_MODEL_ID, batch::put, batch::remove, ::handleOriginChange,
+                    KEY_MODEL_PROFILES, KEY_ACTIVE_MODEL_PROFILE_ID, KEY_API_BASE_URL, KEY_API_KEY,
+                    KEY_WIRE_PROTOCOL, KEY_DEFAULT_MODEL, KEY_START_INSTRUCTION,
+                )
+            }
+            readGatewayConfigUnlocked(batch::get)
         }
-        GatewayModelProfiles.applyLegacyGatewaySave(
-            current,
-            apiBaseUrl, apiKey != null, unmaskedSecret(apiKey), clearApiKey, wireProtocol, defaultModel, startInstruction,
-            DEFAULT_WIRE_PROTOCOL, DEFAULT_MODEL_ID, ::putSecret, ::removeSecret, ::handleOriginChange,
-            KEY_MODEL_PROFILES, KEY_ACTIVE_MODEL_PROFILE_ID, KEY_API_BASE_URL, KEY_API_KEY,
-            KEY_WIRE_PROTOCOL, KEY_DEFAULT_MODEL, KEY_START_INSTRUCTION,
-        )
-        getGatewayConfig()
     }
 
     private fun fileStamp(f: File): Long = if (f.isFile) (f.lastModified() shl 20) xor f.length() else -1L
@@ -734,6 +748,10 @@ class SecureConfigStore private constructor(
         private const val KEY_MAGPIE_PINNED_ACCOUNT = "magpie_plugin_pinned_account"
         private const val KEY_MAGPIE_MCP_SERVERS = "magpie_plugin_mcp_servers"
         private const val KEY_MAGPIE_CREDENTIAL_ORIGIN = "magpie_plugin_credential_origin"
+
+        private fun applyMapBatch(backingMap: MutableMap<String, String>, entries: Map<String, String?>) {
+            for ((k, v) in entries) if (v == null) backingMap.remove(k) else backingMap[k] = v
+        }
 
         private fun maskApiKey(key: String): String = SecureConfigCrypto.maskApiKey(key)
 
