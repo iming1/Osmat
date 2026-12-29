@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Android 跨设备 PC 客户端（`AndroidCrossDevicePcClient`）在 `pc_list_devices`、`resolveOnlineRunnerTarget`、`submitRunnerCommand`（非不确定错误分支）与 `executeSystemStatus` 中直接用 `.take(12_000)` 截断原始 JSON 导致超长响应损坏的问题：三条错误路径统一复用 `gatewayErrorResult` 输出不超过 12,000 字符的合法错误 JSON（保留 HTTP 状态码、`code`、`error`、`message` 与 `retryAfter`），`system_status` 正常响应保持原样返回，超长遥测通过 `AndroidCrossDevicePayloadBounds.boundTelemetryJson` 返回不超过 12,000 字符的合法截断封装（含 `ok: true`、`truncated: true`、`original_chars` 与 `preview`），并补充单元测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

@@ -84,11 +84,9 @@ internal class AndroidCrossDevicePcClient(
                 onAbortableConnection = onAbortableConnection,
             )
             if (!res.ok) {
-                return PcToolExecutionResult(
-                    ok = false,
-                    bodyJson = res.bodyJson.take(12_000),
-                    httpStatus = res.status,
-                    retryAfter = res.retryAfter,
+                return gatewayErrorResult(
+                    res = res,
+                    defaultMessage = "Failed to list remote PC devices (HTTP ${res.status}).",
                 )
             }
             val runners = json.parseObjectOrNull(res.bodyJson)?.get("runners").asJsonArrayOrNull()
@@ -317,7 +315,12 @@ internal class AndroidCrossDevicePcClient(
                 ?: root["snapshot"].asJsonObjectOrNull()
                 ?: root
         }.getOrNull()
-        return PcToolExecutionResult(true, (unwrapped?.toString() ?: res.bodyJson).take(12_000), 200)
+        val candidate = unwrapped?.toString() ?: res.bodyJson
+        return PcToolExecutionResult(
+            ok = true,
+            bodyJson = AndroidCrossDevicePayloadBounds.boundTelemetryJson(candidate, MAX_ERROR_PAYLOAD_CHARS),
+            httpStatus = 200,
+        )
     }
 
     private data class ResolvedRunnerTarget(val targetRunner: JsonObject, val hello: JsonObject?, val hostGen: String, val cursor: Long)
@@ -334,7 +337,10 @@ internal class AndroidCrossDevicePcClient(
             onAbortableConnection = onAbortableConnection,
         )
         if (!snapRes.ok) {
-            return null to PcToolExecutionResult(false, snapRes.bodyJson.take(12_000), snapRes.status, snapRes.retryAfter)
+            return null to gatewayErrorResult(
+                res = snapRes,
+                defaultMessage = "Failed to query remote runner sessions (HTTP ${snapRes.status}).",
+            )
         }
         val snapRoot = runCatching { json.parseToJsonElement(snapRes.bodyJson).asJsonObjectOrNull() }.getOrNull()
             ?: return null to PcToolExecutionResult(false, """{"ok":false,"code":"INVALID_SESSIONS_SNAPSHOT","message":"Malformed /v3/remote/sessions response."}""", 502)
@@ -406,7 +412,10 @@ internal class AndroidCrossDevicePcClient(
             }
         }
         if (!res.ok && !isIndeterminateStatus(res.status)) {
-            return PcToolExecutionResult(false, res.bodyJson.take(12_000), res.status, res.retryAfter)
+            return gatewayErrorResult(
+                res = res,
+                defaultMessage = "Runner command failed for \"$runnerId\" (HTTP ${res.status}).",
+            )
         }
         return AndroidCrossDeviceReceiptParser.parseCommandReceipt(
             res = res,
