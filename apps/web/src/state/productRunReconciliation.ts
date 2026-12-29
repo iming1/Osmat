@@ -8,6 +8,7 @@ import type { PersistentChatSession, SessionTreeEntry, TodoChecklistItem } from 
 import type { ConnectionRuntimeMode } from '../types/product';
 import { fetchProductSession, persistLocalSessionTurn, sortSessionsList } from './productApiClient';
 import { mergeSessionEntriesPreservingLive } from './productSessionTree';
+import { findCanonicalPersistedUserEntry } from './productRunSnapshotCompletion';
 import { syncAndroidSessionOverlay } from './productSseClient';
 
 /**
@@ -45,35 +46,6 @@ export function rekeySessionEntryId(
 }
 
 /**
- * Checks whether the canonical server snapshot already persisted the run's user entry,
- * using the adopted `run_start.userEntryId` first and falling back to structural matching
- * beyond `preRunEntryIds` for older gateways that do not emit `userEntryId`.
- */
-function hasCanonicalPersistedUserEntry(params: {
-  canonicalEntries: readonly SessionTreeEntry[];
-  userEntry: SessionTreeEntry;
-  adoptedUserEntryId?: string;
-  preRunEntryIds: ReadonlySet<string>;
-}): boolean {
-  const { canonicalEntries, userEntry, adoptedUserEntryId, preRunEntryIds } = params;
-  if (adoptedUserEntryId && canonicalEntries.some((e) => e.id === adoptedUserEntryId)) {
-    return true;
-  }
-  if (canonicalEntries.some((e) => e.id === userEntry.id)) {
-    return true;
-  }
-  const expectedParentId = userEntry.parentId ?? null;
-  const expectedContent = userEntry.content ?? '';
-  return canonicalEntries.some(
-    (e) =>
-      !preRunEntryIds.has(e.id) &&
-      e.kind === 'user' &&
-      (e.parentId ?? null) === expectedParentId &&
-      (e.content ?? '') === expectedContent,
-  );
-}
-
-/**
  * Reconciles a `server-hub` session after a run settles.
  * Preserves client-side `liveEntries` only when the run failed before the server persisted
  * the user prompt; otherwise adopts the canonical server tree directly to prevent phantom branches.
@@ -88,12 +60,14 @@ export function reconcileServerHubPostRunSession(params: {
 }): PersistentChatSession {
   const { canonical, liveEntries, sawRunError, userEntry, adoptedUserEntryId, preRunEntryIds } = params;
   if (!sawRunError) return canonical;
-  const persisted = hasCanonicalPersistedUserEntry({
-    canonicalEntries: canonical.entries,
-    userEntry,
-    adoptedUserEntryId,
-    preRunEntryIds,
-  });
+  const persisted = Boolean(
+    findCanonicalPersistedUserEntry({
+      entries: canonical.entries,
+      userEntry,
+      adoptedUserEntryId,
+      preRunEntryIds,
+    }),
+  );
   if (persisted) return canonical;
   return {
     ...canonical,
@@ -117,6 +91,7 @@ export async function settlePostRunSession(params: {
   adoptedUserEntryId?: string;
   preRunEntryIds: ReadonlySet<string>;
   runAgentId: string;
+  prefetchedCanonical?: PersistentChatSession | null;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
   refreshAgentHub: (force?: boolean) => Promise<void>;
   refreshBootstrap: () => Promise<unknown>;
@@ -124,11 +99,11 @@ export async function settlePostRunSession(params: {
   const {
     connectionMode, sessionId, myEpoch, runEpochRef, deletedSessionIdsRef,
     liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError,
-    userEntry, adoptedUserEntryId, preRunEntryIds, runAgentId,
+    userEntry, adoptedUserEntryId, preRunEntryIds, runAgentId, prefetchedCanonical,
     setSessions, refreshAgentHub, refreshBootstrap,
   } = params;
   if (connectionMode === 'server-hub') {
-    const canonical = await fetchProductSession(sessionId);
+    const canonical = prefetchedCanonical !== undefined ? prefetchedCanonical : await fetchProductSession(sessionId);
     if (myEpoch === runEpochRef.current) {
       if (!deletedSessionIdsRef.current.has(sessionId) && canonical) {
         const nextSess = reconcileServerHubPostRunSession({
@@ -143,7 +118,7 @@ export async function settlePostRunSession(params: {
     }
   } else if (connectionMode === 'android-standalone') {
     persistLocalSessionTurn(sessionId, [...liveEntries], accTodos, autoTitle);
-    const canonical = await fetchProductSession(sessionId);
+    const canonical = prefetchedCanonical !== undefined ? prefetchedCanonical : await fetchProductSession(sessionId);
     if (myEpoch === runEpochRef.current) {
       if (!deletedSessionIdsRef.current.has(sessionId) && canonical && canonical.entries.length > 0) {
         syncAndroidSessionOverlay(canonical);

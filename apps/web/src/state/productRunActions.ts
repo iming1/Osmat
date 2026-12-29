@@ -200,6 +200,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     let fallbackMode: ResolvedHarnessMode = 'pi-sovereign';
     let userEntry!: SessionTreeEntry;
     let preRunEntryIds = new Set<string>();
+    let preRunActiveLeafId: string | null = null;
     let abortCtrl!: AbortController;
     let resolveRunSettled!: () => void;
     let runSettledPromise!: Promise<void>;
@@ -283,6 +284,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       const curSession = retryBranch ?? sessionsRef.current.find((s) => s.sessionId === sid);
       const baseEntries = curSession?.entries ?? [];
       preRunEntryIds = new Set(baseEntries.map((e) => e.id));
+      preRunActiveLeafId = curSession?.activeLeafId ?? baseEntries.at(-1)?.id ?? null;
       const rawBranch = curSession ? getSessionActiveBranchEntries(baseEntries, curSession.activeLeafId) : [];
       const activeBranchEntries = (() => {
         if (!truncateBefore) return rawBranch;
@@ -412,22 +414,25 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     } catch (err) {
       streamError = err;
     } finally {
-      const { effectiveRunId, sawRunError: processorSawRunError } = processor.getState();
-      const { keepActiveState, abortedAfterProbe } = await reconcileDetachedRunDisconnect({
+      const { effectiveRunId, sawRunError: processorSawRunError, adoptedUserEntryId: preReconcileUserEntryId } = processor.getState();
+      const { keepActiveState, abortedAfterProbe, canonicalSession, snapshotStatus, sawRunError: reconciledSawRunError } = await reconcileDetachedRunDisconnect({
         connectionMode,
         resolveBaseUrl: () => getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, ''),
         sessionId: sid, runIds: [effectiveRunId, runId],
         myEpoch, runEpochRef, manualAbortedRef, deletedSessionIdsRef, signal: abortCtrl.signal,
         sawTerminal, sawRunError: processorSawRunError, streamError, processor, streamingRunRef, runAbortRef, setStreamingRun,
         setLastRunAborted, setLastRunOutcome, approvalSnapshotRef, upsertApproval, clearRunApproval, pushToast,
+        snapshotCheck: { preRunEntryIds, preRunActiveLeafId, userEntry, adoptedUserEntryId: preReconcileUserEntryId },
       });
+      if (opts?.queuedId && snapshotStatus === 'completed') removeQueuedPrompt(opts.queuedId);
       const { liveEntries, accTodos, mutatedStateTools, sawRunError, adoptedUserEntryId } = processor.getState();
+      const effectiveSawRunError = reconciledSawRunError || sawRunError;
       try {
         if (myEpoch === runEpochRef.current && !keepActiveState && !deletedSessionIdsRef.current.has(sid)) {
           await settlePostRunSession({
             connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef,
-            liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError, userEntry,
-            adoptedUserEntryId, preRunEntryIds, runAgentId, setSessions, refreshAgentHub, refreshBootstrap,
+            liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError: effectiveSawRunError, userEntry,
+            adoptedUserEntryId, preRunEntryIds, runAgentId, prefetchedCanonical: canonicalSession, setSessions, refreshAgentHub, refreshBootstrap,
           });
         }
       } finally {
@@ -435,7 +440,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         if (activeRunSettledRef.current === runSettledPromise) activeRunSettledRef.current = null;
       }
       if (myEpoch === runEpochRef.current) {
-        const paused = keepActiveState || abortedAfterProbe || sawRunError || !!opts?.queuedId && queuedBySessionRef.current[sid]?.[0]?.id === opts.queuedId;
+        const paused = keepActiveState || abortedAfterProbe || effectiveSawRunError || (!!opts?.queuedId && queuedBySessionRef.current[sid]?.[0]?.id === opts.queuedId);
         await dequeueAndSendNext(sid, paused, myEpoch);
       }
     }
@@ -520,6 +525,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     activeRunSettledRef.current = runSettledPromise;
 
     const curSession = sessionsRef.current.find((s) => s.sessionId === cleanId);
+    const preReattachEntryIds = new Set((curSession?.entries ?? []).map((e) => e.id));
+    const preReattachActiveLeafId = curSession?.activeLeafId ?? curSession?.entries.at(-1)?.id ?? null;
     const initRun: ActiveStreamingRun = {
       runId: live.runId,
       sessionId: cleanId,
@@ -555,6 +562,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       }),
     });
     let sawTerminal = false;
+    let streamError: unknown = null;
     try {
       const eventsUrl = `${base}/v1/runs/${encodeURIComponent(live.runId)}/events?after=0`;
       const reachedTerminal = await attachActiveProductRunStream({
@@ -577,18 +585,20 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         },
       });
       if (reachedTerminal) sawTerminal = true;
-    } catch {
-      // Non-terminal transport failure; reconcile against server active runs below.
+    } catch (err) {
+      streamError = err;
     } finally {
-      const { keepActiveState, abortedAfterProbe } = await reconcileDetachedRunDisconnect({
+      const { sawRunError: processorSawRunError, adoptedUserEntryId } = processor.getState();
+      const { keepActiveState, abortedAfterProbe, canonicalSession, sawRunError: reconciledSawRunError } = await reconcileDetachedRunDisconnect({
         connectionMode, baseUrl: base, sessionId: cleanId, runIds: [live.runId],
         myEpoch, runEpochRef, manualAbortedRef, deletedSessionIdsRef, signal: abortCtrl.signal,
-        sawTerminal, sawRunError: processor.getState().sawRunError, processor, streamingRunRef, runAbortRef, setStreamingRun,
+        sawTerminal, sawRunError: processorSawRunError, streamError, processor, streamingRunRef, runAbortRef, setStreamingRun,
         setLastRunAborted, setLastRunOutcome, approvalSnapshotRef, upsertApproval, clearRunApproval, pushToast,
+        snapshotCheck: { preRunEntryIds: preReattachEntryIds, preRunActiveLeafId: preReattachActiveLeafId, adoptedUserEntryId },
       });
       try {
         if (myEpoch === runEpochRef.current && !keepActiveState && !deletedSessionIdsRef.current.has(cleanId)) {
-          const canonical = await fetchProductSession(cleanId);
+          const canonical = canonicalSession !== undefined ? canonicalSession : await fetchProductSession(cleanId);
           if (myEpoch === runEpochRef.current) {
             if (!deletedSessionIdsRef.current.has(cleanId) && canonical && canonical.entries.length > 0) {
               if (connectionMode === 'android-standalone') syncAndroidSessionOverlay(canonical);
@@ -604,7 +614,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         if (activeRunSettledRef.current === runSettledPromise) activeRunSettledRef.current = null;
       }
       if (myEpoch === runEpochRef.current) {
-        await dequeueAndSendNext(cleanId, keepActiveState || abortedAfterProbe || processor.getState().sawRunError, myEpoch);
+        const effectiveSawRunError = reconciledSawRunError || processor.getState().sawRunError;
+        await dequeueAndSendNext(cleanId, keepActiveState || abortedAfterProbe || effectiveSawRunError, myEpoch);
       }
     }
     return true;
