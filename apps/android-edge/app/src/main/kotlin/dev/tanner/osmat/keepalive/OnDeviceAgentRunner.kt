@@ -72,6 +72,7 @@ class OnDeviceAgentRunner(
         val effort: String? = null,
         val truncateBeforeEntryId: String? = null,
         val enableApprovals: Boolean = true,
+        val contextWindow: Int? = null,
         val thresholdPct: Int = 78,
         val keepRecentTurns: Int = 2,
         val initialSessionEpoch: Long? = null,
@@ -242,6 +243,7 @@ class OnDeviceAgentRunner(
 
         fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, params.permissionPolicy)
         var systemPrompt = buildPrompt()
+        val usageAcc = OnDeviceAgentEventSupport.RunUsageAccumulator()
         var checkpointNumber = 0
         fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false, overflowRecovery: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
             sanitizeLiveConversation()
@@ -275,6 +277,7 @@ class OnDeviceAgentRunner(
                 isCancelled = isWireCancelled,
             ) ?: return null
             checkpointNumber += 1
+            usageAcc.resetThresholdBaseline()
             if (!staged.foldOnly) systemPrompt = buildPrompt()
             OnDeviceAgentEventSupport.emitCompaction(emit, params.runId, params.sessionId, trigger, committed)
             return committed
@@ -333,7 +336,7 @@ class OnDeviceAgentRunner(
         fun estimateTokens() = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, conversation, resolvedProtocol) +
             contextTools.active.sumOf { it.description.length + it.inputSchema.toString().length } / 4
         var lastCheckSize = 0
-        val contextWindow = OnDeviceAgentHelpers.estimateContextWindow(resolvedModel)
+        val contextWindow = params.contextWindow?.takeIf { it > 0 } ?: OnDeviceAgentHelpers.estimateContextWindow(resolvedModel)
         val thinkingBudget = OnDeviceAgentHelpers.resolveThinkingBudget(params.effort, resolvedProtocol, resolvedModel)
 
         val fullAssistantReply = StringBuilder()
@@ -341,7 +344,6 @@ class OnDeviceAgentRunner(
         var latestUserPrompt = params.prompt
         var completedTurns = 0
         var endedOnToolExecution = false
-        val usageAcc = OnDeviceAgentEventSupport.RunUsageAccumulator()
         var lastCallSig: String? = null
         var consecutiveRepeats = 0
         var boulderNudgeSent = false
@@ -392,10 +394,10 @@ class OnDeviceAgentRunner(
                 emit("turn_start", buildJsonObject { put("type", "turn_start"); put("runId", params.runId); put("sessionId", params.sessionId); put("turn", turn) })
 
                 if (params.thresholdPct > 0) {
-                    val size = estimateTokens()
-                    if (size > contextWindow * params.thresholdPct / 100 && size > lastCheckSize) {
-                        checkpoint("threshold", "Earlier context", params.keepRecentTurns)
-                        lastCheckSize = estimateTokens()
+                    val size = usageAcc.calibratedContextTokens(estimateTokens())
+                    if (size.toLong() > contextWindow.toLong() * params.thresholdPct / 100L && size > lastCheckSize) {
+                        val outcome = checkpoint("threshold", "Earlier context", params.keepRecentTurns)
+                        lastCheckSize = if (outcome.compacted) estimateTokens() else size
                     }
                 }
                 fun invokeTurn(
@@ -417,8 +419,9 @@ class OnDeviceAgentRunner(
                     },
                 )
 
+                val turnBaseline = estimateTokens()
                 var turnOutcome = invokeTurn()
-                usageAcc.record(turnOutcome.usage)
+                usageAcc.record(turnOutcome.usage, turnBaseline)
                 checkCancelled()
                 if (!turnOutcome.ok && OnDeviceAgentHelpers.isContextOverflowError(turnOutcome.statusCode, turnOutcome.errorMessage)) {
                     val staged = stageCheckpoint("Context limit", 1, overflowRecovery = true)
@@ -428,6 +431,7 @@ class OnDeviceAgentRunner(
                         checkCancelled()
                         if (turnOutcome.ok && !isWireCancelled()) {
                             commitCheckpoint("overflow-recovery", staged)
+                            usageAcc.recordThresholdUsage(turnOutcome.usage, estimateTokens())
                         }
                     }
                 }
@@ -542,9 +546,9 @@ class OnDeviceAgentRunner(
                         call.name == "context_checkpoint" || call.name == "tool_search" ->
                             contextTools.execute(
                                 call,
-                                estimateTokens(),
+                                usageAcc.calibratedContextTokens(estimateTokens()),
                                 contextWindow,
-                                usageAcc.totalUsage(),
+                                usageAcc.thresholdUsage,
                                 activeAgentHubAccount = pcAccountBefore,
                             ) {
                                 configStore.getSession(params.sessionId)?.messages.orEmpty() + pendingPersist
