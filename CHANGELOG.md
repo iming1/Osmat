@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复未验证本机身份的 `localDirect` 执行器劫持远端会话选择的问题：在 `agentHubNativeHandoff.ts` 新增 `resolveVerifiedLocalRunnerId` 并在 `applyExplicitRemoteSelection` 与 `useAgentHubStore` 预加载过滤中强制校验 `verifiedLocalRunnerId`，使未验证或已降级为仅网关的执行器点击时稳定打开远端会话且不被预加载跳过，同时保留已验证本机直连会话的原生移交与缓存保护。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
