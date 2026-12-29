@@ -1,4 +1,5 @@
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
+import { remoteRequestSignal } from '../lib/agenthubRemoteFetch';
 import {
   buildSessionPreloadFingerprint,
   scheduleBackgroundTask,
@@ -19,12 +20,13 @@ import { firstPromptTitle } from '../lib/codexTranscript';
 import { promptTitleFromEvents } from './remoteSessionTitles';
 import { collectTurnRetries, type TurnRetries } from '../lib/remoteTurnRetry';
 import { shouldRejectRegressiveBackgroundSnapshot } from './agentHubDiff';
+import { estimateEventsBytes } from './agentHubEventBytes';
 import { isRemoteFrameForSession } from './agentHubFsm';
 import { normalizePositiveCursor } from './sessionStateFence';
 import { clearPromptImages, restorePromptImages } from './remotePromptImages';
 import { clearRemoteFoldLineageCache } from '../lib/remoteFoldLineage';
 import { canReadPureLocalHistory, hasLoadedHistory, mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory,
-  waitForHistoryPreload, type HistoryPageHandler, type HistorySource, type InFlightPreload } from './agentHubHistory';
+  settleHistoryFailure, waitForHistoryPreload, type HistoryPageHandler, type HistorySource, type InFlightPreload } from './agentHubHistory';
 import type { BoundRateLimitCooldown } from '../lib/rateLimitCooldown';
 import type { RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
@@ -75,45 +77,6 @@ export function getPromptTitleVersion(): number {
 export function subscribePromptTitleVersion(listener: () => void): () => void {
   promptTitleListeners.add(listener);
   return () => { promptTitleListeners.delete(listener); };
-}
-
-function estimateItemBytes(item: unknown): number {
-  if (!item || typeof item !== 'object') return 0;
-  const rec = item as Record<string, unknown>;
-  let bytes = 256;
-  for (const field of ['text', 'output', 'content', 'diff', 'patch', 'command', 'arguments', 'input', 'data']) {
-    const v = rec[field];
-    if (typeof v === 'string') bytes += v.length * 2;
-  }
-  if (Array.isArray(rec.content)) {
-    for (const part of rec.content as Array<{ text?: unknown }>) {
-      if (typeof part?.text === 'string') bytes += part.text.length * 2;
-    }
-  }
-  if (Array.isArray(rec.images)) {
-    for (const img of rec.images as Array<{ data?: unknown; url?: unknown }>) {
-      if (typeof img?.data === 'string') bytes += img.data.length * 2;
-      else if (typeof img?.url === 'string') bytes += img.url.length * 2;
-    }
-  }
-  return bytes;
-}
-
-function estimateEventsBytes(events: readonly RemoteEventEnvelope[], startIndex = 0): number {
-  let bytes = 0;
-  for (let i = startIndex; i < events.length; i += 1) {
-    const ev = events[i]!;
-    bytes += 512;
-    const body = ev.payload?.event as { items?: unknown[]; raw?: { params?: { items?: unknown[]; item?: unknown; text?: string; delta?: string } } } | undefined;
-    if (Array.isArray(body?.items)) for (const item of body.items) bytes += estimateItemBytes(item);
-    const raw = body?.raw?.params;
-    if (!raw) continue;
-    if (typeof raw.delta === 'string') bytes += raw.delta.length * 2;
-    if (typeof raw.text === 'string') bytes += raw.text.length * 2;
-    if (raw.item) bytes += estimateItemBytes(raw.item);
-    if (Array.isArray(raw.items)) for (const item of raw.items) bytes += estimateItemBytes(item);
-  }
-  return bytes;
 }
 
 export function cachePreparedTranscript(
@@ -563,7 +526,7 @@ export function createRemotePreloader(
       pending.page = [events, cursor];
       pending.onPage?.(events, cursor);
     };
-    const result = await readRemoteHistory(target, cached, signal, source, onPage, false, true, reconcileGap, {
+    const result = await readRemoteHistory(target, cached, remoteRequestSignal(signal), source, onPage, false, true, reconcileGap, {
       localOnly,
       onAuthError: (s) => { if (guardAlive()) rateLimit?.onAuthError?.(s); },
       onRateLimited: (ms) => { if (guardAlive()) rateLimit?.onRateLimited?.(ms); },
@@ -573,6 +536,7 @@ export function createRemotePreloader(
     const live = peekRemoteSession(target)?.events ?? [];
     const events = mergeHistoryWithLiveEvents(result, cached, live);
     if (!events || (!result.truncatedReset && shouldRejectRegressiveBackgroundSnapshot(live, events, result.direct || cached?.direct))) return false;
+    settleHistoryFailure(source, target, events);
     const detailCursor = normalizePositiveCursor(result.detail?.cursor);
     const bindingSnapshot: CachedRemoteBindingSnapshot | undefined = result.detail?.binding
       ? {
