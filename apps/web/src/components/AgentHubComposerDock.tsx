@@ -17,6 +17,7 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
+import { validateRemoteQueuedEditBudget } from '../lib/composerQueueEdit';
 import { runningSendIntent } from '../lib/sendIntent';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
@@ -597,20 +598,38 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   const handleFlushQueuedNow = useCallback(() => {
     if (bufferedPayload && canSteer && session.currentTurnId) void queue.steer(bufferedPayload.id, session.currentTurnId);
   }, [bufferedPayload, canSteer, queue, session.currentTurnId]);
-  const handleEditQueued = useCallback(async () => {
-    if (!bufferedPayload || editingQueuedRef.current) return;
+  const handleEditQueued = useCallback(async (): Promise<boolean> => {
+    if (!bufferedPayload || editingQueuedRef.current) return false;
     const target = bufferedPayload;
+    const budgetError = validateRemoteQueuedEditBudget({
+      hubSessionId: session.hubSessionId,
+      hostGeneration: session.hostGeneration ?? null,
+      currentDraft: draftRef.current,
+      queuedText: target.command.text,
+      quotes: quotesRef.current,
+      existingAttachments: queue.attachments,
+      queuedAttachments: target.command.attachments,
+      model: target.command.model,
+      effort: target.command.effort,
+      permissionMode: target.command.permission_mode,
+      isEn,
+    });
+    if (budgetError) {
+      pushToast?.(budgetError);
+      return false;
+    }
     const capturedScopeKey = sessionScopeKey;
     const capturedTarget = { runnerId: session.runnerId, hubSessionId: session.hubSessionId };
     const capturedDraftScope = draftScope;
     editingQueuedRef.current = true;
     try {
-      if (!await queue.remove(target.id)) return;
+      if (!await queue.remove(target.id)) return false;
       appendQueuedToDraft(target.command.text, target.command.attachments, capturedScopeKey, capturedTarget, capturedDraftScope);
+      return true;
     } finally {
       editingQueuedRef.current = false;
     }
-  }, [appendQueuedToDraft, bufferedPayload, draftScope, queue, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  }, [appendQueuedToDraft, bufferedPayload, draftScope, isEn, pushToast, queue, session.hostGeneration, session.hubSessionId, session.runnerId, sessionScopeKey]);
   const handleRetryQueued = useCallback(async () => {
     if (!bufferedPayload || bufferedPayload.state !== 'failed' || retryingQueuedRef.current) return;
     const target = bufferedPayload;

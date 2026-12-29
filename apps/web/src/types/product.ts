@@ -377,7 +377,7 @@ export interface OsmatProductStore {
   ) => Promise<boolean>;
   enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[], documents?: WireDocumentAttachment[]) => void;
   removeQueuedPrompt?: (itemId: string) => void;
-  editQueuedPrompt?: (itemId: string) => void;
+  editQueuedPrompt?: (itemId: string) => boolean | void;
   promoteQueuedPromptToSteer?: (itemId: string) => Promise<void>;
   abortRun: () => Promise<void>;
   pendingApproval: PendingRuntimeApproval | null;

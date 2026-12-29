@@ -6,7 +6,14 @@
  */
 import type { MutableRefObject } from 'react';
 import { expandSlashCommandPrompt } from '@osmat/harness';
-import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
+import {
+  MAX_DOCUMENT_FILE_BYTES,
+  MAX_DOCUMENT_TOTAL_BYTES,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_IMAGE_TOTAL_BYTES,
+  MAX_REMOTE_ATTACHMENT_BYTES,
+  MAX_REMOTE_COMMAND_BYTES,
+} from '@osmat/protocol';
 import { DEFAULT_PERMISSION, isComposerPermission, remotePermissionSettings, type ComposerPermission } from './composerPermissions';
 import { buildRemoteReservedSlashCommandIds, isCodexGoalCommand } from './agentSlashCommands';
 import { resolveWireWorkspaceId } from './agenthubSessionTree';
@@ -41,6 +48,27 @@ export function isWithinLocalImageBudget(images: ReadonlyArray<{ sizeBytes: numb
     images.every((img) => img.sizeBytes <= MAX_IMAGE_FILE_BYTES) &&
     images.reduce((sum, img) => sum + img.sizeBytes, 0) <= MAX_IMAGE_TOTAL_BYTES
   );
+}
+
+export function isWithinLocalDocumentBudget(documents: ReadonlyArray<{ sizeBytes: number }>): boolean {
+  return (
+    documents.every((doc) => doc.sizeBytes <= MAX_DOCUMENT_FILE_BYTES) &&
+    documents.reduce((sum, doc) => sum + doc.sizeBytes, 0) <= MAX_DOCUMENT_TOTAL_BYTES
+  );
+}
+
+export function validateLocalAttachmentBudget(
+  images: ReadonlyArray<{ sizeBytes: number }>,
+  documents: ReadonlyArray<{ sizeBytes: number }>,
+  isEn: boolean,
+): string | null {
+  if (!isWithinLocalImageBudget(images)) {
+    return isEn ? 'Use up to 5 MiB per image and 20 MiB in total.' : '本机图片每张不超过 5 MiB，合计不超过 20 MiB';
+  }
+  if (!isWithinLocalDocumentBudget(documents)) {
+    return isEn ? 'Use up to 10 MiB per PDF and 20 MiB in total.' : '本机 PDF 每份不超过 10 MiB，合计不超过 20 MiB';
+  }
+  return null;
 }
 
 export function resolveComposerGitBadgeState(params: {
