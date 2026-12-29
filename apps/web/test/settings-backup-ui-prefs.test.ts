@@ -381,6 +381,29 @@ describe('settingsBackupUiPrefs hardening', () => {
     expect(mergedBlurOnly.background.acrylicBlurPx).toBe(14);
     expect(mergedBlurOnly.background.veilPct).toBe(20);
 
+    // 2b. Partial background update with conflicting mediaKind only still keeps the local blob's mediaKind
+    const mergedVideoKindOnly = mergeRestoredUiPrefs(
+      withLocalWallpaper,
+      { background: { mediaKind: 'video' } },
+      'merge',
+    );
+    expect(mergedVideoKindOnly.background.mode).toBe('media');
+    expect(mergedVideoKindOnly.background.hasStoredBlob).toBe(true);
+    expect(mergedVideoKindOnly.background.mediaRevision).toBe('rev-local-42');
+    expect(mergedVideoKindOnly.background.mediaKind).toBe('image');
+    expect(mergedVideoKindOnly.background.mediaExternalUrl).toBe('');
+
+    const mergedNullKindOnly = mergeRestoredUiPrefs(
+      withLocalWallpaper,
+      { background: { mediaKind: null } },
+      'merge',
+    );
+    expect(mergedNullKindOnly.background.mode).toBe('media');
+    expect(mergedNullKindOnly.background.hasStoredBlob).toBe(true);
+    expect(mergedNullKindOnly.background.mediaRevision).toBe('rev-local-42');
+    expect(mergedNullKindOnly.background.mediaKind).toBe('image');
+    expect(mergedNullKindOnly.background.mediaExternalUrl).toBe('');
+
     // 3. Explicit mode override clears local IndexedDB wallpaper flags
     const mergedPresetOverride = mergeRestoredUiPrefs(
       withLocalWallpaper,

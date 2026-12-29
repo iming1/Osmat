@@ -158,7 +158,7 @@ export function mergeRestoredUiPrefs(
   const safeMediaKind: OsmatBackgroundPrefs['mediaKind'] =
     sanitizedBg.mode === 'media' && safeBgMode === 'none'
       ? null
-      : preserveLocalBlob && rawBg.mediaKind === undefined
+      : preserveLocalBlob
         ? prev.background.mediaKind
         : sanitizedBg.mediaKind;
 
