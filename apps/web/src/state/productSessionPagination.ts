@@ -6,7 +6,12 @@
  * Author: Tanner
  */
 import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import { sameBranchSiblingInfo, type PersistentChatSession, type SessionTreeEntry } from '@osmat/protocol';
+import {
+  sameBranchSiblingInfo,
+  type PersistentChatSession,
+  type SessionContextSummary,
+  type SessionTreeEntry,
+} from '@osmat/protocol';
 import type { ActiveStreamingRun } from '../types/product';
 import {
   fetchProductJson,
@@ -33,6 +38,7 @@ export interface SessionPaginationState {
   hasMoreOlder: boolean;
   loadingOlder: boolean;
   siblingBranches?: Record<string, BranchSiblingInfo>;
+  contextSummary?: SessionContextSummary;
 }
 
 export interface FetchSessionPageOptions {
@@ -49,6 +55,46 @@ export interface SessionPagePayload {
   limit: number;
   hasMore: boolean;
   siblingBranches?: Record<string, BranchSiblingInfo>;
+  contextSummary?: SessionContextSummary;
+}
+
+function readNonNegativeInt(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : undefined;
+}
+
+function readPositiveNumber(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined;
+}
+
+function parseSessionContextSummary(raw: unknown): SessionContextSummary | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const entryCount = readNonNegativeInt(rec.entryCount);
+  const messagesTokens = readNonNegativeInt(rec.messagesTokens);
+  const toolsTokens = readNonNegativeInt(rec.toolsTokens);
+  const snapshotLeafId = rec.snapshotLeafId === null
+    ? null
+    : typeof rec.snapshotLeafId === 'string' && rec.snapshotLeafId.trim()
+      ? rec.snapshotLeafId
+      : undefined;
+  if (entryCount === undefined || messagesTokens === undefined || toolsTokens === undefined || snapshotLeafId === undefined) {
+    return undefined;
+  }
+  const meterTokensAfter = readPositiveNumber(rec.meterTokensAfter);
+  const meterToolSchemaTokens = readPositiveNumber(rec.meterToolSchemaTokens);
+  const postMeterSavedTokens = readPositiveNumber(rec.postMeterSavedTokens);
+  const keptToolsTokens = readPositiveNumber(rec.keptToolsTokens);
+  return {
+    entryCount,
+    snapshotLeafId,
+    messagesTokens,
+    toolsTokens,
+    ...(meterTokensAfter !== undefined ? { meterTokensAfter } : {}),
+    ...(meterToolSchemaTokens !== undefined ? { meterToolSchemaTokens } : {}),
+    ...(postMeterSavedTokens !== undefined ? { postMeterSavedTokens } : {}),
+    ...(keptToolsTokens !== undefined ? { keptToolsTokens } : {}),
+    ...(rec.meterFoldOnly === true ? { meterFoldOnly: true } : {}),
+  };
 }
 
 function parseSiblingBranchesRecord(raw: unknown): Record<string, BranchSiblingInfo> | undefined {
@@ -122,6 +168,7 @@ export async function fetchProductSessionPage(
     : Math.max(1, entriesLen);
   const hasMore = typeof res.data.hasMore === 'boolean' ? res.data.hasMore : offset > 0;
   const siblingBranches = parseSiblingBranchesRecord(res.data.siblingBranches);
+  const contextSummary = parseSessionContextSummary(res.data.contextSummary);
 
   return {
     session,
@@ -130,6 +177,7 @@ export async function fetchProductSessionPage(
     limit,
     hasMore,
     ...(siblingBranches ? { siblingBranches } : {}),
+    ...(contextSummary ? { contextSummary } : {}),
   };
 }
 
@@ -295,6 +343,7 @@ export function useProductSessionPagination(deps: {
       hasMoreOlder: page.hasMore,
       loadingOlder: false,
       ...(page.siblingBranches ? { siblingBranches: page.siblingBranches } : {}),
+      ...(page.contextSummary ? { contextSummary: page.contextSummary } : {}),
     });
   }, [activeSessionIdRef, commitLoadedSession, deletedSessionIdsRef, selectSessionSeqRef, sessionsRef, setHistory]);
 
@@ -403,6 +452,7 @@ export function useProductSessionPagination(deps: {
       const mergedSiblings = existing?.siblingBranches || page.siblingBranches
         ? { ...(existing?.siblingBranches ?? {}), ...(page.siblingBranches ?? {}) }
         : undefined;
+      const contextSummary = page.offset > 0 ? (page.contextSummary ?? existing?.contextSummary) : undefined;
       return {
         ...prev,
         [sid]: {
@@ -411,6 +461,7 @@ export function useProductSessionPagination(deps: {
           hasMoreOlder: page.offset > 0,
           loadingOlder: false,
           ...(mergedSiblings ? { siblingBranches: mergedSiblings } : {}),
+          ...(contextSummary ? { contextSummary } : {}),
         },
       };
     });

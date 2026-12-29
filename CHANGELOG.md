@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复长会话尾页分页（默认最近 100 条）下 `ComposerContextRing` 严重低报上下文占用的问题：在 `@osmat/protocol` 新增 `SessionContextSummary` 并在 `@osmat/harness` 抽离共享活跃分支摘要计算（`computeActiveBranchContextSummary` / `resolveActiveBranchContextBuckets`），服务端分页 `GET /v1/sessions/:id` 在切片前基于完整活跃分支返回可选 `contextSummary`（同时兼容冷线性 SQLite 路径且不污染 `hotSessions`），Web 分页状态按会话保存并在 `hasMoreOlder` 时叠加新追加消息，无摘要时回退本地计算并修复尾页窗口下 `foldOnly` `tokensAfter` 与窗口前 `firstKeptEntryId` 的遗漏。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

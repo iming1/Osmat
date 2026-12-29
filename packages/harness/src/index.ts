@@ -216,3 +216,15 @@ export {
   substitutePromptVariables,
   substituteSlashCommandTemplate,
 } from './prompt-variables.js';
+
+export {
+  computeActiveBranchContextSummary,
+  estimateSessionEntryTokens,
+  resolveActiveBranchContextBuckets,
+  resolveContextBucketsFromSummary,
+} from './session-context-summary.js';
+export type {
+  ActiveBranchContextSummaryOptions,
+  ContextPromptBaseline,
+  ResolvedContextBuckets,
+} from './session-context-summary.js';

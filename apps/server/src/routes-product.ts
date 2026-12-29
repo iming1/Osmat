@@ -576,6 +576,7 @@ export async function handleOsmatProductRoute(
             limit: page.limit,
             hasMore: page.hasMore,
             ...(page.siblingBranches ? { siblingBranches: page.siblingBranches } : {}),
+            ...(page.contextSummary ? { contextSummary: page.contextSummary } : {}),
           };
         });
         return true;

@@ -5,6 +5,7 @@
  *   preserve branch switcher indicators without downloading inactive branches.
  * Author: Tanner
  */
+import { computeActiveBranchContextSummary } from '@osmat/harness';
 import {
   indexSiblingBranches,
   projectActiveBranchEntries,
@@ -12,6 +13,7 @@ import {
   type BranchSiblingInfo,
   type BranchSiblingTarget,
   type PersistentChatSession,
+  type SessionContextSummary,
   type SessionTreeEntry,
 } from '@osmat/protocol';
 import type { SessionSummaryRow, SqliteDatabaseLike } from './product-sqlite-schema.js';
@@ -37,6 +39,7 @@ export interface SessionPageResult {
   limit: number;
   hasMore: boolean;
   siblingBranches?: Record<string, SessionBranchSiblingInfo>;
+  contextSummary?: SessionContextSummary;
 }
 
 export interface ColdSessionPageReader {
@@ -227,6 +230,20 @@ export function tryBuildColdSessionPage(
     if (pageEntries.length !== expectedCount) return undefined;
   }
 
+  let contextSummary: SessionContextSummary;
+  if (totalEntries === 0 || meta.activeLeafId === null) {
+    contextSummary = computeActiveBranchContextSummary([]);
+  } else if (offset === 0 && !hasMore && pageEntries.length === totalEntries && meta.hasBranches === false) {
+    contextSummary = computeActiveBranchContextSummary(pageEntries);
+  } else {
+    const allEntries = sqlite.getSessionEntries(meta.sessionId);
+    if (allEntries.length !== totalEntries) return undefined;
+    const activeEntries = meta.hasBranches === false
+      ? allEntries
+      : projectActiveBranchEntries(allEntries, meta.activeLeafId);
+    contextSummary = computeActiveBranchContextSummary(activeEntries);
+  }
+
   return {
     session: { ...summaryRowToSession(meta, pageEntries, false), entryCount: totalEntries },
     totalEntries,
@@ -234,6 +251,7 @@ export function tryBuildColdSessionPage(
     limit,
     hasMore,
     ...(opts.activeBranchOnly ? { siblingBranches: {} } : {}),
+    contextSummary,
   };
 }
 
@@ -261,6 +279,10 @@ export function buildSessionPageFromFull(
   const siblingBranches = opts?.activeBranchOnly
     ? computeSiblingBranchDescriptors(full.entries, page.slice)
     : undefined;
+  const activeBranchEntries = opts?.activeBranchOnly
+    ? sourceEntries
+    : projectActiveBranchEntries(full.entries, full.activeLeafId);
+  const contextSummary = computeActiveBranchContextSummary(activeBranchEntries);
   return {
     session: {
       ...full,
@@ -273,5 +295,6 @@ export function buildSessionPageFromFull(
     limit: page.limit,
     hasMore: page.hasMore,
     ...(siblingBranches ? { siblingBranches } : {}),
+    contextSummary,
   };
 }
