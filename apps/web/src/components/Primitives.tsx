@@ -73,6 +73,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   compact = false,
   scrollable,
+  wrapOnMobile = false,
   mode = 'radio',
   idPrefix,
   panelId,
@@ -84,6 +85,7 @@ export function SegmentedControl<T extends string>({
   onChange: (next: T) => void;
   compact?: boolean;
   scrollable?: boolean;
+  wrapOnMobile?: boolean;
   mode?: 'radio' | 'tab';
   idPrefix?: string;
   panelId?: (value: T) => string;
@@ -111,13 +113,13 @@ export function SegmentedControl<T extends string>({
     }
   };
 
-  const isScrollable = scrollable ?? options.length >= 4;
+  const isScrollable = scrollable ?? (!wrapOnMobile && options.length >= 4);
   return (
     <div
       role={isTabMode ? 'tablist' : 'radiogroup'}
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
-      className={`ht-seg-track${compact ? ' is-compact' : ''}${isScrollable ? ' is-scrollable' : ''}`}
+      className={`ht-seg-track${compact ? ' is-compact' : ''}${isScrollable ? ' is-scrollable' : ''}${wrapOnMobile ? ' is-mobile-wrap' : ''}`}
     >
       {options.map((opt, idx) => {
         const selected = opt.value === value;
