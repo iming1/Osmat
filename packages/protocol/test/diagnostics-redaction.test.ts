@@ -10,6 +10,13 @@ describe('@osmat/protocol redactDiagnosticSecrets', () => {
     expect(redactDiagnosticSecrets('')).toBe('');
   });
 
+  it('redacts the entire token when the last characters are hyphens', () => {
+    const samples = ['tok_abcd--', 'sk-abcdefgh--', 'eyJabcdefgh.abcdefgh.abcdef--'];
+    for (const sample of samples) {
+      expect(redactDiagnosticSecrets(`(${sample}).`)).toBe(`(${REDACTED_SECRET_PLACEHOLDER}).`);
+    }
+  });
+
   it('redacts PEM keys, basic-auth URLs, query/hash secrets, auth schemes, and known tokens idempotently', () => {
     const input = [
       '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----END PRIVATE KEY-----',

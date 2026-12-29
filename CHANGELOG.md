@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复诊断包和前端错误报告中以连字符结尾的令牌漏脱敏或遗留后缀的问题，保留令牌外的标点。
 - 将诊断文本凭据脱敏管线抽离至零依赖共享模块 `packages/protocol/src/diagnostics-redaction.ts`（由 `@osmat/protocol` 导出 `redactDiagnosticSecrets` 并复用 `REDACTED_SECRET_PLACEHOLDER`），移除 `apps/server/src/diagnostics-bundle.ts` 与 `apps/web/src/components/errorBoundaryDiagnostics.ts` 中的重复正则副本；Web 崩溃诊断报告同步获得 `Cookie`/`Set-Cookie` 多项请求头脱敏与仅限水平空白的无引号键值匹配，并补充协议层与 Web 回归单测。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
