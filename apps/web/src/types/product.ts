@@ -4,7 +4,7 @@
  */
 import type {
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
-  FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
+  FileCheckpointRecord, HarnessMode, HookCreateInput, HookPatchInput, HooksSummary, HookTrustInput, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, NativeShizukuLiveStatus, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
   ProjectRuleCreateInput, ProjectRulePatchInput, ProjectRulesSummary, PromptSnippet, ReasoningEffort,
   RunErrorCode, SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
@@ -436,6 +436,12 @@ export interface OsmatProductStore {
   createRule?: (input: ProjectRuleCreateInput) => Promise<{ ok: boolean; error?: string }>;
   patchRule?: (input: ProjectRulePatchInput) => Promise<{ ok: boolean; error?: string }>;
   deleteRule?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  hooksSummary?: HooksSummary;
+  refreshHooks?: () => Promise<void>;
+  createHook?: (input: HookCreateInput) => Promise<{ ok: boolean; error?: string }>;
+  patchHook?: (input: HookPatchInput) => Promise<{ ok: boolean; error?: string }>;
+  deleteHook?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  trustHook?: (input: HookTrustInput) => Promise<{ ok: boolean; error?: string }>;
 
   // Built-in Terminal, Shizuku, Termux & Media
   terminalEngine: TerminalEngineKind;

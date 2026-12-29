@@ -137,6 +137,15 @@ export { initializeLoopToolSurface } from './agent-loop-tool-surface.js';
 export { estimateToolSchemasTokens } from './agent-context.js';
 
 export {
+  flushDeferredPostToolNotes,
+  runPostToolUseHook,
+  runPreToolUseHook,
+  runTaskCompleteHook,
+  runTaskStartHook,
+} from './agent-loop-hooks.js';
+export type { LoopHookContext } from './agent-loop-hooks.js';
+
+export {
   estimateTranscriptTokens,
   runAdaptiveAgentLoop,
   runCompressionCommitFence,

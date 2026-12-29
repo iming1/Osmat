@@ -42,6 +42,7 @@ import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-regi
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers } from './production-executors.js';
 import { botRunContext } from './routes-bots.js';
 import { readWorkspaceAgentsMd } from './context-bootstrap.js';
+import { createServerHookRunner } from './hooks-runner.js';
 import {
   attachGatewayAdapterToStreamTurn,
   isFallbackMagpieAllowed,
@@ -503,6 +504,7 @@ export async function handleCompareRuntimeRoute(
           ...(priorActiveLeafId !== undefined ? { activeLeafId: priorActiveLeafId } : {}),
           streamTurn: streamTurnWithAdapter,
           workspace: effectiveWorkspace,
+          hookRunner: createServerHookRunner({ osmatHomeDir: productStore.osmatHome?.rootDir, workspaceRoot: effectiveWsRoot }),
           endpointBase,
           apiKey,
           maxTurns,

@@ -70,6 +70,7 @@ import { captureGatewayScopeGuard } from './productGatewaySwitch';
 import { createProductSkillMutations } from './productSkillMutations';
 import { useProductCommandsState } from './productCommandsApi';
 import { useProductRulesState } from './productRulesApi';
+import { useProductHooksState } from './productHooksApi';
 import { pruneCachedSessionEntries, recordHydratedSession } from './productSessionTree';
 import { asShizukuSnapshot } from './androidShizukuControl';
 import {
@@ -504,6 +505,9 @@ export function useProductStoreAux(params: {
   const { rulesSummary, refreshRules, createRule, patchRule, deleteRule } = useProductRulesState({
     connectionMode, selectedWorkspacePath, bootstrapSeq, pushToast, refreshCompiledPromptRef, gatewayScopeSeqRef,
   });
+  const { hooksSummary, refreshHooks, createHook, patchHook, deleteHook, trustHook } = useProductHooksState({
+    connectionMode, selectedWorkspacePath, bootstrapSeq, pushToast, gatewayScopeSeqRef,
+  });
 
   useEffect(() => {
     skillMutations.syncScope();
@@ -639,6 +643,7 @@ export function useProductStoreAux(params: {
     memory, setMemory, mutateMemory, skills, setSkills, skillsSyncSeqRef, connectionModeRef, reconcileSkills, toggleSkill, createSkill, patchSkill, deleteSkill,
     commands, refreshCommands, createCommand, patchCommand, deleteCommand,
     rulesSummary, refreshRules, createRule, patchRule, deleteRule,
+    hooksSummary, refreshHooks, createHook, patchHook, deleteHook, trustHook,
     terminalEngine, setTerminalEngine, terminalCwd, setTerminalCwd, terminalBusy, terminalHistory,
     commandHistoryRing, execTerminalCommand, cancelTerminalCommand, clearTerminalHistory, sendTerminalToChat,
     androidStatus, setAndroidStatus, applyShizukuSnapshot, refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction,

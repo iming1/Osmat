@@ -26,6 +26,7 @@ export * from './slash-command.js';
 export * from './local-mcp.js';
 export * from './local-mcp-catalog.js';
 export * from './rules.js';
+export * from './hooks.js';
 export * from './session-groups.js';
 export * from './config-backup.js';
 export * from './config-backup-url-redaction.js';

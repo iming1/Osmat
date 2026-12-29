@@ -42,6 +42,7 @@ import { handleSidechat } from './isolated-model-turn.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
 import { handleProductCommandsRoute } from './routes-commands.js';
 import { handleProductRulesRoute } from './routes-rules.js';
+import { handleProductHooksRoute } from './routes-hooks.js';
 import {
   openOsmatHomeInExplorer,
   resolveDefaultOsmatHomeDir,
@@ -765,6 +766,7 @@ export async function handleOsmatProductRoute(
   if (await handleProductSkillsRoute(req, res, reqUrl, options)) return true;
   if (await handleProductCommandsRoute(req, res, reqUrl, options)) return true;
   if (await handleProductRulesRoute(req, res, reqUrl, options)) return true;
+  if (await handleProductHooksRoute(req, res, reqUrl, options)) return true;
 
   return handleProductRuntimeRoute(req, res, pathname, method, store, options);
 }

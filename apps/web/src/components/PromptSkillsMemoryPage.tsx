@@ -12,6 +12,7 @@ import { DEFAULT_DIY_PROFILE, classifyModel } from '@osmat/plugins';
 import type { CompiledPromptToolDescriptor, SkillCategory, SkillDocument } from '@osmat/protocol';
 import { WorkspaceMemoryPanel } from './WorkspaceMemoryPanel';
 import { CommandsHubTab } from './CommandsHubTab';
+import { HooksHubTab } from './HooksHubTab';
 import { RulesHubTab } from './RulesHubTab';
 import { consumePendingRulesHubTab, subscribeRulesHubTabRequest } from '../state/productRulesApi';
 import { useI18n } from '../i18n/messages';
@@ -30,7 +31,7 @@ import {
   hasLiveAndroidToolCatalog,
 } from './promptToolsCatalog';
 
-type HubTabId = 'skills' | 'rules' | 'commands' | 'tools' | 'memory';
+type HubTabId = 'skills' | 'rules' | 'hooks' | 'commands' | 'tools' | 'memory';
 
 function formatSkillScope(skill: Pick<SkillDocument, 'source' | 'builtin'>, isEn: boolean): { label: string; className: string } {
   if (skill.source === 'project') return { label: isEn ? 'Project' : '项目', className: 'pill pill-ok' };
@@ -267,10 +268,11 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   const tabs = useMemo<ReadonlyArray<TabSpec<HubTabId>>>(() => [
     { id: 'skills', label: isEn ? 'Skills' : '技能库', badge: `${visibleSkills.filter((s) => s.enabled).length}` },
     { id: 'rules', label: isEn ? 'Rules' : '规则', badge: `${store.rulesSummary?.enabledCount ?? 0}` },
+    { id: 'hooks', label: isEn ? 'Hooks' : '钩子', badge: `${store.hooksSummary?.enabledCount ?? 0}` },
     { id: 'commands', label: isEn ? 'Commands' : '命令', badge: `${(store.commands?.length ?? 0) + (store.settings?.promptSnippets?.length ?? 0)}` },
     { id: 'tools', label: isEn ? 'Tools' : '工具范围' },
     ...(store.connectionMode === 'server-hub' || isAndroidStandalone ? [{ id: 'memory' as const, label: isEn ? 'Memory' : '记忆' }] : []),
-  ], [isEn, visibleSkills, store.rulesSummary, store.commands, store.settings?.promptSnippets, store.connectionMode, isAndroidStandalone]);
+  ], [isEn, visibleSkills, store.rulesSummary, store.hooksSummary, store.commands, store.settings?.promptSnippets, store.connectionMode, isAndroidStandalone]);
 
   return (
     <div className="product-subpage-inner">
@@ -292,6 +294,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
         >
           {(tab) => {
             if (tab === 'rules') return activeTab === tab ? <RulesHubTab store={store} isEn={isEn} /> : null;
+            if (tab === 'hooks') return activeTab === tab ? <HooksHubTab store={store} isEn={isEn} /> : null;
             if (tab === 'commands') return activeTab === tab ? <CommandsHubTab store={store} isEn={isEn} /> : null;
             if (tab === 'memory') {
               const root = isAndroidStandalone ? '' : store.activeSession?.workspacePath || store.selectedWorkspacePath || '';

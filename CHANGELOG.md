@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 新增核心生命周期钩子执行器与 Web 端 "钩子"（Hooks）管理页签：在 `@osmat/protocol` 与 `@osmat/harness` 注入同构 `hookRunner` 回调支持 `PreToolUse`、`PostToolUse`、`TaskStart` 与 `TaskComplete`（`PreToolUse` 超时、非零退出、非法 JSON 或返回 `cancel: true` 均 fail-closed 拦截且不绕过内置审批护栏；`PostToolUse` / `TaskStart` 可通过 `contextModification` 注入上下文）；在 `@osmat/server` 新增 `~/.Osmat/hooks/` 与 `<workspace>/.Osmat/hooks/` 发现、工作区脚本 SHA-256 显式信任门禁（修改脚本后自动要求重新信任并拒绝符号链接越界）、带 15 秒超时与进程树清理的 JSON stdio 执行器及 `/v1/hooks` HTTP 接口；在 `PromptSkillsMemoryPage` 新增 `HooksHubTab` 支持启用开关、信任确认与脚本增删改。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
