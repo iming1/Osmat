@@ -128,6 +128,7 @@ import {
   clearCachedRemoteSessionEvents, createRemotePreloader, peekRemoteSession,
 } from '../src/state/agentHubPreload';
 import { useAgentHubStore } from '../src/state/useAgentHubStore';
+import { searchWorkstationBatch, unreadHistoryTargets } from '../src/lib/searchSyncedMessages';
 
 const RUNNER_ID = 'desk-1';
 const HUB_ID = 'hub-multi';
@@ -265,6 +266,77 @@ describe('Partial-page cache state and multi-page history retry', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     clearCachedRemoteSessionEvents();
+  });
+
+  it('searches only authorized bound history on demand with no preview command or cursor update', async () => {
+    const hub = {
+      sessions: [session], runners: [runner], browserOnline: true, lastSyncedAt: 1, fromCache: false,
+    } as ReturnType<typeof useAgentHubStore>;
+    const targets = unreadHistoryTargets(hub);
+    expect(targets).toEqual([session]);
+    expect(unreadHistoryTargets({ ...hub, fromCache: true })).toEqual([]);
+    const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      expect(init?.method ?? 'GET').toBe('GET');
+      const url = new URL(String(input), 'https://osmat.test');
+      expect(url.search).not.toContain('needle');
+      if (url.pathname.endsWith(`/${HUB_ID}`)) return Response.json(makeDetailResponse(400));
+      expect(url.searchParams.get('hub')).toBe(HUB_ID);
+      return Response.json({
+        cursor: 400, has_more: false, events: [makeMessageEvent(400, 'msg-1', 'Find Needle here', 'turn-1')],
+      });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const signal = new AbortController().signal;
+    const result = await searchWorkstationBatch(hub, [
+      { ...session, hubSessionId: 'not-bound' }, { ...session, hostGeneration: 'stale' }, session,
+    ], 'needle', signal);
+    expect(result.hits).toEqual([{ session, snippet: 'Find Needle here' }]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(peekRemoteSession(session)).toBeUndefined();
+    const cancelled = new AbortController();
+    cancelled.abort();
+    expect(await searchWorkstationBatch(hub, targets, 'needle', cancelled.signal)).toEqual({ checked: 0, hits: [] });
+    fetcher.mockResolvedValue(Response.json({ error: 'forbidden' }, { status: 403 }));
+    expect(await searchWorkstationBatch(hub, [session, session], 'needle', signal)).toEqual({ checked: 0, hits: [] });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares one opening deadline across the detail and events reads', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((delay) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), delay);
+      return controller.signal;
+    });
+    let eventReads = 0;
+    let aborted = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'https://osmat.test');
+      if (url.pathname.endsWith(`/${HUB_ID}`)) {
+        await new Promise(resolve => setTimeout(resolve, 20_000));
+        return Response.json(makeDetailResponse(400));
+      }
+      if (url.pathname.endsWith('/events')) {
+        eventReads++;
+        return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(init.signal?.reason);
+        }, { once: true }));
+      }
+      return Response.json(makeSessionsSnapshot());
+    }));
+    try {
+      const target = { runnerId: RUNNER_ID, hubSessionId: HUB_ID };
+      renderStore(target);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(eventReads).toBe(1);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(aborted).toBe(true);
+      expect(renderStore(target).loadingHistory).toBe(false);
+      expect(eventReads).toBe(1);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('preserves cursorMeta and fetchedAt on page-2 HTTP 502 and completes page 2 automatically on retry without duplicates', async () => {

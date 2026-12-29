@@ -8,6 +8,43 @@
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beginTapTrace, compileTapTrace, confirmedTap, readTapSurface, resolveReplayTap } from '../src/lib/mobileTapTrace';
+
+describe('authorized navigation traces', () => {
+  const packageName = 'org.example.reader';
+  const item = { id: 3, text: '课程', packageName, bounds: [40, 40, 100, 100], clickable: true, editable: false };
+  const screen = {
+    packageName, width: 720, height: 1280, displayId: 0, mode: 'main_screen',
+    elements: [item, { ...item, id: 4, text: 'Private contact' }, { ...item, id: 5, text: '发送' }, { ...item, id: 6, editable: true }],
+  };
+  const payload = { ok: true, code: 'OK', armed: true, screen, screenshotBase64: 'not-recorded' };
+  const receipt = { ok: true, action: 'tap #3', x: 70, y: 70 };
+  it('only compiles successful, scrubbed native taps and finds a unique scaled target', () => {
+    const surface = readTapSurface(payload)!;
+    expect(surface.nodes).toHaveLength(1);
+    const trace = beginTapTrace(surface, 'course_watch');
+    const node = surface.nodes[0]!;
+    for (const steps of [[], [{ ...receipt, x: 71 }], [{ ...receipt, ok: false }], [receipt, receipt]]) {
+      expect(confirmedTap(surface, node, { ...payload, steps })).toBeNull();
+    }
+    trace.events.push(confirmedTap(surface, node, { ...payload, steps: [receipt] })!);
+    const skill = compileTapTrace(trace);
+    expect(JSON.stringify(skill)).not.toMatch(/not-recorded|Private contact|发送/);
+    expect(skill.steps.map(step => step.op)).toEqual(['assert_app_state', 'tap_norm_anchor']);
+    const scaled = { ...surface, width: 1440, height: 2560, nodes: [{ ...node, id: 8, x: 140, y: 140 }] };
+    expect(resolveReplayTap(skill, 0, scaled)?.id).toBe(8);
+    expect(resolveReplayTap(skill, 0, { ...surface, packageName: 'org.example.other' })).toBeNull();
+    expect(resolveReplayTap(skill, 0, { ...surface, nodes: [node, node] })).toBeNull();
+    expect(resolveReplayTap(skill, 0, { ...surface, nodes: [{ ...node, x: 300 }] })).toBeNull();
+  });
+
+  it('rejects disarmed, redacted and unverified screens', () => {
+    expect(readTapSurface({ ...payload, armed: false })).toBeNull();
+    expect(readTapSurface({ ...payload, cashierBlocked: true })).toBeNull();
+    expect(readTapSurface({ ...payload, code: 'UNVERIFIED_MAIN_DISPLAY_SURFACE' })).toBeNull();
+    expect(readTapSurface({ ...payload, screen: { ...screen, displayId: 7 } })).toBeNull();
+  });
+});
 
 interface HarnessState {
   states: unknown[];

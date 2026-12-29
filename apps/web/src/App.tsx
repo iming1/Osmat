@@ -529,7 +529,7 @@ export function App() {
 
   return (
     <I18nProvider locale={prefs.locale} setLocale={setLocale}>
-      <SessionReadProvider store={store} hub={agentHub} activeKey={hasActiveChat && !remoteDesktop.activeDesktopTarget ? activeKey : ''}>
+      <SessionReadProvider store={store} hub={agentHub} activeKey={hasActiveChat && chatVisible ? activeKey : ''}>
       <a href="#osmat-main-content" className="skip-link visually-hidden">
         {prefs.locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
       </a>

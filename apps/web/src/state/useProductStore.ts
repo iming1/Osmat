@@ -194,7 +194,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
 
   const {
     selectSessionAbortRef, hydratedSessionLruRef, paginationBySession,
-    loadHistory, loadFullHistory, loadOlderHistory, resetPagination,
+    loadHistory, loadFullHistory, loadOlderHistory, resetPagination, captureRunPage,
   } = useProductSessionPagination({
     sessionsRef, setSessions, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
     deletedSessionIdsRef, streamingRunRef, getLiveEntries: () => liveEntriesRef.current, setHistory,
@@ -577,6 +577,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     reattachActiveSessionRun, steerActiveRun, abortRun, resolvePendingApproval,
     regenerateFromEntry, editUserEntryAndRerun, retryLastTurn,
   } = useProductRunActions({
+    captureRunPage: connectionMode === 'server-hub' ? captureRunPage : undefined,
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
     strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,

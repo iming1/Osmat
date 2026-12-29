@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { clearAgentHubInsightsCache, preloadRemoteUsageSummary } from '../lib/agenthubInsightsCache';
 import { enrichSessionsWithRunners, isRemoteSessionRunning } from '../lib/agenthubSessionTree';
 import { useDesktopPreviews } from './desktopPreviewActivity';
+import { remoteRequestSignal } from '../lib/agenthubRemoteFetch';
 import { syncControlPhaseForSession } from '../lib/codexControlView';
 import { nativeSessionId } from '../lib/conversationList';
 import type { OsmatProductStore } from '../types/product';
@@ -392,6 +393,7 @@ export function useAgentHubStore(params: {
     historyRequest.current?.abort();
     const request = new AbortController();
     historyRequest.current = request;
+    const historySignal = remoteRequestSignal(request.signal);
     if (forceFull && !opts?.background) {
       const runner = runnersRef.current.find(item => item.id === target.runnerId);
       autoPreviewedKeysRef.current.delete(`${target.runnerId}::${target.hubSessionId}::${runner?.hostGeneration}`);
@@ -410,7 +412,7 @@ export function useAgentHubStore(params: {
     let failureReason = '';
     let partialPageDisplayed = false;
     const showPage = (events: RemoteEventEnvelope[], cursor: number) => {
-      if (request.signal.aborted || activeTargetRef.current !== target || !hasLoadedHistory(events)) return;
+      if (historySignal.aborted || activeTargetRef.current !== target || !hasLoadedHistory(events)) return;
       partialPageDisplayed = true;
       if (hasLoadedHistory(activeEventsRef.current)) return;
       const partial = mergeTranscriptEvents(events, activeEventsRef.current, cursor);
@@ -423,8 +425,8 @@ export function useAgentHubStore(params: {
       outcome = 'ready';
     };
     try {
-      if (!forceFull && !opts?.reconcileGap && (await preloader.waitInFlight(target, request.signal, showPage) || opts?.opening)) {
-        if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
+      if (!forceFull && !opts?.reconcileGap && (await preloader.waitInFlight(target, historySignal, showPage) || opts?.opening)) {
+        if (historySignal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
         cachedHit = getCachedRemoteSessionEvents(target.runnerId, target.hubSessionId);
         const current = currentSession();
         const adopted = resolvePreloadedAdoption({ cachedHit, currentSession: current,
@@ -440,20 +442,20 @@ export function useAgentHubStore(params: {
           return;
         }
       }
-      if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
+      if (historySignal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
       const { blocked, localOnly } = resolveHistoryGate();
       if (blocked) {
         if (hasLoadedHistory(activeEventsRef.current)) outcome = 'ready';
         return;
       }
       const reqEpoch = connectionEpochRef.current;
-      const result = await readRemoteHistory(target, forceFull ? null : cachedHit, request.signal, historySource, showPage, opts?.preferLocal, false, opts?.reconcileGap, {
+      const result = await readRemoteHistory(target, forceFull ? null : cachedHit, historySignal, historySource, showPage, opts?.preferLocal, false, opts?.reconcileGap, {
         localOnly,
         onAuthError: () => { if (connectionEpochRef.current === reqEpoch) pauseAuth(); },
         onRateLimited: (retryAfterMs) => { if (connectionEpochRef.current === reqEpoch) recordRateLimit(retryAfterMs); },
         onHeaderlessRateLimited: () => { if (connectionEpochRef.current === reqEpoch) recordRateLimit(undefined); },
       });
-      if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
+      if (historySignal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
       const applyRetry = (decision: HistoryRetryDecision) => {
         if (localOnly || authGuardRef.current.isPaused()) return;
         const onRetry = () => {
@@ -502,7 +504,7 @@ export function useAgentHubStore(params: {
         historyRequest.current = null;
         if (activeTargetRef.current === target) {
           setHistoryState(outcome);
-          if (pendingRefresh.current) void refreshActiveHistory(false, pendingRefresh.current);
+          if (pendingRefresh.current && !historySignal.aborted) void refreshActiveHistory(false, pendingRefresh.current);
           setHistoryError(outcome === 'failed' ? (failureReason || errorRef.current || '') : '');
         }
       }

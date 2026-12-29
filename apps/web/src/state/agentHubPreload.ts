@@ -1,4 +1,5 @@
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
+import { remoteRequestSignal } from '../lib/agenthubRemoteFetch';
 import {
   buildSessionPreloadFingerprint,
   scheduleBackgroundTask,
@@ -557,7 +558,7 @@ export function createRemotePreloader(
       pending.page = [events, cursor];
       pending.onPage?.(events, cursor);
     };
-    const result = await readRemoteHistory(target, cached, signal, source, onPage, false, true, reconcileGap, {
+    const result = await readRemoteHistory(target, cached, remoteRequestSignal(signal), source, onPage, false, true, reconcileGap, {
       localOnly,
       onAuthError: (s) => { if (guardAlive()) rateLimit?.onAuthError?.(s); },
       onRateLimited: (ms) => { if (guardAlive()) rateLimit?.onRateLimited?.(ms); },

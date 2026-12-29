@@ -1,9 +1,10 @@
 import { peekRemoteSession } from '../state/agentHubPreload';
+import { readRemoteHistory } from '../state/agentHubHistory';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { PaletteEntry } from '../components/commandPaletteItems';
 import { buildAgentHubSidebarModel, getAgentBrandMeta } from './agenthubSessionTree';
 import type { RemoteDiscoveryCandidate, RemoteRunnerInfo } from './agenthubRemoteFold';
-import { foldRemoteEvents, splitThinkingContent, type RemoteSessionInfo } from './agenthubRemoteFold';
+import { foldRemoteEvents, splitThinkingContent, type RemoteSessionInfo, type RemoteTranscriptItem } from './agenthubRemoteFold';
 
 export function discoverySearchEntries(
   hub: AgentHubGlobalStore, open: (runner: RemoteRunnerInfo, candidate: RemoteDiscoveryCandidate) => void,
@@ -31,32 +32,68 @@ export function discoverySearchEntries(
   return entries;
 }
 
-export async function searchSyncedMessages(hub: AgentHubGlobalStore, query: string, signal: AbortSignal) {
-  const hits: { session: RemoteSessionInfo; snippet: string }[] = [];
+type MessageHit = { session: RemoteSessionInfo; snippet: string };
+
+function messageMatcher(query: string, signal: AbortSignal) {
   const needle = query.toLowerCase();
   let deadline = performance.now() + 6;
-  const yieldToInput = async () => {
-    await new Promise(resolve => setTimeout(resolve, 0));
-    deadline = performance.now() + 6;
+  return async (items: readonly RemoteTranscriptItem[]) => {
+    for (const item of items) {
+      if (performance.now() >= deadline) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        deadline = performance.now() + 6;
+      }
+      if (signal.aborted) return;
+      if (item.kind !== 'user' && item.kind !== 'assistant') continue;
+      const text = splitThinkingContent(item.text, true).cleanText.replace(/\s+/g, ' ');
+      const pos = text.toLowerCase().indexOf(needle);
+      if (pos !== -1) return text.slice(Math.max(0, pos - 32), pos + needle.length + 70);
+    }
   };
+}
+
+export async function searchSyncedMessages(hub: AgentHubGlobalStore, query: string, signal: AbortSignal) {
+  const hits: MessageHit[] = [];
+  const match = messageMatcher(query, signal);
   for (const session of hub.sessions) {
-    if (performance.now() >= deadline) await yieldToInput();
     if (signal.aborted) return [];
     const active = hub.activeSession?.runnerId === session.runnerId && hub.activeSession.hubSessionId === session.hubSessionId;
     const cached = active ? undefined : peekRemoteSession(session);
     const items = active ? hub.activeItems : cached?.prepared?.transcript.items ??
       (cached && foldRemoteEvents(cached.events, session.hubSessionId, cached.commands).items);
     if (!items) continue;
-    for (const item of items) {
-      if (item.kind !== 'user' && item.kind !== 'assistant') continue;
-      if (performance.now() >= deadline) await yieldToInput();
-      if (signal.aborted) return [];
-      const text = splitThinkingContent(item.text, true).cleanText.replace(/\s+/g, ' ');
-      const pos = text.toLowerCase().indexOf(needle);
-      if (pos === -1) continue;
-      hits.push({ session, snippet: text.slice(Math.max(0, pos - 32), pos + needle.length + 70) });
-      break;
-    }
+    const snippet = await match(items);
+    if (snippet) hits.push({ session, snippet });
   }
   return hits;
+}
+
+export function unreadHistoryTargets(hub: AgentHubGlobalStore) {
+  if (hub.fromCache || !hub.browserOnline || !hub.lastSyncedAt) return [];
+  const online = new Set(hub.runners.filter(runner => runner.online).map(runner => runner.id));
+  return hub.sessions.filter(session => online.has(session.runnerId) && session.hubSessionId &&
+    !(hub.activeSession?.runnerId === session.runnerId && hub.activeSession.hubSessionId === session.hubSessionId) &&
+    !peekRemoteSession(session)?.fetchedAt);
+}
+
+export async function searchWorkstationBatch(
+  hub: AgentHubGlobalStore, targets: readonly RemoteSessionInfo[], query: string, signal: AbortSignal,
+) {
+  const hits: MessageHit[] = [];
+  const match = messageMatcher(query, signal);
+  const source = () => ({ sessions: hub.sessions, runners: hub.runners, alreadyPreviewed: new Set<string>() });
+  let checked = 0;
+  for (const target of targets.slice(0, 5)) {
+    if (signal.aborted || hub.fromCache || !hub.browserOnline) break;
+    const session = hub.sessions.find(item => item.runnerId === target.runnerId &&
+      item.hubSessionId === target.hubSessionId && item.hostGeneration === target.hostGeneration);
+    if (!session) { checked++; continue; }
+    const result = await readRemoteHistory(session, null, signal, source, undefined, false, true);
+    if (!result || signal.aborted) break;
+    const snippet = await match(foldRemoteEvents(result.events, session.hubSessionId, result.commands).items);
+    if (signal.aborted) break;
+    if (snippet) hits.push({ session, snippet });
+    checked++;
+  }
+  return { hits, checked };
 }
