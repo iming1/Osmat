@@ -547,4 +547,99 @@ describe('ComposerContextRing tail-paged contextSummary & compaction regressions
       ).toEqual(resolveActiveBranchContextBuckets(fullEntries, prompt));
     }
   });
+
+  it('updates paged summary when trailing context_edit targets an unloaded historical entry without double-counting trailing entries', () => {
+    const prompt = { compiledTotal: 0, systemPromptTokens: 0, effectiveMemoryTokens: 0 };
+
+    // 1. Unloaded historical user entry edited once after snapshot (fold & omit).
+    const baseUserEntries: SessionTreeEntry[] = [
+      mkEntry('u-old', null, 'user', 'Unloaded historical prompt', { tokenEstimate: 100 }),
+      mkEntry('u-loaded', 'u-old', 'user', 'Loaded tail prompt', { tokenEstimate: 50 }),
+    ];
+    const userSnapSummary = computeActiveBranchContextSummary(baseUserEntries);
+    const fullUserFold: SessionTreeEntry[] = [
+      ...baseUserEntries,
+      mkEntry('e-fold-old', 'u-loaded', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-old', action: 'fold', savedTokens: 80 },
+      }),
+    ];
+    expect(
+      resolveActiveBranchContextBuckets(fullUserFold.slice(1), prompt, {
+        hasMoreOlder: true,
+        contextSummary: userSnapSummary,
+      }),
+    ).toEqual(resolveActiveBranchContextBuckets(fullUserFold, prompt));
+
+    const fullUserOmit: SessionTreeEntry[] = [
+      ...baseUserEntries,
+      mkEntry('e-omit-old', 'u-loaded', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-old', action: 'omit', savedTokens: 100 },
+      }),
+    ];
+    expect(
+      resolveActiveBranchContextBuckets(fullUserOmit.slice(1), prompt, {
+        hasMoreOlder: true,
+        contextSummary: userSnapSummary,
+      }),
+    ).toEqual(resolveActiveBranchContextBuckets(fullUserOmit, prompt));
+
+    // 2. Unloaded historical tool_result folded before snapshot (inside loaded window) then omitted after snapshot.
+    const baseToolEntries: SessionTreeEntry[] = [
+      mkEntry('t-old', null, 'tool_result', 'Heavy unloaded tool output', { toolName: 'exec_shell', tokenEstimate: 1_000 }),
+      mkEntry('u-tail', 't-old', 'user', 'Loaded prompt', { tokenEstimate: 50 }),
+      mkEntry('e-pre', 'u-tail', 'context_edit', '', {
+        contextEdit: { targetEntryId: 't-old', action: 'fold', savedTokens: 600 },
+      }),
+    ];
+    const toolSnapSummary = computeActiveBranchContextSummary(baseToolEntries);
+    const fullToolOmit: SessionTreeEntry[] = [
+      ...baseToolEntries,
+      mkEntry('e-post', 'e-pre', 'context_edit', '', {
+        contextEdit: { targetEntryId: 't-old', action: 'omit', savedTokens: 1_000 },
+      }),
+    ];
+    expect(
+      resolveActiveBranchContextBuckets(fullToolOmit.slice(1), prompt, {
+        hasMoreOlder: true,
+        contextSummary: toolSnapSummary,
+      }),
+    ).toEqual(resolveActiveBranchContextBuckets(fullToolOmit, prompt));
+
+    // 3. Unloaded historical entry omitted before snapshot (inside loaded window) then switched to fold after snapshot.
+    const baseOmitEntries: SessionTreeEntry[] = [
+      mkEntry('u-old-2', null, 'user', 'Unloaded prompt', { tokenEstimate: 100 }),
+      mkEntry('u-tail-2', 'u-old-2', 'user', 'Loaded prompt', { tokenEstimate: 50 }),
+      mkEntry('e-pre-omit', 'u-tail-2', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-old-2', action: 'omit', savedTokens: 100 },
+      }),
+    ];
+    const omitSnapSummary = computeActiveBranchContextSummary(baseOmitEntries);
+    const fullOmitToFold: SessionTreeEntry[] = [
+      ...baseOmitEntries,
+      mkEntry('e-post-fold', 'e-pre-omit', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-old-2', action: 'fold', savedTokens: 80 },
+      }),
+    ];
+    expect(
+      resolveActiveBranchContextBuckets(fullOmitToFold.slice(1), prompt, {
+        hasMoreOlder: true,
+        contextSummary: omitSnapSummary,
+      }),
+    ).toEqual(resolveActiveBranchContextBuckets(fullOmitToFold, prompt));
+
+    // 4. Newly appended trailing entry edited in trailing must NOT be subtracted from base buckets.
+    const fullTrailingEdit: SessionTreeEntry[] = [
+      ...baseUserEntries,
+      mkEntry('t-new', 'u-loaded', 'tool_result', 'New tool output', { toolName: 'read_file', tokenEstimate: 500 }),
+      mkEntry('e-new-omit', 't-new', 'context_edit', '', {
+        contextEdit: { targetEntryId: 't-new', action: 'omit', savedTokens: 500 },
+      }),
+    ];
+    expect(
+      resolveActiveBranchContextBuckets(fullTrailingEdit.slice(1), prompt, {
+        hasMoreOlder: true,
+        contextSummary: userSnapSummary,
+      }),
+    ).toEqual(resolveActiveBranchContextBuckets(fullTrailingEdit, prompt));
+  });
 });

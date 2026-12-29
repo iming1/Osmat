@@ -42,6 +42,11 @@ function readValidToolSchemaTokens(entry: SessionTreeEntry): number {
     : 0;
 }
 
+function readSavedTokens(edit: ContextEditPayload | undefined): number {
+  const saved = edit?.savedTokens;
+  return typeof saved === 'number' && Number.isFinite(saved) && saved > 0 ? saved : 0;
+}
+
 export function estimateSessionEntryTokens(entry: SessionTreeEntry): number {
   const stamped = typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0 ? entry.tokenEstimate : 0;
   const hasAssistantPayload =
@@ -310,9 +315,13 @@ export function resolveActiveBranchContextBuckets(
   if (trailing.length === 0) return base;
 
   let trailingEdits: Map<string, ContextEditPayload> | null = null;
+  let trailingEntryIds: Set<string> | null = null;
   for (let i = 0; i < trailing.length; i += 1) {
     const entry = trailing[i];
-    if (entry?.kind === 'context_edit' && entry.contextEdit) {
+    if (!entry) continue;
+    if (!trailingEntryIds) trailingEntryIds = new Set();
+    trailingEntryIds.add(entry.id);
+    if (entry.kind === 'context_edit' && entry.contextEdit) {
       if (!trailingEdits) trailingEdits = new Map();
       trailingEdits.set(entry.contextEdit.targetEntryId, entry.contextEdit);
     }
@@ -332,17 +341,37 @@ export function resolveActiveBranchContextBuckets(
         snapshotEdits.set(entry.contextEdit.targetEntryId, entry.contextEdit);
       }
     }
-    for (const targetId of trailingEdits.keys()) {
+    for (const [targetId, trailingEdit] of trailingEdits) {
       const target = snapshotEntriesById.get(targetId);
-      if (!target || target.kind === 'context_edit' || target.kind === 'compaction') continue;
-      const before = estimateActiveEntry(target, snapshotEdits);
-      const after = estimateActiveEntry(target, trailingEdits);
-      const diff = after - before;
-      if (diff === 0) continue;
-      if (target.kind === 'tool_call' || target.kind === 'tool_result') {
-        toolsTokens = Math.max(0, toolsTokens + diff);
-      } else if (target.kind === 'user' || target.kind === 'assistant') {
-        messagesTokens = Math.max(0, messagesTokens + diff);
+      if (target) {
+        if (target.kind === 'context_edit' || target.kind === 'compaction') continue;
+        const before = estimateActiveEntry(target, snapshotEdits);
+        const after = estimateActiveEntry(target, trailingEdits);
+        const diff = after - before;
+        if (diff === 0) continue;
+        if (target.kind === 'tool_call' || target.kind === 'tool_result') {
+          toolsTokens = Math.max(0, toolsTokens + diff);
+        } else if (target.kind === 'user' || target.kind === 'assistant') {
+          messagesTokens = Math.max(0, messagesTokens + diff);
+        }
+        continue;
+      }
+      if (trailingEntryIds?.has(targetId)) continue;
+      // Target precedes the loaded tail window: apply incremental savedTokens delta against base buckets.
+      const prevSaved = readSavedTokens(snapshotEdits?.get(targetId));
+      const nextSaved = readSavedTokens(trailingEdit);
+      const diff = prevSaved - nextSaved;
+      if (diff < 0) {
+        const reduction = -diff;
+        const fromTools = Math.min(toolsTokens, reduction);
+        toolsTokens -= fromTools;
+        messagesTokens = Math.max(0, messagesTokens - (reduction - fromTools));
+      } else if (diff > 0) {
+        if (toolsTokens === 0 && messagesTokens > 0) {
+          messagesTokens += diff;
+        } else {
+          toolsTokens += diff;
+        }
       }
     }
   }
