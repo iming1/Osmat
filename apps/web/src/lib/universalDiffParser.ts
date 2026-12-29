@@ -74,21 +74,21 @@ function cleanFilePath(raw: string | undefined, fallback = ''): string {
     .replace(/^['"`]|['"`]$/g, '')
     .replace(REDACTED_RE, '')
     .replace(/\\/g, '/')
-    .replace(/^[ab]\//, '')
     .replace(/^\/+(?=[A-Za-z]:\/)/, '')
     .trim();
   if (s && s !== '/dev/null' && s !== 'dev/null') return s;
-  const fb = fallback.trim();
+  const fb = fallback.trim().replace(/\\/g, '/');
   if (!fb) return 'file';
+  if (/^[A-Za-z]:\//.test(fb)) return fb.replace(REDACTED_RE, '').trim();
   const dotIdx = fb.indexOf('·');
   if (dotIdx >= 0) {
     const after = fb.slice(dotIdx + 1).trim();
-    if (after && !REDACTED_RE.test(after)) return after.replace(/\\/g, '/');
+    if (after && !REDACTED_RE.test(after)) return after;
   }
   const colonIdx = fb.indexOf(':');
   if (colonIdx >= 0) {
     const after = fb.slice(colonIdx + 1).trim();
-    if (after && !REDACTED_RE.test(after)) return after.replace(/\\/g, '/');
+    if (after && !REDACTED_RE.test(after)) return after;
   }
   return fb.replace(REDACTED_RE, '').trim() || 'file';
 }
