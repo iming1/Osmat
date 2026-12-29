@@ -31,6 +31,7 @@ export interface ReattachActiveSessionRunOptions {
 }
 
 export interface ProductRunActionsDeps {
+  captureRunPage?: import('./productSessionPagination').CaptureRunPage;
   connectionMode: ConnectionRuntimeMode;
   settings: ProductSettingsState;
   hostCapabilities: ProductHostCapabilities;
@@ -57,7 +58,6 @@ export interface ProductRunActionsDeps {
   submittingApprovalIdsRef?: MutableRefObject<Set<string>>;
   setActivePageState: Dispatch<SetStateAction<MainPageId>>;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
-  syncFullSessionPagination?: (sessionId: string, totalEntries: number) => void;
   setStreamingRun: Dispatch<SetStateAction<ActiveStreamingRun | null>>;
   setLastRunAborted: Dispatch<SetStateAction<boolean>>;
   setLastRunOutcome?: Dispatch<SetStateAction<LastRunOutcome | undefined>>;

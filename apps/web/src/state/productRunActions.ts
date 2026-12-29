@@ -23,8 +23,9 @@ import {
   resolveAttachmentScopeKey, resolveSubmittedUserParentId, settleSessionQueue,
 } from './productSessionTree';
 import { settlePostRunSession } from './productRunReconciliation';
+import { fetchRunSnapshot } from './productSessionPagination';
 import {
-  branchProductSession, createProductSession, fetchProductJson, fetchProductSession, getActiveConnectionInfo,
+  branchProductSession, createProductSession, fetchProductJson, getActiveConnectionInfo,
   resolveHubApiUrl, resolveProductApprovalDetailed, sortSessionsList,
 } from './productApiClient';
 import {
@@ -72,11 +73,11 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
-    setSessions, syncFullSessionPagination, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
+    setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, onOpenModelSettings, refreshAgentHub,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
-    deletedSessionIdsRef, sendPromptRef, commandsRef,
+    deletedSessionIdsRef, sendPromptRef, commandsRef, captureRunPage,
   } = deps;
 
   const clearSessionApproval = useCallback((sessionId: string) => {
@@ -390,10 +391,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode,
+          connectionMode, captureRunPage,
           resolveBaseUrl: () => getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, ''),
           sessionId: sid, runIds: [processor.getState().effectiveRunId, runId],
-          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions, syncFullSessionPagination,
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
           pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
           approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
@@ -425,9 +426,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       try {
         if (myEpoch === runEpochRef.current && !keepActiveState && !deletedSessionIdsRef.current.has(sid)) {
           await settlePostRunSession({
-            connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef,
+            connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef, captureRunPage,
             liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError, userEntry,
-            adoptedUserEntryId, preRunEntryIds, runAgentId, setSessions, syncFullSessionPagination, refreshAgentHub, refreshBootstrap,
+            adoptedUserEntryId, preRunEntryIds, runAgentId, setSessions, refreshAgentHub, refreshBootstrap,
           });
         }
       } finally {
@@ -444,10 +445,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath, selectedAgentId, strengthProfile,
     selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams, connectionMode, settings, hostCapabilities, models,
-    setActiveSessionId, setActivePageState, setSessions, syncFullSessionPagination, setStreamingRun, setLastRunAborted, setLastRunOutcome,
+    setActiveSessionId, setActivePageState, setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome,
     clearRunApproval, upsertApproval, refreshAgentHub, refreshBootstrap, createStreamEventProcessor,
     activeSessionIdRef, sessionsRef, streamingRunRef, runAbortRef, manualAbortedRef, startingRunRef, runEpochRef,
-    fetchPromptSuggestion, activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef,
+    fetchPromptSuggestion, activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef, captureRunPage,
   ]);
 
   const reattachActiveSessionRun = useCallback(async (sessionId: string, opts?: ReattachActiveSessionRunOptions): Promise<boolean> => {
@@ -563,8 +564,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: curSession?.modelId || selectedModelId,
         signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode, baseUrl: base, sessionId: cleanId, runIds: [live.runId],
-          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions, syncFullSessionPagination,
+          connectionMode, baseUrl: base, sessionId: cleanId, runIds: [live.runId], captureRunPage,
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
           pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
           approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
@@ -588,14 +589,15 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       });
       try {
         if (myEpoch === runEpochRef.current && !keepActiveState && !deletedSessionIdsRef.current.has(cleanId)) {
-          const canonical = await fetchProductSession(cleanId);
+          const canonical = await fetchRunSnapshot({
+            sessionId: cleanId, myEpoch, runEpochRef, deletedSessionIdsRef, captureRunPage,
+          });
           if (myEpoch === runEpochRef.current) {
             if (!deletedSessionIdsRef.current.has(cleanId) && canonical && canonical.entries.length > 0) {
               if (connectionMode === 'android-standalone') syncAndroidSessionOverlay(canonical);
               setSessions((prev) => sortSessionsList(
                 prev.some((s) => s.sessionId === cleanId) ? prev.map((s) => (s.sessionId === cleanId ? canonical : s)) : [canonical, ...prev],
               ));
-              syncFullSessionPagination?.(cleanId, canonical.entries.length);
             }
             if (processor.getState().mutatedStateTools) void refreshBootstrap();
           }
@@ -611,8 +613,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     return true;
   }, [
     activeSessionIdRef, approvalSnapshotRef, clearRunApproval, clearSessionApproval, connectionMode, createStreamEventProcessor, deletedSessionIdsRef, dequeueAndSendNext, executionPlane, harnessMode, pushToast,
-    fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setLastRunOutcome, setPendingApprovals, setSessions, syncFullSessionPagination,
-    queuedBySessionRef, setQueuedBySession, setStreamingRun, startingRunRef, streamingRunRef, strengthProfile, upsertApproval, activeRunSettledRef, manualAbortedRef,
+    fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setLastRunOutcome, setPendingApprovals, setSessions,
+    queuedBySessionRef, setQueuedBySession, setStreamingRun, startingRunRef, streamingRunRef, strengthProfile, upsertApproval, activeRunSettledRef, manualAbortedRef, captureRunPage,
   ]);
 
   const steerActiveRun = useCallback(async (

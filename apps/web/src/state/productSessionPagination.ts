@@ -51,6 +51,26 @@ export interface SessionPagePayload {
   siblingBranches?: Record<string, BranchSiblingInfo>;
 }
 
+export type CaptureRunPage = (sessionId: string) => (page: SessionPagePayload) => PersistentChatSession | null;
+
+export async function fetchRunSnapshot(params: {
+  sessionId: string;
+  myEpoch: number;
+  runEpochRef: MutableRefObject<number>;
+  deletedSessionIdsRef: MutableRefObject<Set<string>>;
+  captureRunPage?: CaptureRunPage;
+  signal?: AbortSignal;
+}): Promise<PersistentChatSession | null> {
+  const { sessionId, myEpoch, runEpochRef, deletedSessionIdsRef, signal } = params;
+  const accept = params.captureRunPage?.(sessionId);
+  const page = await fetchProductSessionPage(
+    sessionId, { branch: 'active', tail: true, limit: DEFAULT_SESSION_PAGE_LIMIT }, signal,
+  ).catch(() => null);
+  if (!page || page.session.sessionId !== sessionId || !Array.isArray(page.session.entries) ||
+      signal?.aborted || myEpoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sessionId)) return null;
+  return accept && page.session.entries.length ? accept(page) : page.session;
+}
+
 function parseSiblingBranchesRecord(raw: unknown): Record<string, BranchSiblingInfo> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: Record<string, BranchSiblingInfo> = {};
@@ -233,21 +253,38 @@ export function useProductSessionPagination(deps: {
     setPaginationBySessionState({});
   }, []);
 
-  const syncFullSessionPagination = useCallback(
-    (sessionId: string, totalEntries: number) => {
-      const sid = sessionId.trim();
-      if (!sid) return;
-      const complete: SessionPaginationState = {
-        totalEntries: Number.isFinite(totalEntries) ? Math.max(0, Math.trunc(totalEntries)) : 0,
-        loadedOffset: 0,
-        hasMoreOlder: false,
-        loadingOlder: false,
-      };
-      paginationBySessionRef.current = { ...paginationBySessionRef.current, [sid]: complete };
-      updatePagination((prev) => ({ ...prev, [sid]: complete }));
-    },
-    [updatePagination],
-  );
+  const captureRunPage = useCallback<CaptureRunPage>((id) => {
+    const scope = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const selection = selectSessionSeqRef.current;
+    const current = () => sessionsRef.current.find((session) => session.sessionId === id);
+    const leaf = current()?.activeLeafId;
+    return (page) => {
+      if (!scope.isCurrent()) return null;
+      const session = current();
+      if (activeSessionIdRef.current === id && selection !== selectSessionSeqRef.current) return null;
+      if (session?.activeLeafId !== leaf && session?.activeLeafId !== page.session.activeLeafId) return null;
+      const previous = paginationBySessionRef.current[id];
+      const prefixSize = previous ? page.offset - previous.loadedOffset : 0;
+      const prefix = session && previous && prefixSize > 0 && page.offset <= previous.totalEntries &&
+          session.entries[prefixSize - 1]?.id === page.session.entries[0]?.parentId
+        ? session.entries.slice(0, prefixSize) : [];
+      const siblings = { ...page.siblingBranches };
+      for (const entry of prefix) {
+        const info = previous?.siblingBranches?.[entry.id];
+        if (info) siblings[entry.id] = info;
+      }
+      const loadedOffset = page.offset - prefix.length;
+      if (activeSessionIdRef.current === id) olderLoadSeqRef.current += 1;
+      updatePagination((prev) => ({
+        ...prev,
+        [id]: {
+          totalEntries: page.totalEntries, loadedOffset, hasMoreOlder: loadedOffset > 0,
+          loadingOlder: false, siblingBranches: siblings,
+        },
+      }));
+      return prefix.length ? { ...page.session, entries: [...prefix, ...page.session.entries] } : page.session;
+    };
+  }, [activeSessionIdRef, gatewayScopeSeqRef, selectSessionSeqRef, sessionsRef, updatePagination]);
 
   const commitLoadedSession = useCallback(
     (
@@ -450,10 +487,10 @@ export function useProductSessionPagination(deps: {
     selectSessionAbortRef,
     hydratedSessionLruRef,
     paginationBySession,
+    captureRunPage,
     loadHistory,
     loadFullHistory,
     loadOlderHistory,
     resetPagination,
-    syncFullSessionPagination,
   };
 }

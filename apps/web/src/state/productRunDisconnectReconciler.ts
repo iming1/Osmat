@@ -6,7 +6,8 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { PersistentChatSession } from '@osmat/protocol';
 import type { ActiveStreamingRun, ConnectionRuntimeMode, LastRunOutcome, PendingRuntimeApproval } from '../types/product';
 import { setStreamingDeltaSnapshot } from './ephemeralStores';
-import { fetchProductSession, sortSessionsList } from './productApiClient';
+import { sortSessionsList } from './productApiClient';
+import { fetchRunSnapshot, type CaptureRunPage } from './productSessionPagination';
 import {
   fetchActiveProductRuns, syncAndroidSessionOverlay,
   type ActiveRunDescriptor,
@@ -53,6 +54,7 @@ export interface ReconcileDetachedRunResult {
 }
 
 export interface ResyncSessionSnapshotOnReplayGapParams {
+  captureRunPage?: CaptureRunPage;
   connectionMode: ConnectionRuntimeMode;
   baseUrl?: string;
   resolveBaseUrl?: () => string;
@@ -63,7 +65,6 @@ export interface ResyncSessionSnapshotOnReplayGapParams {
   deletedSessionIdsRef: MutableRefObject<Set<string>>;
   signal: AbortSignal;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
-  syncFullSessionPagination?: (sessionId: string, totalEntries: number) => void;
   pausePendingDelta: () => void;
   resyncFromSnapshot: (canonical: PersistentChatSession) => void;
   approvalSnapshotRef?: MutableRefObject<ApprovalSnapshotFence>;
@@ -187,14 +188,14 @@ export async function resyncSessionSnapshotOnReplayGap(
 ): Promise<void> {
   const {
     connectionMode, baseUrl, resolveBaseUrl, sessionId, runIds = [], myEpoch, runEpochRef,
-    deletedSessionIdsRef, signal, setSessions, syncFullSessionPagination, pausePendingDelta, resyncFromSnapshot,
+    deletedSessionIdsRef, signal, setSessions, pausePendingDelta, resyncFromSnapshot,
     approvalSnapshotRef, upsertApproval, clearRunApproval,
   } = params;
   const isStale = () =>
     myEpoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sessionId) || signal.aborted;
   if (isStale()) return;
   pausePendingDelta();
-  const canonical = await fetchProductSession(sessionId, signal);
+  const canonical = await fetchRunSnapshot(params);
   if (isStale()) return;
   if (!canonical || canonical.entries.length === 0) {
     throw new Error('Replay-gap snapshot resync failed: canonical session snapshot unavailable');
@@ -206,7 +207,6 @@ export async function resyncSessionSnapshotOnReplayGap(
       ? prev.map((s) => (s.sessionId === sessionId ? canonical : s))
       : [canonical, ...prev],
   ));
-  syncFullSessionPagination?.(sessionId, canonical.entries.length);
 
   const isRemoteMode = connectionMode === 'server-hub' || connectionMode === 'android-standalone';
   if (!isRemoteMode || (!upsertApproval && !clearRunApproval)) return;

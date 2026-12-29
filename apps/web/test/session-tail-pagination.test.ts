@@ -14,15 +14,12 @@ import { createBranchSwitcher } from '../src/state/productBranchSwitcher';
 import {
   DEFAULT_SESSION_PAGE_LIMIT,
   fetchProductSessionPage,
+  fetchRunSnapshot,
   mergeSiblingBranchDescriptors,
   prependOlderSessionEntries,
   useProductSessionPagination,
   type SessionPaginationState,
 } from '../src/state/productSessionPagination';
-import { settlePostRunSession } from '../src/state/productRunReconciliation';
-import { resyncSessionSnapshotOnReplayGap } from '../src/state/productRunDisconnectReconciler';
-import { useProductRunActions, type ProductRunActionsDeps } from '../src/state/productRunActions';
-import { DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS } from '../src/state/productApiClient';
 import { buildSiblingBranchIndex } from '../src/state/productSessionTree';
 import { useSessionSearchJump } from '../src/state/useSessionSearchJump';
 import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
@@ -229,9 +226,7 @@ describe('tail-first session pagination client and store hydration', () => {
     setSessions((prev) => prev.map((s) => ({ ...s, entries: [...s.entries, liveEntry] })));
 
     // 2. Load older page #1 (offset=1000, limit=100).
-    const loadingOlder = render().loadOlderHistory('sess-huge');
-    render().syncFullSessionPagination('background-session', 12);
-    const okOlder = await loadingOlder;
+    const okOlder = await render().loadOlderHistory('sess-huge');
     expect(okOlder).toBe(true);
     expect(requestedUrls[1]).toBe('/v1/sessions/sess-huge?branch=active&limit=100&offset=1000');
     expect(sessions[0]!.entries).toHaveLength(201);
@@ -259,6 +254,24 @@ describe('tail-first session pagination client and store hydration', () => {
 
     // Further loadOlderHistory is a no-op once exhausted.
     expect(await render().loadOlderHistory('sess-huge')).toBe(false);
+
+    allEntries.push({ ...liveEntry, content: 'final answer' });
+    const runEpochRef = { current: 7 };
+    const params = { sessionId: 'sess-huge', myEpoch: 7, runEpochRef, deletedSessionIdsRef, captureRunPage: render().captureRunPage };
+    const snapshot = await fetchRunSnapshot(params);
+    expect(requestedUrls.at(-1)).toBe('/v1/sessions/sess-huge?branch=active&tail=1&limit=100');
+    expect(snapshot?.entries).toHaveLength(1201);
+    expect(snapshot?.entries[0]?.id).toBe('huge-1');
+    expect(snapshot?.entries.at(-1)?.content).toBe('final answer');
+    const settled = render().paginationBySession['sess-huge'];
+    expect(settled).toMatchObject({ totalEntries: 1201, loadedOffset: 0, hasMoreOlder: false });
+    const stale = fetchRunSnapshot(params);
+    selectSessionSeqRef.current++;
+    expect(await stale).toBeNull();
+    const next = fetchRunSnapshot(params);
+    runEpochRef.current++;
+    expect(await next).toBeNull();
+    expect(render().paginationBySession['sess-huge']).toBe(settled);
   });
 
   it('deduplicates overlapping entries in prependOlderSessionEntries and preserves order', () => {
@@ -545,153 +558,6 @@ describe('tail-first session pagination client and store hydration', () => {
       ),
     );
     expect(loadingHtml).toContain('正在加载更早消息…');
-  });
-
-  it('clears hasMoreOlder and resets loadedOffset to 0 on settlePostRunSession, resyncSessionSnapshotOnReplayGap, and reattachActiveSessionRun', async () => {
-    await connectServerHub();
-    const initialEntries = makeLinearEntries(150, 'sync');
-    const settledEntries = makeLinearEntries(152, 'sync');
-    let sessions: PersistentChatSession[] = [makeSession('s1', [], initialEntries.at(-1)!.id)];
-    const sessionsRef = { current: sessions };
-    const setSessions = (next: PersistentChatSession[] | ((prev: PersistentChatSession[]) => PersistentChatSession[])) => {
-      sessions = typeof next === 'function' ? next(sessions) : next;
-      sessionsRef.current = sessions;
-    };
-    const activeSessionIdRef = { current: 's1' };
-    const deletedSessionIdsRef = { current: new Set<string>() };
-    const streamingRunRef = { current: null as ActiveStreamingRun | null };
-    const runEpochRef = { current: 1 };
-    let resolveOlderFetch: ((res: Response) => void) | null = null;
-
-    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
-      const url = new URL(String(input), 'http://127.0.0.1:4390');
-      if (url.pathname === '/v1/sessions/s1' && url.searchParams.get('tail') === '1') {
-        return Response.json({
-          ok: true,
-          session: makeSession('s1', initialEntries.slice(50), initialEntries.at(-1)!.id),
-          totalEntries: initialEntries.length,
-          offset: 50,
-          limit: 100,
-          hasMore: true,
-        });
-      }
-      if (url.pathname === '/v1/sessions/s1' && url.searchParams.has('offset')) {
-        return new Promise<Response>((resolve) => { resolveOlderFetch = resolve; });
-      }
-      if (url.pathname === '/v1/runs/active') {
-        return Response.json({
-          ok: true,
-          runs: [{ runId: 'run-reattach', sessionId: 's1', startedAt: '2026-12-27T01:00:00.000Z', finished: false }],
-        });
-      }
-      if (url.pathname === '/v1/runs/run-reattach/events') {
-        const sse = 'event: run_done\ndata: {"type":"run_done","runId":"run-reattach","sessionId":"s1","turnsExecuted":1}\n\n';
-        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
-      }
-      if (url.pathname === '/v1/sessions/s1') {
-        return Response.json({ ok: true, session: makeSession('s1', settledEntries, settledEntries.at(-1)!.id) });
-      }
-      return Response.json({ ok: true });
-    }));
-
-    const { render } = mountPaginationHook({
-      sessionsRef,
-      setSessions,
-      activeSessionIdRef,
-      selectSessionSeqRef: { current: 0 },
-      gatewayScopeSeqRef: { current: 0 },
-      deletedSessionIdsRef,
-      streamingRunRef,
-      getLiveEntries: () => [],
-      setHistory: vi.fn(),
-    });
-
-    const expectedSynced = { totalEntries: 152, loadedOffset: 0, hasMoreOlder: false, loadingOlder: false };
-
-    // 1. Load tail (offset 50, hasMoreOlder true), start an in-flight older-page fetch, then settlePostRunSession.
-    await render().loadHistory('s1');
-    expect(render().paginationBySession['s1']).toMatchObject({ totalEntries: 150, loadedOffset: 50, hasMoreOlder: true });
-    const inFlightOlder = render().loadOlderHistory('s1');
-    await vi.waitFor(() => expect(resolveOlderFetch).not.toBeNull());
-
-    await settlePostRunSession({
-      connectionMode: 'server-hub',
-      sessionId: 's1',
-      myEpoch: 1,
-      runEpochRef,
-      deletedSessionIdsRef,
-      liveEntries: settledEntries.slice(-2),
-      accTodos: undefined,
-      autoTitle: 'Session s1',
-      mutatedStateTools: false,
-      sawRunError: false,
-      userEntry: settledEntries[150]!,
-      preRunEntryIds: new Set(initialEntries.map((e) => e.id)),
-      runAgentId: 'osmat',
-      setSessions,
-      syncFullSessionPagination: render().syncFullSessionPagination,
-      refreshAgentHub: vi.fn(async () => {}),
-      refreshBootstrap: vi.fn(async () => ({})),
-    });
-    expect(sessions[0]!.entries).toHaveLength(152);
-    expect(render().paginationBySession['s1']).toEqual(expectedSynced);
-
-    // Stale in-flight older-page fetch must be fenced and cannot restore hasMoreOlder.
-    resolveOlderFetch!(Response.json({
-      ok: true,
-      session: makeSession('s1', initialEntries.slice(0, 50), initialEntries.at(-1)!.id),
-      totalEntries: 150,
-      offset: 25,
-      limit: 50,
-      hasMore: true,
-    }));
-    expect(await inFlightOlder).toBe(false);
-    expect(render().paginationBySession['s1']).toEqual(expectedSynced);
-
-    // 2. Reload tail, then verify resyncSessionSnapshotOnReplayGap clears pagination.
-    await render().loadHistory('s1');
-    expect(render().paginationBySession['s1']).toMatchObject({ loadedOffset: 50, hasMoreOlder: true });
-    await resyncSessionSnapshotOnReplayGap({
-      connectionMode: 'server-hub',
-      sessionId: 's1',
-      myEpoch: 1,
-      runEpochRef,
-      deletedSessionIdsRef,
-      signal: new AbortController().signal,
-      setSessions,
-      syncFullSessionPagination: render().syncFullSessionPagination,
-      pausePendingDelta: vi.fn(),
-      resyncFromSnapshot: vi.fn(),
-    });
-    expect(render().paginationBySession['s1']).toEqual(expectedSynced);
-
-    // 3. Reload tail, then verify reattachActiveSessionRun clears pagination after full canonical replacement.
-    await render().loadHistory('s1');
-    expect(render().paginationBySession['s1']).toMatchObject({ loadedOffset: 50, hasMoreOlder: true });
-    const syncFullSessionPagination = render().syncFullSessionPagination;
-    const prevBox = hookBox.current;
-    hookBox.current = { states: [], refs: [], stateIdx: 0, refIdx: 0 };
-    const noop = vi.fn();
-    const noopAsync = vi.fn(async () => {});
-    const actions = useProductRunActions({
-      connectionMode: 'server-hub', settings: DEFAULT_PRODUCT_SETTINGS, hostCapabilities: DEFAULT_HOST_CAPABILITIES,
-      models: [], selectedWorkspacePath: '', selectedAgentId: 'osmat', strengthProfile: 'auto', selectedModelId: 'gpt-5',
-      harnessMode: 'pi-sovereign', executionPlane: 'host', effortLevel: '',
-      quotesByScopeRef: { current: {} }, imagesByScopeRef: { current: {} }, clearQuotes: noop, clearImageAttachments: noop,
-      pendingApproval: null, pendingApprovals: [], setPendingApprovals: noop, setActivePageState: noop,
-      setSessions, syncFullSessionPagination, setStreamingRun: noop, setLastRunAborted: noop,
-      setQueuedBySession: noop, setCheckpoints: noop, setCompiledPrompt: noop, setActiveSessionId: noop,
-      enqueuePrompt: noop, removeQueuedPrompt: noop, pushToast: noop, refreshAgentHub: noopAsync, refreshBootstrap: noopAsync,
-      activeSessionIdRef, sessionsRef, streamingRunRef, queuedBySessionRef: { current: {} },
-      runAbortRef: { current: null }, manualAbortedRef: { current: false }, startingRunRef: { current: false },
-      runEpochRef, activeRunSettledRef: { current: null }, deletedSessionIdsRef,
-      sendPromptRef: { current: vi.fn(async () => false) },
-    } as ProductRunActionsDeps);
-    hookBox.current = prevBox;
-
-    expect(await actions.reattachActiveSessionRun('s1')).toBe(true);
-    expect(sessions[0]!.entries).toHaveLength(152);
-    expect(render().paginationBySession['s1']).toEqual(expectedSynced);
   });
 
   it('populates paginationBySession during active stream merges while skipping updates after a non-streaming local branch switch', async () => {

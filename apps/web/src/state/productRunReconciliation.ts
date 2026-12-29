@@ -8,6 +8,7 @@ import type { PersistentChatSession, SessionTreeEntry, TodoChecklistItem } from 
 import type { ConnectionRuntimeMode } from '../types/product';
 import { fetchProductSession, persistLocalSessionTurn, sortSessionsList } from './productApiClient';
 import { mergeSessionEntriesPreservingLive } from './productSessionTree';
+import { fetchRunSnapshot, type CaptureRunPage } from './productSessionPagination';
 import { syncAndroidSessionOverlay } from './productSseClient';
 
 /**
@@ -94,7 +95,8 @@ export function reconcileServerHubPostRunSession(params: {
     adoptedUserEntryId,
     preRunEntryIds,
   });
-  if (persisted) return canonical;
+  if (persisted || (canonical.entries[0]?.parentId && canonical.activeLeafId &&
+      canonical.activeLeafId !== userEntry.parentId && !preRunEntryIds.has(canonical.activeLeafId))) return canonical;
   return {
     ...canonical,
     entries: mergeSessionEntriesPreservingLive(canonical.entries, liveEntries),
@@ -103,6 +105,7 @@ export function reconcileServerHubPostRunSession(params: {
 }
 
 export async function settlePostRunSession(params: {
+  captureRunPage?: CaptureRunPage;
   connectionMode: ConnectionRuntimeMode;
   sessionId: string;
   myEpoch: number;
@@ -118,7 +121,6 @@ export async function settlePostRunSession(params: {
   preRunEntryIds: ReadonlySet<string>;
   runAgentId: string;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
-  syncFullSessionPagination?: (sessionId: string, totalEntries: number) => void;
   refreshAgentHub: (force?: boolean) => Promise<void>;
   refreshBootstrap: () => Promise<unknown>;
 }): Promise<void> {
@@ -126,10 +128,10 @@ export async function settlePostRunSession(params: {
     connectionMode, sessionId, myEpoch, runEpochRef, deletedSessionIdsRef,
     liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError,
     userEntry, adoptedUserEntryId, preRunEntryIds, runAgentId,
-    setSessions, syncFullSessionPagination, refreshAgentHub, refreshBootstrap,
+    setSessions, refreshAgentHub, refreshBootstrap,
   } = params;
   if (connectionMode === 'server-hub') {
-    const canonical = await fetchProductSession(sessionId);
+    const canonical = await fetchRunSnapshot(params);
     if (myEpoch === runEpochRef.current) {
       if (!deletedSessionIdsRef.current.has(sessionId) && canonical) {
         const nextSess = reconcileServerHubPostRunSession({
@@ -137,7 +139,6 @@ export async function settlePostRunSession(params: {
         });
         if (nextSess.entries.length > 0) {
           setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sessionId ? nextSess : s))));
-          syncFullSessionPagination?.(sessionId, nextSess.entries.length);
         }
       }
       if (runAgentId !== 'osmat') void refreshAgentHub(false);
@@ -150,7 +151,6 @@ export async function settlePostRunSession(params: {
       if (!deletedSessionIdsRef.current.has(sessionId) && canonical && canonical.entries.length > 0) {
         syncAndroidSessionOverlay(canonical);
         setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sessionId ? canonical : s))));
-        syncFullSessionPagination?.(sessionId, canonical.entries.length);
       }
       if (mutatedStateTools) void refreshBootstrap();
     }
@@ -158,7 +158,6 @@ export async function settlePostRunSession(params: {
     const saved = persistLocalSessionTurn(sessionId, [...liveEntries], accTodos, autoTitle);
     if (myEpoch === runEpochRef.current && !deletedSessionIdsRef.current.has(sessionId) && saved) {
       setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sessionId ? saved : s))));
-      syncFullSessionPagination?.(sessionId, saved.entries.length);
     }
   }
 }
