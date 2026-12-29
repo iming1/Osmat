@@ -405,7 +405,13 @@ export function sameBranchSiblingInfo(a: BranchSiblingInfo, b: BranchSiblingInfo
 
 /**
  * Computes `< index+1 / total >` sibling branch navigation descriptors for `user` and `assistant`
- * entries sharing the same `parentId` after normalizing any leading legacy flat prefix.
+ * entries after normalizing any leading legacy flat prefix.
+ * - `user` entries group by immediate `parentId`.
+ * - `assistant` entries walk upward past intermediate non-dialogue entries (`tool_call`,
+ *   `tool_result`, `system_delta`, `compaction`, `context_edit`, `mode_handoff`, `approval_gate`)
+ *   and intermediate `assistant` steps to their owning `user` ancestor (or root), filtering out
+ *   strict ancestor assistants on the same linear chain so multi-step tool loops never create
+ *   false sibling groups.
  * When `includedEntryIds` is provided, only descriptors for those entry IDs are materialized.
  */
 export function indexSiblingBranches(
@@ -422,12 +428,73 @@ export function indexSiblingBranches(
   }
 
   const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
+  const byId = new Map<string, SessionTreeEntry>();
   const lastChild = new Map<string, string>();
+  for (const entry of normalizedEntries) {
+    byId.set(entry.id, entry);
+    const parentId = typeof entry.parentId === 'string' ? entry.parentId.trim() : '';
+    if (parentId) lastChild.set(parentId, entry.id);
+  }
+
+  const ownerByEntryId = new Map<string, string>();
+  const nonTerminalAssistantIds = new Set<string>();
+  const resolveAssistantOwnerKey = (start: SessionTreeEntry): string => {
+    const cached = ownerByEntryId.get(start.id);
+    if (cached !== undefined) return cached;
+
+    const path: string[] = [start.id];
+    const seen = new Set<string>([start.id]);
+    let current: SessionTreeEntry = start;
+    let ownerKey = '';
+    let cycled = false;
+
+    while (true) {
+      const parentId = typeof current.parentId === 'string' ? current.parentId.trim() : '';
+      if (!parentId) {
+        ownerKey = '';
+        break;
+      }
+      if (seen.has(parentId)) {
+        cycled = true;
+        ownerKey = '';
+        break;
+      }
+      const parent = byId.get(parentId);
+      if (!parent) {
+        ownerKey = parentId;
+        break;
+      }
+      if (parent.kind === 'user') {
+        ownerKey = parent.id;
+        break;
+      }
+      if (parent.kind === 'assistant') {
+        nonTerminalAssistantIds.add(parent.id);
+      }
+      const parentCached = ownerByEntryId.get(parent.id);
+      if (parentCached !== undefined) {
+        ownerKey = parentCached;
+        break;
+      }
+      seen.add(parent.id);
+      path.push(parent.id);
+      current = parent;
+    }
+
+    if (!cycled) {
+      for (const id of path) ownerByEntryId.set(id, ownerKey);
+    }
+    return ownerKey;
+  };
+
   const groups = new Map<string, string[]>();
   for (const entry of normalizedEntries) {
-    if (entry.parentId) lastChild.set(entry.parentId, entry.id);
     if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
-    const key = `${entry.kind}:${entry.parentId ?? ''}`;
+    const ownerKey =
+      entry.kind === 'assistant'
+        ? resolveAssistantOwnerKey(entry)
+        : (typeof entry.parentId === 'string' ? entry.parentId.trim() : '');
+    const key = `${entry.kind}:${ownerKey}`;
     const group = groups.get(key);
     if (group) group.push(entry.id);
     else groups.set(key, [entry.id]);
@@ -448,7 +515,11 @@ export function indexSiblingBranches(
     return leaf;
   };
 
-  for (const group of groups.values()) {
+  for (const [key, rawGroup] of groups) {
+    const group =
+      key.startsWith('assistant:') && nonTerminalAssistantIds.size > 0
+        ? rawGroup.filter((entryId) => !nonTerminalAssistantIds.has(entryId))
+        : rawGroup;
     if (group.length < 2) continue;
     if (includedEntryIds && !group.some((entryId) => includedEntryIds.has(entryId))) continue;
     const siblings = group.map((entryId) => ({ entryId, leafId: resolveDeepestLeafId(entryId) }));

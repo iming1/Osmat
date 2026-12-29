@@ -373,6 +373,132 @@ describe('session-tree legacy flat branch helpers', () => {
     expect(cycIndex.get('a2')?.prevLeafId).toBe('c2');
   });
 
+  it('indexSiblingBranches groups tool-using compare/regenerated siblings under owning user without false linear siblings', () => {
+    // Case A: Compare run where Model A calls read_file and Model B answers directly
+    const compareMixed: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Inspect config'),
+      mk('tc1', 'u1', 'tool_call', '{"path":"config.json"}'),
+      mk('tr1', 'tc1', 'tool_result', '{"ok":true}'),
+      mk('a1', 'tr1', 'assistant', 'Model A answer after read_file'),
+      mk('a2', 'u1', 'assistant', 'Model B direct answer'),
+    ];
+    const mixedIndex = indexSiblingBranches(compareMixed);
+    expect(mixedIndex.size).toBe(2);
+    expect(mixedIndex.get('a1')).toEqual({
+      index: 0,
+      total: 2,
+      prevLeafId: null,
+      nextLeafId: 'a2',
+      siblings: [
+        { entryId: 'a1', leafId: 'a1' },
+        { entryId: 'a2', leafId: 'a2' },
+      ],
+    });
+    expect(mixedIndex.get('a2')).toEqual({
+      index: 1,
+      total: 2,
+      prevLeafId: 'a1',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'a1', leafId: 'a1' },
+        { entryId: 'a2', leafId: 'a2' },
+      ],
+    });
+    // Active-branch includedEntryIds filtering on Model A preserves switcher to Model B
+    const mixedActiveA = indexSiblingBranches(compareMixed, new Set(['u1', 'tc1', 'tr1', 'a1']));
+    expect(mixedActiveA.size).toBe(1);
+    expect(mixedActiveA.get('a1')?.nextLeafId).toBe('a2');
+
+    // Case B: Regenerated turn where both Attempt 1 and Attempt 2 call tools (plus follow-up on Attempt 1)
+    const regenBothTools: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Check status'),
+      mk('tc1', 'u1', 'tool_call', '{"cmd":"git status"}'),
+      mk('tr1', 'tc1', 'tool_result', 'clean'),
+      mk('a1', 'tr1', 'assistant', 'Attempt 1 reply'),
+      mk('u2', 'a1', 'user', 'Follow-up on attempt 1'),
+      mk('a1_follow', 'u2', 'assistant', 'Follow-up reply'),
+      mk('tc2', 'u1', 'tool_call', '{"cmd":"git status -s"}'),
+      mk('tr2', 'tc2', 'tool_result', 'clean'),
+      mk('a2', 'tr2', 'assistant', 'Attempt 2 reply'),
+    ];
+    const regenIndex = indexSiblingBranches(regenBothTools);
+    expect(regenIndex.size).toBe(2);
+    expect(regenIndex.get('a1')).toEqual({
+      index: 0,
+      total: 2,
+      prevLeafId: null,
+      nextLeafId: 'a2',
+      siblings: [
+        { entryId: 'a1', leafId: 'a1_follow' },
+        { entryId: 'a2', leafId: 'a2' },
+      ],
+    });
+    expect(regenIndex.get('a2')).toEqual({
+      index: 1,
+      total: 2,
+      prevLeafId: 'a1_follow',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'a1', leafId: 'a1_follow' },
+        { entryId: 'a2', leafId: 'a2' },
+      ],
+    });
+
+    // Intermediate system_delta, compaction, and context_edit entries are walked through cleanly
+    const withNonDialogue: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Summarize repo'),
+      mk('sd1', 'u1', 'system_delta', 'delta'),
+      mk('cmp1', 'sd1', 'compaction', 'compact'),
+      mk('ce1', 'cmp1', 'context_edit', 'fold'),
+      mk('a1', 'ce1', 'assistant', 'Branch 1 reply'),
+      mk('a2', 'u1', 'assistant', 'Branch 2 reply'),
+    ];
+    expect(indexSiblingBranches(withNonDialogue).get('a1')?.nextLeafId).toBe('a2');
+
+    // Linear multi-step tool loop MUST NOT produce false sibling groups
+    const linearToolLoop: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Fix the bug'),
+      mk('a_pre', 'u1', 'assistant', 'Let me inspect the file first.'),
+      mk('tc1', 'a_pre', 'tool_call', '{"path":"a.ts"}'),
+      mk('tr1', 'tc1', 'tool_result', 'file content'),
+      mk('a_mid', 'tr1', 'assistant', 'Now running tests.'),
+      mk('tc2', 'a_mid', 'tool_call', '{"cmd":"npm test"}'),
+      mk('tr2', 'tc2', 'tool_result', 'ok'),
+      mk('a_final', 'tr2', 'assistant', 'All tests pass.'),
+    ];
+    expect(indexSiblingBranches(linearToolLoop).size).toBe(0);
+
+    // Multi-step tool branch alongside a direct sibling groups only branch-terminal replies (a_final & a2)
+    const multiStepPlusDirect: SessionTreeEntry[] = [
+      ...linearToolLoop,
+      mk('a2', 'u1', 'assistant', 'Direct answer from Model B'),
+    ];
+    const multiStepIndex = indexSiblingBranches(multiStepPlusDirect);
+    expect(multiStepIndex.size).toBe(2);
+    expect(multiStepIndex.has('a_pre')).toBe(false);
+    expect(multiStepIndex.has('a_mid')).toBe(false);
+    expect(multiStepIndex.get('a_final')).toEqual({
+      index: 0,
+      total: 2,
+      prevLeafId: null,
+      nextLeafId: 'a2',
+      siblings: [
+        { entryId: 'a_final', leafId: 'a_final' },
+        { entryId: 'a2', leafId: 'a2' },
+      ],
+    });
+
+    // Cycle in intermediate tool entries terminates cleanly without hanging
+    const toolCycle: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Root'),
+      mk('tc1', 'tr1', 'tool_call', 'loop'),
+      mk('tr1', 'tc1', 'tool_result', 'loop'),
+      mk('a1', 'tr1', 'assistant', 'Cycled branch'),
+      mk('a2', 'u1', 'assistant', 'Direct branch'),
+    ];
+    expect(indexSiblingBranches(toolCycle).size).toBe(0);
+  });
+
   it('sameBranchSiblingInfo compares fields and sibling targets structurally', () => {
     const base: BranchSiblingInfo = {
       index: 1,
