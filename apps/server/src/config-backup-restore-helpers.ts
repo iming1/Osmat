@@ -17,6 +17,7 @@ import {
 } from './model-provider-profiles.js';
 import { extractNormalizedOrigin, type ProductSettings } from './product-settings-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
+import { planProfileApiKeysRestore } from './config-backup-key-pool-helpers.js';
 import {
   hasRedactedPlaceholder,
   isRedactedOrEmpty,
@@ -281,18 +282,20 @@ export function buildSettingsRestorePlan(params: {
         });
       }
       const nextBaseUrl = resolvedBaseUrl.ok ? resolvedBaseUrl.value : inc.baseUrl;
-      const redacted = inc.apiKey === REDACTED_SECRET_PLACEHOLDER;
+      const hasPoolKeys = Array.isArray(inc.apiKeys) && inc.apiKeys.length > 0;
+      const poolRestore = planProfileApiKeysRestore({ inc, prev, idx, nextBaseUrl, mode, redactedFields, warnings });
+      const redacted = !hasPoolKeys && inc.apiKey === REDACTED_SECRET_PLACEHOLDER;
       if (redacted) redactedFields.push(`settings.modelProfiles[${idx}].apiKey`);
 
-      const hasExplicitNewKey = !isRedactedOrEmpty(inc.apiKey, prev?.apiKey);
+      const hasExplicitNewKey = !hasPoolKeys && !isRedactedOrEmpty(inc.apiKey, prev?.apiKey);
       if (prev) {
         const sameNonSecret =
           prev.name === inc.name &&
           prev.presetId === inc.presetId &&
           prev.baseUrl === nextBaseUrl &&
           prev.defaultModelId === inc.defaultModelId &&
-          (!hasExplicitNewKey || prev.apiKey === inc.apiKey);
-        if (sameNonSecret && (mode === 'merge' || hasExplicitNewKey || !prev.apiKey)) profUnchanged += 1;
+          (hasPoolKeys ? poolRestore.unchangedKeys : (!hasExplicitNewKey || prev.apiKey === inc.apiKey));
+        if (sameNonSecret && (hasPoolKeys || mode === 'merge' || hasExplicitNewKey || !prev.apiKey)) profUnchanged += 1;
         else profUpdated += 1;
       } else {
         profAdded += 1;
@@ -313,7 +316,11 @@ export function buildSettingsRestorePlan(params: {
           presetId: inc.presetId,
           baseUrl: nextBaseUrl,
           defaultModelId: inc.defaultModelId,
-          ...(hasExplicitNewKey ? { apiKey: inc.apiKey } : { clearApiKey: true }),
+          ...(hasPoolKeys
+            ? { apiKeys: poolRestore.apiKeysPatch }
+            : hasExplicitNewKey
+              ? { apiKey: inc.apiKey }
+              : { clearApiKey: true }),
           ...(inc.updatedAt ? { updatedAt: inc.updatedAt } : {}),
         });
       } else {
@@ -338,7 +345,11 @@ export function buildSettingsRestorePlan(params: {
           presetId: inc.presetId,
           baseUrl: nextBaseUrl,
           defaultModelId: inc.defaultModelId,
-          ...(hasExplicitNewKey ? { apiKey: inc.apiKey } : {}),
+          ...(hasPoolKeys
+            ? { apiKeys: poolRestore.apiKeysPatch }
+            : hasExplicitNewKey
+              ? { apiKey: inc.apiKey }
+              : {}),
           ...(inc.updatedAt ? { updatedAt: inc.updatedAt } : {}),
         });
       }
@@ -638,7 +649,11 @@ export function buildSettingsRollbackPatch(prev: ProductSettings): SettingsResto
       presetId: p.presetId,
       baseUrl: p.baseUrl,
       defaultModelId: p.defaultModelId,
-      ...(p.apiKey ? { apiKey: p.apiKey } : { clearApiKey: true }),
+      ...(p.apiKeys && p.apiKeys.length > 0
+        ? { apiKeys: p.apiKeys.map((e) => ({ id: e.id, label: e.label, key: e.key, enabled: e.enabled })) }
+        : p.apiKey
+          ? { apiKey: p.apiKey }
+          : { clearApiKey: true }),
       ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}),
     })),
     activeModelProfileId: unified.activeModelProfileId,
