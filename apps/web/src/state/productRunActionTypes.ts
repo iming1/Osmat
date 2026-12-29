@@ -44,6 +44,7 @@ export interface ProductRunActionsDeps {
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
   generationParams?: ModelGenerationParams;
+  setDraftGenerationParams?: Dispatch<SetStateAction<ModelGenerationParams | undefined>>;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
   imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
   documentsByScopeRef?: MutableRefObject<Record<string, ComposerDocumentAttachment[]>>;

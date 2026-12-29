@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import {
   deriveBranchPreview,
+  isPermissionPolicy,
   isReasoningEffort,
   normalizeGenerationParams,
   normalizeLegacyFlatEntryParents,
@@ -18,6 +19,7 @@ import {
 import type {
   FileCheckpointRecord,
   ModelGenerationParams,
+  PermissionPolicy,
   PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, TodoChecklistItem, ToolApprovalDecision, WireUserMessage,
 } from '@osmat/protocol';
 import { getBuiltinSkills } from '@osmat/harness';
@@ -101,7 +103,7 @@ export interface ProductStoreOptions {
 export type CreateSessionInput = Partial<Pick<
   PersistentChatSession,
   'sessionId' | 'title' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
-  | 'modelId' | 'effort' | 'generationParams' | 'harnessMode' | 'executionPlane'
+  | 'modelId' | 'effort' | 'generationParams' | 'harnessMode' | 'permissionPolicy' | 'executionPlane'
   | 'pinned' | 'archived' | 'groupId' | 'entries' | 'todos' | 'parentSessionId' | 'branchedFromEntryId'
   | 'activeLeafId' | 'allowedTools'
 >>;
@@ -109,14 +111,14 @@ export type CreateSessionInput = Partial<Pick<
 /** What a run of a conversation takes from it. "Always allow" grants are left out: they belong to that one conversation. */
 export type SessionRunSettings = Pick<
   PersistentChatSession,
-  'modelId' | 'workspacePath' | 'agentId' | 'strengthProfile' | 'effort' | 'generationParams' | 'harnessMode' | 'executionPlane'
+  'modelId' | 'workspacePath' | 'agentId' | 'strengthProfile' | 'effort' | 'generationParams' | 'harnessMode' | 'permissionPolicy' | 'executionPlane'
 >;
 
 export type UpdateSessionPatch = Partial<Pick<
   PersistentChatSession,
   'title' | 'pinned' | 'archived' | 'groupId' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
   | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'
->> & { generationParams?: ModelGenerationParams | null };
+>> & { generationParams?: ModelGenerationParams | null; permissionPolicy?: PermissionPolicy | null };
 
 export type PersistentChatSessionSummary = PersistentChatSession & {
   entryCount?: number;
@@ -171,6 +173,7 @@ export function sessionToSummaryRow(s: PersistentChatSession): SessionSummaryRow
     ...(s.generationParams ? { generationParams: { ...s.generationParams } } : {}),
     modelId: s.modelId,
     harnessMode: s.harnessMode,
+    ...(s.permissionPolicy ? { permissionPolicy: s.permissionPolicy } : {}),
     executionPlane: s.executionPlane,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -204,6 +207,7 @@ export function summaryRowToSession(
     ...(meta.generationParams ? { generationParams: { ...meta.generationParams } } : {}),
     modelId: meta.modelId,
     harnessMode: meta.harnessMode,
+    ...(meta.permissionPolicy ? { permissionPolicy: meta.permissionPolicy } : {}),
     executionPlane: meta.executionPlane,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
@@ -302,6 +306,7 @@ export function buildBranchedSessionInput(
     ...(source.generationParams ? { generationParams: { ...source.generationParams } } : {}),
     modelId: source.modelId,
     harnessMode: source.harnessMode,
+    ...(source.permissionPolicy ? { permissionPolicy: source.permissionPolicy } : {}),
     executionPlane: source.executionPlane,
     entries: sliced,
     todos: branchTodos,
@@ -480,6 +485,7 @@ export function buildNewSessionRecord(
     ...(generationParams ? { generationParams } : {}),
     modelId: input.modelId?.trim() || defaults.settings.defaultModelId,
     harnessMode: input.harnessMode && VALID_MODES.has(input.harnessMode) ? input.harnessMode : defaults.settings.defaultHarnessMode,
+    ...(isPermissionPolicy(input.permissionPolicy) ? { permissionPolicy: input.permissionPolicy } : {}),
     executionPlane: input.executionPlane && VALID_PLANES.has(input.executionPlane) ? input.executionPlane : defaults.settings.defaultExecutionPlane,
     createdAt: now,
     updatedAt: now,
@@ -612,6 +618,14 @@ export function applySessionMetaPatch(
   if (patch.harnessMode && VALID_MODES.has(patch.harnessMode) && patch.harnessMode !== meta.harnessMode) {
     meta.harnessMode = patch.harnessMode; invalidateCache = true; changed = true;
   }
+  if (Object.prototype.hasOwnProperty.call(patch, 'permissionPolicy')) {
+    const nextPolicy = isPermissionPolicy(patch.permissionPolicy) ? patch.permissionPolicy : undefined;
+    if (nextPolicy !== meta.permissionPolicy) {
+      if (nextPolicy) meta.permissionPolicy = nextPolicy;
+      else delete meta.permissionPolicy;
+      invalidateCache = true; changed = true;
+    }
+  }
   if (patch.executionPlane && VALID_PLANES.has(patch.executionPlane) && patch.executionPlane !== meta.executionPlane) {
     meta.executionPlane = patch.executionPlane; invalidateCache = true; changed = true;
   }
@@ -648,6 +662,8 @@ export function applySessionMetaPatch(
       if (meta.generationParams) hot.generationParams = { ...meta.generationParams };
       else delete hot.generationParams;
       hot.modelId = meta.modelId; hot.harnessMode = meta.harnessMode;
+      if (meta.permissionPolicy) hot.permissionPolicy = meta.permissionPolicy;
+      else delete hot.permissionPolicy;
       hot.executionPlane = meta.executionPlane; hot.todos = meta.todos;
       if (meta.activeLeafId !== undefined) hot.activeLeafId = meta.activeLeafId;
       else delete hot.activeLeafId;
@@ -705,50 +721,7 @@ export function searchHotSessionsInMemory(
   return hits.slice(safeOffset, safeOffset + capped);
 }
 
-export function formatSessionExportMarkdown(session: PersistentChatSession): { markdown: string; filename: string } {
-  const activeEntries = projectActiveBranchEntries(session.entries, session.activeLeafId);
-  const activeTodos = resolveBranchTodos(
-    session.entries,
-    session.activeLeafId,
-    session.activeLeafId === null ? [] : session.todos,
-  );
-  const lines: string[] = [
-    `# ${session.title}`, '',
-    `- **Session ID**: \`${session.sessionId}\``,
-    `- **Model**: \`${session.modelId}\``,
-    `- **Harness Mode**: \`${session.harnessMode}\``,
-    `- **Execution Plane**: \`${session.executionPlane}\``,
-    `- **Updated At**: ${session.updatedAt}`,
-    ...(session.parentSessionId ? [`- **Branched From**: \`${session.parentSessionId}\` (${session.branchedFromEntryId ?? 'latest'})`] : []),
-    '',
-  ];
-  if (activeTodos.length > 0) {
-    lines.push('## Checklist', '');
-    for (const item of activeTodos) {
-      lines.push(`- [${item.status === 'completed' ? 'x' : item.status === 'in_progress' ? '-' : ' '}] ${item.title}`);
-    }
-    lines.push('');
-  }
-  lines.push('## Transcript', '');
-  for (const entry of activeEntries) {
-    if (entry.kind === 'user') lines.push(`### User (${entry.timestamp})`, '', entry.content ?? '', '');
-    else if (entry.kind === 'assistant') {
-      lines.push(`### Assistant — ${entry.modelId ?? session.modelId} (${entry.timestamp})`, '');
-      if (entry.thinking) lines.push('<details><summary>Thinking</summary>', '', entry.thinking, '', '</details>', '');
-      if (entry.content) lines.push(entry.content, '');
-    } else if (entry.kind === 'tool_call') {
-      lines.push(`#### Tool Call: \`${entry.toolName ?? 'tool'}\` (${entry.timestamp})`, '', '```json', JSON.stringify(entry.toolInput ?? {}, null, 2), '```', '');
-    } else if (entry.kind === 'tool_result') {
-      lines.push(`#### Tool Result: \`${entry.toolName ?? 'tool'}\` [${entry.toolStatus ?? 'completed'}]`, '');
-      if (entry.diffStat?.patch) lines.push('```diff', entry.diffStat.patch, '```', '');
-      else if (entry.content) lines.push('```text', entry.content, '```', '');
-    } else if (entry.kind === 'compaction') {
-      lines.push(`> **Context Checkpoint (${entry.timestamp})**: ${entry.content ?? ''}`, '');
-    }
-  }
-  const slug = session.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'session';
-  return { markdown: `${lines.join('\n').trimEnd()}\n`, filename: `osmat-${slug}-${session.sessionId.slice(-6)}.md` };
-}
+export { formatSessionExportMarkdown } from './session-export-markdown.js';
 
 export interface SqliteBootSnapshot {
   sqlite: ProductSqliteEngine;

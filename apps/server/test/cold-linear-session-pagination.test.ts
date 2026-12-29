@@ -340,7 +340,7 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
     const internal = upgraded as unknown as {
       db: { prepare: (sql: string) => { get: () => Record<string, unknown> | undefined } };
     };
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(13);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(14);
     expect(upgraded.getSessionMeta('s_mig_linear')?.hasBranches).toBe(false);
     expect(upgraded.getSessionMeta('s_mig_flat')?.hasBranches).toBe(false);
     expect(upgraded.getSessionMeta('s_mig_branched')?.hasBranches).toBe(true);

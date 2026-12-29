@@ -381,8 +381,8 @@ export class ProductStore {
   getSessionRunSettings(id: string): SessionRunSettings | null {
     const meta = this.sessionMeta.get(id.trim());
     if (!meta) return null;
-    const { modelId, workspacePath, agentId, strengthProfile, effort, generationParams, harnessMode, executionPlane } = meta;
-    return { modelId, workspacePath, agentId, strengthProfile, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane };
+    const { modelId, workspacePath, agentId, strengthProfile, effort, generationParams, harnessMode, permissionPolicy, executionPlane } = meta;
+    return { modelId, workspacePath, agentId, strengthProfile, effort, ...(generationParams ? { generationParams } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane };
   }
 
   /** Undefined for an unknown conversation; never loads its entries. */

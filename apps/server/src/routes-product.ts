@@ -11,7 +11,7 @@ import type {
   EmbeddedAgentDescriptor, ExecutionPlane, HarnessMode, MemoryTargetFile, ModelStrengthProfile,
   WireStreamFn, WorkspaceDirectoryEntry,
 } from '@osmat/protocol';
-import { estimateTextTokens, isReasoningEffort, projectActiveBranchEntries } from '@osmat/protocol';
+import { estimateTextTokens, isPermissionPolicy, isReasoningEffort, projectActiveBranchEntries } from '@osmat/protocol';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
 import type { AgentHubRunnerSidecarManager } from './agenthub-runner-sidecar.js';
 import type { CollabRuntime } from './routes-collab.js';
@@ -496,6 +496,7 @@ export async function handleOsmatProductRoute(
       ...(parsedGen.hasField && parsedGen.value ? { generationParams: parsedGen.value } : {}),
       modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
       harnessMode: typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : undefined,
+      ...(isPermissionPolicy(body.permissionPolicy) ? { permissionPolicy: body.permissionPolicy } : {}),
       executionPlane: typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : undefined,
       pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
       archived: typeof body.archived === 'boolean' ? body.archived : undefined,
@@ -627,6 +628,7 @@ export async function handleOsmatProductRoute(
           ...(parsedGen.hasField ? { generationParams: parsedGen.value ?? null } : {}),
           ...(typeof body.modelId === 'string' ? { modelId: body.modelId } : {}),
           ...(typeof body.harnessMode === 'string' ? { harnessMode: body.harnessMode as HarnessMode } : {}),
+          ...(body.permissionPolicy === null ? { permissionPolicy: null } : isPermissionPolicy(body.permissionPolicy) ? { permissionPolicy: body.permissionPolicy } : {}),
           ...(typeof body.executionPlane === 'string' ? { executionPlane: body.executionPlane as ExecutionPlane } : {}),
           ...(body.activeLeafId === null ? { activeLeafId: null } : typeof body.activeLeafId === 'string' ? { activeLeafId: body.activeLeafId } : {}),
           ...(Array.isArray(body.allowedTools) ? { allowedTools: body.allowedTools.filter((t): t is string => typeof t === 'string') } : {}),
