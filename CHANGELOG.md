@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Android 直连 SSE 解析的 Responses 正文丢失、断流误判与 Anthropic 用量归零问题：在 `PhoneWireSseProcessors` 新增按 `item_id`/`output_index` 去重补齐的 `ResponseTextCollector`（覆盖 `response.output_text.delta`、`response.refusal.delta`、`response.output_item.done` 与 `response.completed`/`response.incomplete`）和带 `preservePositive` 守卫的 `recordAnthropicUsage`，并在 `PhoneDirectWireClient` 中对未收到终态事件的 Responses 断流统一报错（仅在未见生命周期开始事件时接受 `[DONE]` 兜底）及保护 `message_delta` 零值不覆写既有正数提示词/缓存用量，补充对应 Android 单元测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
