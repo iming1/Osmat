@@ -302,7 +302,11 @@ export function useAgentHubStore(params: {
           (kind) => onToastRef.current(formatArchiveSyncFailureToast(kind)), scope.endpoint, scope.account);
       }
       syncRemoteGroupScope(snap.archives?.scope, scope.endpoint, scope.account);
-      if (!snap.gateway) syncPendingChoices(snap.sessions, scope);
+      const currentScope = draftScopeRef.current;
+      const scopeStillActive = (scope.endpoint ?? '').trim().replace(/\/+$/, '').toLowerCase()
+        === (currentScope.endpoint ?? '').trim().replace(/\/+$/, '').toLowerCase()
+        && (scope.account ?? '').trim() === (currentScope.account ?? '').trim();
+      if (!snap.gateway && scopeStillActive) syncPendingChoices(snap.sessions, scope);
       const prevRunners = runnersRef.current;
       const merged = mergeSlimRunnersWithoutFlash(prevRunners, snap.runners);
       const nextRunners = stabilizeRunners(prevRunners, merged);
