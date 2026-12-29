@@ -42,7 +42,7 @@ import { isAppInBackground } from './notificationsBridge';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
 
 export const WAKE_RESYNC_GATE_WINDOW_MS = 5_000;
-const SETTLED_RECEIPT_STATUSES = new Set(['accepted', 'running', 'succeeded', 'queued', 'rejected', 'failed']);
+const SETTLED_RECEIPT_STATUSES = new Set(['accepted', 'running', 'succeeded', 'queued', 'rejected', 'failed', 'cancelled', 'canceled']);
 
 export interface AgentHubStreamSyncDeps {
   endpointKey: string;

@@ -466,7 +466,7 @@ describe('Direct prompt journal cleanup on settled outcomes', () => {
   });
 
   it('clears direct journal on settled SSE receipts and retains on indeterminate SSE receipts', async () => {
-    const settledStatuses = ['accepted', 'running', 'succeeded', 'queued', 'rejected', 'failed'] as const;
+    const settledStatuses = ['accepted', 'running', 'succeeded', 'queued', 'rejected', 'failed', 'cancelled', 'canceled'] as const;
     const allStatuses = [...settledStatuses, 'indeterminate'] as const;
 
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
