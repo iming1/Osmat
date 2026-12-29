@@ -2,11 +2,21 @@
 import { computeDeterministicPrefixHash } from '@osmat/harness/prefix-hash';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { readLocalJson, writeLocalJson } from './productAndroidBridge';
+import {
+  ARCHIVE_LEGACY_KEY as LEGACY_KEY,
+  ARCHIVE_MAX_STORED_KEYS as MAX_STORED_KEYS,
+  ARCHIVE_OFFLINE_PENDING_KEY as OFFLINE_PENDING_KEY,
+  importLegacyKeysFrom,
+  mergeOfflinePendingIntoScope,
+  migrateOfflinePendingToLegacyScope,
+  resetImportedOfflineCache,
+  type ArchivePendingEntry as PendingEntry,
+  type ArchivePendingMap as PendingMap,
+} from './archivedSessionsOfflineMigration';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { Conversation } from '../lib/conversationList';
 import type { OsmatProductStore } from '../types/product';
 
-const LEGACY_KEY = 'osmat.archivedRemoteSessions.v1';
 const BUSINESS_NOT_FOUND_RE = /(?:^|_)(?:session|device|runner)_not_found$/i;
 const UNSUPPORTED_CODE_RE = /^(?:HTTP_(?:404|405|501)|not_found|route_not_found|method_not_allowed|not_implemented|unsupported|unsupported_endpoint|capability_unsupported)$/i;
 
@@ -26,11 +36,6 @@ export interface ArchiveSyncCapability {
 }
 
 type Changes = Record<string, boolean>;
-interface PendingEntry {
-  archived: boolean;
-  seq: number;
-}
-type PendingMap = Record<string, PendingEntry>;
 type SendPatch = (scope: string, changes: Changes) => Promise<ArchiveSnapshot>;
 
 const LAST_SCOPE = LEGACY_KEY + '.scope';
@@ -55,8 +60,6 @@ const unsupportedNotifiedScopes = new Set<string>();
 const capabilityListeners = new Set<() => void>();
 let capabilityResetGen = 0;
 const pendingKey = () => storageKey + '.pending';
-const OFFLINE_PENDING_KEY = LEGACY_KEY + '.offlinePending';
-const MAX_STORED_KEYS = 4000;
 const MAX_UNDO_STACK = 20;
 
 function normalizeGatewayOrigin(origin?: string): string {
@@ -370,71 +373,6 @@ export async function flushArchiveChanges(): Promise<ArchiveFlushStatus> {
   return 'synced';
 }
 
-function matchesRunnerKey(key: string, runners: readonly { id: string }[]): boolean {
-  return runners.some((r) => key.startsWith('h:' + r.id + ':') || key.startsWith('p:' + r.id + ':'));
-}
-
-function mergeOfflinePendingIntoScope(runners: readonly { id: string }[]): void {
-  const offline = readPendingMap(OFFLINE_PENDING_KEY);
-  const entries = Object.entries(offline);
-  if (!entries.length) return;
-  const scoped = readPendingMap();
-  let changed = false;
-  for (const [key, entry] of entries) {
-    if (!matchesRunnerKey(key, runners)) continue;
-    scoped[key] = { archived: entry.archived, seq: allocateSeq(scoped) };
-    delete offline[key];
-    changed = true;
-  }
-  if (!changed) return;
-  if (!writeLocalJson(pendingKey(), scoped).ok) return;
-  writeLocalJson(OFFLINE_PENDING_KEY, offline);
-}
-
-function migrateOfflinePendingToLegacyScope(runners: readonly { id: string }[]): boolean {
-  const offline = readPendingMap(OFFLINE_PENDING_KEY);
-  const matched = Object.entries(offline).filter(([key]) => matchesRunnerKey(key, runners));
-  if (!matched.length) return false;
-  const keys = readArchivedRemoteSessionKeys();
-  for (const [key, entry] of matched) {
-    if (entry.archived) keys.add(key);
-    else keys.delete(key);
-    delete offline[key];
-  }
-  const trimmed = Array.from(keys).slice(-MAX_STORED_KEYS);
-  if (!writeLocalJson(storageKey, trimmed).ok) return false;
-  memoryCache = new Set(trimmed);
-  writeLocalJson(OFFLINE_PENDING_KEY, offline);
-  const legacy = readLocalJson<string[]>(LEGACY_KEY, []);
-  if (Array.isArray(legacy) && legacy.length) {
-    const matchedKeys = new Set(matched.map(([key]) => key));
-    const remaining = legacy.filter((key) => !matchedKeys.has(key));
-    if (remaining.length !== legacy.length) writeLocalJson(LEGACY_KEY, remaining);
-  }
-  return true;
-}
-
-function importLegacyKeysFrom(
-  sourceKey: string,
-  runners: readonly { id: string }[],
-  enqueue: boolean,
-): void {
-  if (!sourceKey || sourceKey === storageKey) return;
-  const legacy = readLocalJson<string[]>(sourceKey, []);
-  if (!Array.isArray(legacy) || !legacy.length) return;
-  const matched = legacy.filter((key) => typeof key === 'string' && matchesRunnerKey(key, runners));
-  if (!matched.length) return;
-  const matchedSet = new Set(matched);
-  if (enqueue) {
-    const changes = readPendingMap();
-    for (const key of matched) {
-      if (!changes[key]) changes[key] = { archived: true, seq: allocateSeq(changes) };
-    }
-    writeLocalJson(pendingKey(), changes);
-  }
-  writeLocalJson(sourceKey, legacy.filter((key) => !matchedSet.has(key)));
-}
-
 export function syncRemoteArchives(
   snapshot: ArchiveSnapshot | null,
   runners: readonly { id: string }[],
@@ -461,7 +399,13 @@ export function syncRemoteArchives(
       storageKey = nextStorageKey;
       memoryCache = null;
     }
-    const migrated = migrateOfflinePendingToLegacyScope(runners);
+    const migrated = migrateOfflinePendingToLegacyScope({
+      storageKey,
+      runners,
+      readPendingMap,
+      readArchivedKeys: readArchivedRemoteSessionKeys,
+      onUpdatedCache: (trimmed) => { memoryCache = new Set(trimmed); },
+    });
     if (Object.keys(readPendingMap()).length > 0) writeLocalJson(pendingKey(), {});
     const capKey = capabilityScopeKey(legacyScope, nextOrigin);
     setScopeCapability(capKey, 'unsupported', 'missing_archives_capability');
@@ -502,11 +446,22 @@ export function syncRemoteArchives(
   // on the same gateway and scope), prune superseded legacy keys without re-queueing.
   const effectiveRevision = shared ? Math.max(shared.revision, snapshot.revision) : snapshot.revision;
   if (effectiveRevision >= 0) {
-    mergeOfflinePendingIntoScope(runners);
+    const activePendingKey = pendingKey();
+    mergeOfflinePendingIntoScope({ storageKey, pendingKey: activePendingKey, runners, readPendingMap, allocateSeq });
     const enqueueLegacy = effectiveRevision === 0;
-    importLegacyKeysFrom(LEGACY_KEY, runners, enqueueLegacy);
+    importLegacyKeysFrom({
+      sourceKey: LEGACY_KEY, storageKey, pendingKey: activePendingKey, runners, enqueue: enqueueLegacy, readPendingMap, allocateSeq,
+    });
     if (nextOrigin || nextAccount) {
-      importLegacyKeysFrom(LEGACY_KEY + '.' + legacyScopedKey(nextOrigin, nextAccount), runners, enqueueLegacy);
+      importLegacyKeysFrom({
+        sourceKey: LEGACY_KEY + '.' + legacyScopedKey(nextOrigin, nextAccount),
+        storageKey,
+        pendingKey: activePendingKey,
+        runners,
+        enqueue: enqueueLegacy,
+        readPendingMap,
+        allocateSeq,
+      });
     }
   }
   const initial = !shared;
@@ -521,6 +476,7 @@ export function resetArchiveCapabilities(): void {
   capabilityResetGen += 1;
   sending.clear();
   applying.clear();
+  resetImportedOfflineCache();
   if (capabilityByScope.size === 0 && unsupportedNotifiedScopes.size === 0) return;
   capabilityByScope.clear();
   unsupportedNotifiedScopes.clear();
@@ -567,6 +523,7 @@ export function resetArchivedRemoteSessionCacheForTests(): void {
   nextMutationSeq = 0;
   sending.clear();
   applying.clear();
+  resetImportedOfflineCache();
   capabilityByScope.clear();
   scopeOwnerCapKey.clear();
   unsupportedNotifiedScopes.clear();
