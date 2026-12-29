@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 输入栏 Git 徽标与菜单按当前会话路径选取工作区，不再混入上次选择的目录。Windows 路径忽略大小写，POSIX 路径保留大小写、尾空格和双斜杠前缀；非 Git 目录不回退到宿主分支。
 - 修复工作区菜单（`ComposerWorkspaceMenu` / `ComposerWorkspaceGitCard`）跨工作区泄漏宿主 Git 状态与清空搜索失焦问题：新增按平台区分的路径比对辅助（Windows 全路径忽略大小写并兼容分隔符/尾部斜杠，POSIX 保留字面反斜杠、大小写与空格），仅当当前工作区匹配 `hostCapabilities.workspaceRoot` 且 `isGitRepo !== false` 时回退宿主 Git 信息，对非 Git 目录与缺失状态显式展示占位文案；为 `fetchProductWorkspaceGit` 与 `refreshWorkspaceGit` 补充 `AbortSignal`、网关作用域守卫、按工作区序列号防旧回执覆写及结构化错误返回，在 Git 卡片行内 `role="alert"` 展示失败提示与重试按钮（卸载或切换工作区/模式时自动中止且不误报）；点击清空工作区搜索按钮后立即将焦点恢复到搜索输入框。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
