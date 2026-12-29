@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复桌面端设置页左侧分类栏点击当前分类无法重置子视图与用量统计子页返回丢焦点的问题：在 `OsmatSettingsPage` 引入 `categoryResetSeq` 并在桌面端点击当前分类时递增以重置任意嵌套子视图，将 `.settings-md-detail-inner` 的 `key` 改为 `${activeCategory}:${categoryResetSeq}` 且移除 `navigateUsage` 竞态聚焦；`SettingsUsagePanel` 接入 `useSettingsSubViewFocus`（透传 `settingsOpen`、挂载 `containerRef` 与 `tabIndex={-1}` 并在各入口行调用 `captureOpener()`），同时为对话、外观、通知、连接与插件/设备面板根容器补齐 `tabIndex={-1}` 兜底聚焦，并补充回归单测。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
