@@ -4,7 +4,7 @@
  * with `@model:` mentions in the prompt text. Uses viewport-clamped portal positioning.
  * Author: Tanner
  */
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ModelDescriptor } from '@osmat/protocol';
 import { parseModelMentionsFromPrompt } from '../lib/composerMentionProviders';
@@ -117,6 +117,11 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
     onEscape: onClose,
   });
 
+  useEffect(() => {
+    if (!open && selectedModelIds.length === 0) return;
+    void import('../styles/compare-cards.css');
+  }, [open, selectedModelIds.length]);
+
   useLayoutEffect(() => {
     if (!open || typeof window === 'undefined') {
       setPopoverStyle(null);
@@ -149,7 +154,6 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
       });
     };
     update();
-    void import('../styles/compare-cards.css');
     window.addEventListener('resize', update);
     window.visualViewport?.addEventListener('resize', update);
     return () => {
@@ -302,6 +306,11 @@ export const MultiModelSelectedBar = memo(function MultiModelSelectedBar({
   onRemove: (modelId: string) => void;
   onClear: () => void;
 }) {
+  useEffect(() => {
+    if (modelIds.length === 0) return;
+    void import('../styles/compare-cards.css');
+  }, [modelIds.length]);
+
   if (modelIds.length === 0) return null;
   const byId = new Map(models.map((m) => [m.id, m]));
   return (

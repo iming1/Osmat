@@ -462,3 +462,64 @@ describe('gateway chunk isolation: packages/protocol vs osmat-plugins', () => {
     expect(staticImports.some((imp) => /^osmat-plugins-/.test(imp))).toBe(false);
   });
 });
+
+describe('MultiModelTargetPicker & MultiModelSelectedBar lazy compare-cards.css loading', () => {
+  afterEach(() => {
+    vi.doUnmock('../src/styles/compare-cards.css');
+    vi.resetModules();
+  });
+
+  it('loads compare-cards.css when staged models render without opening the picker', async () => {
+    const cssLoaded = vi.fn();
+    vi.resetModules();
+    vi.doMock('../src/styles/compare-cards.css', () => {
+      cssLoaded();
+      return {};
+    });
+
+    const { MultiModelSelectedBar, MultiModelTargetPicker } = await import('../src/components/MultiModelTargetPicker');
+    const SelectedBarInner = (MultiModelSelectedBar as unknown as { type: (p: Record<string, unknown>) => ReactElement | null }).type;
+    const PickerInner = (MultiModelTargetPicker as unknown as { type: (p: Record<string, unknown>) => ReactElement | null }).type;
+    const models = [
+      { id: 'm1', displayName: 'Model One', provider: 'openai' },
+      { id: 'm2', displayName: 'Model Two', provider: 'anthropic' },
+    ];
+
+    // Idle state (empty bar, closed picker with 0 selected) does not load compare-cards.css.
+    const barHarness = createHookHarness();
+    expect(renderWithHooks(SelectedBarInner as (p: Record<string, unknown>) => ReactElement, barHarness, {
+      modelIds: [],
+      models,
+      isEn: true,
+      onRemove: vi.fn(),
+      onClear: vi.fn(),
+    })).toBeNull();
+    const pickerHarness = createHookHarness();
+    renderWithHooks(PickerInner as (p: Record<string, unknown>) => ReactElement, pickerHarness, {
+      models,
+      selectedModelIds: [],
+      onChangeSelected: vi.fn(),
+      open: false,
+      onToggle: vi.fn(),
+      onClose: vi.fn(),
+      isEn: true,
+      isMobile: false,
+      composerCardRef: { current: null },
+    });
+    await Promise.resolve();
+    expect(cssLoaded).toHaveBeenCalledTimes(0);
+
+    // Staging targets via @model: mentions mounts MultiModelSelectedBar and triggers compare-cards.css load.
+    const barTree = renderWithHooks(SelectedBarInner as (p: Record<string, unknown>) => ReactElement, barHarness, {
+      modelIds: ['m1', 'm2'],
+      models,
+      isEn: true,
+      onRemove: vi.fn(),
+      onClear: vi.fn(),
+    });
+    expect(findElements(barTree, (el) => el.props.className === 'compare-target-chip')).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(cssLoaded).toHaveBeenCalledTimes(1);
+    });
+  });
+});
