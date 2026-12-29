@@ -71,9 +71,10 @@ export function updateCompareSelectionAndDraft(params: {
   removeModelId?: string;
 }): void {
   const { store, composerTextRef, draftScopeKey, removeModelId } = params;
+  const validModelIds = store.models.length > 0 ? new Set(store.models.map((m) => m.id)) : null;
   const nextPickerIds = removeModelId === undefined
     ? []
-    : (store.compareModelIds ?? []).filter((m) => m !== removeModelId);
+    : (store.compareModelIds ?? []).filter((m) => m !== removeModelId && (!validModelIds || validModelIds.has(m.trim())));
   store.setCompareModelIds?.(nextPickerIds);
   const currentText = composerTextRef.current;
   const nextText = stripModelMentionsFromPrompt(currentText, store.models, removeModelId);
@@ -155,7 +156,11 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
-  const selectedSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
+  const activeSelectedIds = useMemo(() => {
+    const validIds = new Set(models.map((m) => m.id));
+    return selectedModelIds.filter((id) => validIds.has(id.trim()));
+  }, [models, selectedModelIds]);
+  const selectedSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
   const isRendered = models.length >= MIN_COMPARE_TARGETS;
 
   useComposerPopoverFocus({
@@ -210,14 +215,14 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
 
   const toggleModel = (modelId: string) => {
     if (selectedSet.has(modelId)) {
-      onChangeSelected(selectedModelIds.filter((id) => id !== modelId));
+      onChangeSelected(activeSelectedIds.filter((id) => id !== modelId));
       return;
     }
-    if (selectedModelIds.length >= MAX_COMPARE_TARGETS) return;
-    onChangeSelected([...selectedModelIds, modelId]);
+    if (activeSelectedIds.length >= MAX_COMPARE_TARGETS) return;
+    onChangeSelected([...activeSelectedIds, modelId]);
   };
 
-  const count = selectedModelIds.length;
+  const count = activeSelectedIds.length;
   const active = count >= MIN_COMPARE_TARGETS;
   const rovingOptionStates = models.map((m) => {
     const checked = selectedSet.has(m.id);

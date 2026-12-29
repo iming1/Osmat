@@ -3,6 +3,8 @@
  * Stale Target Pruning, and Expanded `/slash` Submission (`compare-draft-and-mentions.test.ts`).
  * Author: Tanner
  */
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelDescriptor } from '@osmat/protocol';
 import {
@@ -10,11 +12,13 @@ import {
   stripModelMentionsFromPrompt,
 } from '../src/lib/composerMentionProviders';
 import {
+  MultiModelTargetPicker,
   resolveEffectiveCompareTargets,
   resolveLocalSubmissionTargets,
   submitLocalOrComparePrompt,
   updateCompareSelectionAndDraft,
 } from '../src/components/MultiModelTargetPicker';
+import { pruneCompareModelIds } from '../src/state/compareRunActions';
 import type { OsmatProductStore } from '../src/types/product';
 import { readSessionDraft, writeSessionDraft } from '../src/utils/experienceContinuity';
 
@@ -461,5 +465,51 @@ describe('updateCompareSelectionAndDraft (MultiModelSelectedBar onRemove / onCle
     expect(composerTextRef.current).toBe("if ready:\n    print('x')");
     expect(setComposerText).toHaveBeenLastCalledWith("if ready:\n    print('x')");
     expect(readSessionDraft(scopeKey)).toBe("if ready:\n    print('x')");
+  });
+
+  it('prunes removed catalog models from compareModelIds state and MultiModelTargetPicker badge count', () => {
+    const initial = ['claude-sonnet-4', 'removed-model', 'gpt-4o'];
+    const pruned = pruneCompareModelIds(initial, CATALOG);
+    expect(pruned).toEqual(['claude-sonnet-4', 'gpt-4o']);
+
+    // Unchanged selection preserves array reference to avoid unnecessary React renders
+    expect(pruneCompareModelIds(pruned, CATALOG)).toBe(pruned);
+
+    // Empty catalog preserves fallback selection until models load
+    expect(pruneCompareModelIds(initial, [])).toBe(initial);
+
+    // Picker trigger count and active class ignore stale IDs not in active models
+    const htmlWithOneValid = renderToStaticMarkup(
+      createElement(MultiModelTargetPicker, {
+        models: CATALOG,
+        selectedModelIds: ['claude-sonnet-4', 'removed-model'],
+        onChangeSelected: vi.fn(),
+        open: false,
+        onToggle: vi.fn(),
+        onClose: vi.fn(),
+        isEn: true,
+        isMobile: false,
+        composerCardRef: { current: null },
+      }),
+    );
+    expect(htmlWithOneValid).toContain('Compare models (1 selected)');
+    expect(htmlWithOneValid).toContain('<span class="compare-picker-count tabular">1</span>');
+    expect(htmlWithOneValid).not.toContain('compare-picker-trigger active');
+
+    const htmlWithZeroValid = renderToStaticMarkup(
+      createElement(MultiModelTargetPicker, {
+        models: CATALOG,
+        selectedModelIds: ['removed-model-a', 'removed-model-b'],
+        onChangeSelected: vi.fn(),
+        open: false,
+        onToggle: vi.fn(),
+        onClose: vi.fn(),
+        isEn: true,
+        isMobile: false,
+        composerCardRef: { current: null },
+      }),
+    );
+    expect(htmlWithZeroValid).toContain('Compare 2 to 4 models in parallel');
+    expect(htmlWithZeroValid).not.toContain('compare-picker-count');
   });
 });
