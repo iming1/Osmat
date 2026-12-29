@@ -43,6 +43,45 @@ if (screenshotsDir) mkdirSync(screenshotsDir, { recursive: true });
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function checkSidechatFocus(cdp, sessionId, mobile) {
+  const trigger = mobile ? '.session-actions > button' : '.header-action-pill[aria-controls="osmat-context-sidebar"]';
+  const key = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      const text = type === 'keyDown' && key === 'Enter' ? '\r' : '';
+      await cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode, text }, sessionId);
+    }
+  };
+  const waitFor = expression => cdp.eval(sessionId, `(async () => {
+    const until = performance.now() + 3000;
+    while (performance.now() < until) {
+      if (${expression}) return true;
+      await new Promise(requestAnimationFrame);
+    }
+    return false;
+  })()`);
+  for (const action of mobile ? ['escape', 'back'] : ['escape', 'back', 'outside']) {
+    await cdp.eval(sessionId, `document.querySelector('${trigger}').focus()`);
+    await key('Enter', 13);
+    if (mobile) {
+      const menuItem = `Array.from(document.querySelectorAll('.session-actions-menu button')).find(button => /侧聊|Sidechat/.test(button.textContent))`;
+      if (!await waitFor(menuItem)) return 'missing sidechat menu item';
+      await cdp.eval(sessionId, `${menuItem}.focus()`);
+      await key('Enter', 13);
+    }
+    if (!await waitFor(`document.activeElement?.id === 'osmat-context-sidebar'`)) {
+      return `${action}: focus did not enter drawer from ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 120)')}`;
+    }
+    const target = action === 'outside' ? '.remote-composer-card .is-model' : trigger;
+    if (action === 'outside') await cdp.eval(sessionId, `document.querySelector('${target}').focus()`);
+    if (action === 'back') await cdp.eval(sessionId, `document.querySelector('.ctx-sidebar-header button').focus()`);
+    if (action === 'back') await key('Enter', 13);
+    else await key('Escape', 27);
+    if (!await waitFor(`!document.getElementById('osmat-context-sidebar') && document.activeElement === document.querySelector('${target}')`)) {
+      return `${action}: focus lost to ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 85)')}`;
+    }
+  }
+}
+
 async function runScenario(cdp, baseUrl, spec, failures) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -352,6 +391,8 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       writeFileSync(join(screenshotsDir, `${spec.name}.png`), Buffer.from(shot.data, 'base64'));
     }
 
+    const focusIssue = await checkSidechatFocus(cdp, sessionId, spec.mobile);
+    if (focusIssue) failures.push(`[${spec.name}] Sidechat ${focusIssue}`);
     const effort = await cdp.eval(sessionId, `(async () => {
       const button = document.querySelector('.remote-composer-card .is-model');
       button.click();

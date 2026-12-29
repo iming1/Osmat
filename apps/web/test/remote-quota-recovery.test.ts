@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAgentHubSessionStatus, isRemoteSessionRunning } from '../src/lib/agenthubSessionTree';
 import { latestFailedTurn, settleFailedTurn, terminalFailure } from '../src/lib/remoteTurnRetry';
 import { stabilizeSessions } from '../src/state/agentHubDiff';
-import { applyBindingUpdatesToSessions, mergeOptimisticTranscript, pruneReconciledOptimisticPrompts } from '../src/state/agentHubFsm';
+import { applyBindingUpdatesToSessions, applyPromptReceipt, mergeOptimisticTranscript, pruneReconciledOptimisticPrompts } from '../src/state/agentHubFsm';
 import { hasLoadedHistory, settleHistoryFailure } from '../src/state/agentHubHistory';
 import { canApplyTurnStart } from '../src/lib/remoteCommandReconcile';
 import { makeRemoteTestSession, mountAgentHubActions } from './helpers/agentHubActionsHarness';
@@ -183,5 +183,26 @@ describe('Remote terminal quota and control recovery', () => {
     vi.stubGlobal('fetch', reject);
     expect(await mountAgentHubActions(session).actions.sendOptimisticPrompt('continue', steer)).toBe(false);
     expect(reject).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not treat a nested receipt from another session as permission to send again', async () => {
+    const receipt = { client_cmd_id: 'test', hub_session_id: 'other', status: 'rejected', code: 'session_not_bound' };
+    const { requests, fetch } = setup('session_not_bound');
+    fetch.mockImplementationOnce(async (_url: string, init?: RequestInit) => Response.json({
+      error: receipt.code, receipt: { ...receipt, client_cmd_id: JSON.parse(String(init?.body)).client_cmd_id },
+    }, { status: 400 }));
+    const target = { ...session, executionState: 'failed', currentTurnId: null };
+    expect(await mountAgentHubActions(target).actions.sendOptimisticPrompt('continue')).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(0);
+    const pending = [{ runnerId: 'pc', hubSessionId: 'hub', providerSessionId: provider, text: 'first', id: 'opt',
+      clientCmdId: 'test', createdAt: 10, status: 'sent' as const, retryCommand: { command: {}, hostGeneration: 'gen-1' } }];
+    expect(applyPromptReceipt(pending, 'pc', receipt)).toBe(pending);
+    for (const change of [{ provider_session_id: 'other-thread' }, { host_generation: 'old' }, { hub_session_id: 'other' }]) {
+      const wrongBinding = { ...receipt, hub_session_id: 'hub', result: { binding: { ...binding, ...change } } };
+      expect(applyPromptReceipt(pending, 'pc', wrongBinding)).toBe(pending);
+    }
+    const rejected = applyPromptReceipt(pending, 'pc', { ...receipt, hub_session_id: 'hub' });
+    expect(rejected[0]?.errorMessage).toContain('工作站已断开这个会话');
   });
 });

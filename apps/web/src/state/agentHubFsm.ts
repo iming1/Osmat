@@ -6,7 +6,7 @@
  * live title-preserving binding updates.
  * Author: Tanner
  */
-import type { RemoteEvent } from '@xiaoran7/agenthub-remote-core/fold';
+import { matchesPromptReceipt, type ExtractedRemoteCommandReceipt } from '../lib/remoteCommandReconcile';
 import { promptWithFiles, restorePromptImages, sentImages } from './remotePromptImages';
 import { codexDisplayItem } from '../lib/codexTranscript';
 import { preserveFinishedCodexTurn, sameProviderSessionId, sanitizeSessionTitle } from '../lib/agenthubSessionTree';
@@ -95,6 +95,8 @@ export interface OptimisticRemotePrompt {
   text: string;
   rawText?: string;
   clientCmdId?: string;
+  providerSessionId?: string;
+  rejectedByRunner?: boolean;
   launch?: { workspacePath: string; label: string; agentType?: string };
   createdAt: number;
   status: 'sending' | 'sent' | 'failed';
@@ -265,17 +267,23 @@ export function remoteUserKey(item: RemoteTranscriptItem): string {
 }
 
 export function applyPromptReceipt(
-  prompts: OptimisticRemotePrompt[], runnerId: string, receipt: RemoteEvent['payload']['receipt'],
+  prompts: OptimisticRemotePrompt[], runnerId: string, receipt: ExtractedRemoteCommandReceipt | undefined,
 ): OptimisticRemotePrompt[] {
   if (!receipt?.client_cmd_id) return prompts;
-  const receiptHubId = receipt.result?.binding?.hub_session_id;
-  const target = prompts.find(item =>
-    item.runnerId === runnerId &&
-    item.clientCmdId === receipt.client_cmd_id &&
-    (!receiptHubId || item.hubSessionId === receiptHubId));
+  const target = prompts.find(item => item.runnerId === runnerId && item.clientCmdId === receipt.client_cmd_id);
   if (!target) return prompts;
   const updated = promptWithReceipt(target, receipt);
   return updated === target ? prompts : prompts.map(item => item === target ? updated : item);
+}
+
+function historyReceipt(item: OptimisticRemotePrompt, commands?: readonly RemoteCommandRecord[]) {
+  if (!item.clientCmdId) return;
+  const record = commands?.find(({ command }) => command.client_cmd_id === item.clientCmdId);
+  if (!record?.receipt) return;
+  const { command, receipt } = record;
+  if (command.hub_session_id && command.hub_session_id !== item.hubSessionId) return;
+  if (item.retryCommand && (!command.hub_session_id || command.host_generation !== item.retryCommand.hostGeneration)) return;
+  return receipt;
 }
 
 function matchOptimisticPrompts(
@@ -292,8 +300,8 @@ function matchOptimisticPrompts(
   for (const opt of scoped) {
     if (opt.status === 'failed' && opt.errorCode !== 'command_outcome_unknown' && opt.errorCode !== 'indeterminate') continue;
     const normOpt = normalizeOptimisticMatchText(promptWithFiles(opt.rawText ?? opt.text, opt.attachments));
-    const receipt = opt.clientCmdId ? commands?.find(({ command }) => command.client_cmd_id === opt.clientCmdId)?.receipt : null;
-    const turnId = receipt?.status === 'accepted' ? receipt.result?.turn?.id ?? opt.turnId : opt.turnId;
+    const receipt = historyReceipt(opt, commands);
+    const turnId = receipt?.status === 'accepted' && matchesPromptReceipt(opt, receipt) ? receipt.result?.turn?.id ?? opt.turnId : opt.turnId;
     if (turnId && interruptedTurns?.has(turnId) && !opt.expectedTurnId && opt.status !== 'failed') {
       reconciled.set(opt.id, null);
       continue;
@@ -335,7 +343,7 @@ export function pruneReconciledOptimisticPrompts(
 ): OptimisticRemotePrompt[] {
   const updated = commands?.length || failedTurnId ? optimisticList.map(item => {
     if (item.runnerId !== runnerId || item.hubSessionId !== hubSessionId) return item;
-    const receipt = item.clientCmdId && commands?.find(({ command }) => command.client_cmd_id === item.clientCmdId)?.receipt;
+    const receipt = historyReceipt(item, commands);
     const next = receipt ? promptWithReceipt(item, receipt) : item;
     return failedTurnId && next.status === 'sent' && !next.turnEnded &&
       (next.turnId ?? next.expectedTurnId) === failedTurnId ? { ...next, turnEnded: true } : next;

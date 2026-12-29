@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import '../styles/context-sidebar.css';
 import { useI18n } from '../i18n/messages';
 import { workspaceLeafLabel } from '../lib/agenthubSessionTree';
@@ -69,9 +69,26 @@ export function OsmatContextSidebar({
   const tab = blocked ? 'review' : requested;
   const drawer = tab === 'sidechat' || tab === 'subagents';
   const sheet = isMobile && !drawer;
+  const drawerOpen = drawer && store.rightSidebarOpen;
+  useLayoutEffect(() => {
+    const panel = asideRef.current;
+    if (!drawerOpen || !panel) return;
+    const active = document.activeElement;
+    const trigger = active instanceof HTMLButtonElement && !panel.contains(active)
+      ? active : document.querySelector<HTMLButtonElement>('.session-actions > button');
+    return () => {
+      if (!trigger || !panel.contains(document.activeElement)) return;
+      requestAnimationFrame(() => {
+        if (document.activeElement !== document.body || panel.isConnected) return;
+        const target = trigger.closest('[inert]') && trigger.closest('#osmat-remote-sidebar')
+          ? document.querySelector<HTMLButtonElement>('.mobile-menu-btn') : trigger;
+        if (target?.isConnected && !target.disabled && !target.closest('[inert]')) target.focus({ preventScroll: true });
+      });
+    };
+  }, [drawerOpen]);
   useEffect(() => {
-    if (drawer && store.rightSidebarOpen) asideRef.current?.focus({ preventScroll: true });
-  }, [drawer, tab, store.rightSidebarOpen]);
+    if (drawerOpen) asideRef.current?.focus({ preventScroll: true });
+  }, [drawerOpen, tab]);
   const close = () => store.setRightSidebarOpen(false);
   const { dragBind } = useBottomSheetPhysics({
     open: store.rightSidebarOpen && tab !== 'host' && sheet, enabled: sheet, panelRef: asideRef, onDismiss: close,

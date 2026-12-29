@@ -5,7 +5,7 @@
  * - Never resurrects already-resolved approvals on HTTP command error.
  * Author: Tanner
  */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   dispatchRemoteCommand,
   makeClientCmdId,
@@ -101,6 +101,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
   const [resolvingIds, setResolvingIds] = useState<Set<string>>(() => new Set());
   const retryingPromptIdsRef = useRef<Set<string>>(new Set());
   const sendingPromptSessionsRef = useRef<Set<string>>(new Set());
+  const queuedPrompt = useRef<{ id: string; epoch: number; connEpoch: number; hostGen: string } | null>(null);
   const approvalCmdIdsRef = useRef<Map<string, string>>(new Map());
   const candidateCmdIdsRef = useRef<Map<string, PendingCandidateConnect>>(new Map());
   const latestStartCmdBySessionRef = useRef<Map<string, string>>(new Map());
@@ -120,6 +121,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
     setLaunchingKey(null);
     retryingPromptIdsRef.current.clear();
     sendingPromptSessionsRef.current.clear();
+    queuedPrompt.current = null;
     approvalCmdIdsRef.current.clear();
     latestStartCmdBySessionRef.current.clear();
     clearApprovalCommandAttempts();
@@ -495,7 +497,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
   );
 
   const sendOptimisticPrompt = useCallback(
-    async (rawText: string, acquireOrOpts: boolean | SendRemotePromptOptions = true, target = activeSession) => {
+    async (rawText: string, acquireOrOpts: boolean | SendRemotePromptOptions = true, target = activeSession, recovery?: OptimisticRemotePrompt) => {
       const opts: SendRemotePromptOptions =
         typeof acquireOrOpts === 'boolean' ? { acquireControl: acquireOrOpts } : acquireOrOpts;
       const text = rawText.trim();
@@ -513,27 +515,32 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       const connEpoch = activeConnectionEpochRef.current;
       sendingPromptSessionsRef.current.add(sessionLockKey);
       try {
-        const optId = `opt_${makeClientCmdId().replace(/-/g, '').slice(0, 10)}`;
+        const optId = recovery?.id ?? `opt_${makeClientCmdId().replace(/-/g, '').slice(0, 10)}`;
         const selected = activeSession?.runnerId === runnerId && activeSession.hubSessionId === hubSessionId;
+        if (selected) queuedPrompt.current = null;
         const epoch = navigationEpochRef.current;
-        const effort = resolveRemoteEffort(runner, target.agent, opts.model || target.model, opts.effort, fallbackOsmatModels);
-        if (selected && !opts.expectedTurnId && opts.acquireControl !== false && !target.controlConnected) {
+        const effort = recovery ? opts.effort : resolveRemoteEffort(runner, target.agent, opts.model || target.model, opts.effort, fallbackOsmatModels);
+        if (!recovery && selected && !opts.expectedTurnId && opts.acquireControl !== false && !target.controlConnected) {
           setControlPhase((p) => transitionControlFsm(p, { type: 'BEGIN_ACQUIRE' }));
         }
         triggerTactileFeedback('tick');
-        const { res, command, acquireControl, startedAt } = await dispatchRemotePrompt({
+        const sent = await dispatchRemotePrompt({
           target, hostGen, text, options: { ...opts, effort }, localDirect: !!runner?.localDirect,
-          optId, selected, setOptimisticPrompts, sessionsRef, setSessions, canonicalItems, dispatch,
+          optId, selected, setOptimisticPrompts, sessionsRef, setSessions, canonicalItems, dispatch, recovery,
+          onQueued: id => { queuedPrompt.current = { id, epoch, connEpoch, hostGen }; },
           sameConnection: () => connEpoch === activeConnectionEpochRef.current,
-          isCurrent: () => selected && epoch === navigationEpochRef.current && connEpoch === activeConnectionEpochRef.current,
+          isCurrent: () => selected && epoch === navigationEpochRef.current && connEpoch === activeConnectionEpochRef.current &&
+            (!recovery || optimisticPromptsRef.current.includes(recovery)),
         });
-        if (connEpoch !== activeConnectionEpochRef.current) return false;
+        if (!sent || connEpoch !== activeConnectionEpochRef.current) return false;
+        const { res, command, acquireControl, startedAt } = sent;
         const stillSelected = selected && epoch === navigationEpochRef.current;
         const errMsg = res.errorMessage ?? '发送远端指令失败';
         setOptimisticPrompts((prev) => applyDispatchOutcomeToOptimisticPrompt(prev, (it) => it.id === optId, res, { hostGeneration: hostGen, command }, errMsg));
         if (res.ok) {
           triggerTactileFeedback('confirm');
           const turnId = res.data?.receipt?.result?.turn?.id;
+          if (stillSelected && acquireControl && res.status === 202) setControlPhase(phase => phase === 'acquiring' ? 'readonly' : phase);
           if (acquireControl && res.status !== 202) {
             if (stillSelected) setControlPhase(p => p === 'interrupting' ? p : transitionControlFsm(p, { type: 'CMD_OK', action: 'acquire' }));
             setSessions((prev) => applyAcceptedTurnStartToSessions(prev, runnerId, hubSessionId, hostGen, startedAt, turnId, canApplyTurnStart));
@@ -559,6 +566,19 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
     },
     [activeConnectionEpochRef, canonicalItems, fallbackOsmatModels, runners, activeSession, dispatch, navigationEpochRef, onToastRef, refreshActiveHistory, refreshSnapshot, sessionsRef, setControlPhase, setOptimisticPrompts, setSessions, timersRef],
   );
+
+  useEffect(() => {
+    const queued = queuedPrompt.current;
+    if (!queued) return;
+    const prompt = optimisticPrompts.find(item => item.clientCmdId === queued.id);
+    if (prompt?.retryCommand && !prompt.turnId && prompt.status !== 'failed') return;
+    queuedPrompt.current = null;
+    if (!prompt?.rejectedByRunner || prompt.status !== 'failed' || Date.now() - prompt.createdAt > 30_000 ||
+        queued.epoch !== navigationEpochRef.current || queued.connEpoch !== activeConnectionEpochRef.current ||
+        activeSession?.runnerId !== prompt.runnerId || activeSession.hubSessionId !== prompt.hubSessionId ||
+        activeSession.hostGeneration !== queued.hostGen || activeSession.providerSessionId !== prompt.providerSessionId) return;
+    void sendOptimisticPrompt(prompt.rawText ?? prompt.text, prompt, activeSession, prompt);
+  }, [activeConnectionEpochRef, activeSession, navigationEpochRef, optimisticPrompts, sendOptimisticPrompt]);
 
   const dismissOptimisticPrompt = useCallback(
     (optimisticId: string) => {
