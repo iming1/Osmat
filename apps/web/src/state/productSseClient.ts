@@ -312,15 +312,15 @@ export function saveStandaloneSessionTurn(
 }
 
 export async function compileStandalonePrompt(params: {
-  sessionId?: string; modelId: string; strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; executionPlane: ExecutionPlane;
+  sessionId?: string; modelId: string; strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy | null; executionPlane: ExecutionPlane;
   startInstruction: string; memory: DeclarativeMemoryState; skills: SkillDocument[];
   hostCapabilities: ProductHostCapabilities; models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt> {
   const {
     SessionPromptCache: CacheCtor,
     analyzeTaskPrompt,
-    buildHarnessToolSchemas,
     compileThreeTierSystemPrompt,
+    initializeLoopToolSurface,
     routeTaskAndModel,
   } = await loadHarness();
   if (!localPromptCache) localPromptCache = new CacheCtor();
@@ -332,10 +332,14 @@ export async function compileStandalonePrompt(params: {
     params.strengthProfile === 'strong-pi' ? 'pi-sovereign'
       : params.strengthProfile === 'weak-omo' ? (params.harnessMode === 'omo-dag' ? 'omo-dag' : 'omo-guarded')
       : params.harnessMode;
+  const permissionPolicy = params.permissionPolicy ?? undefined;
   const decision = routeTaskAndModel(model, analyzeTaskPrompt('Inspect workspace and execute task.', surface), diy, effectiveMode);
-  const activeTools = buildHarnessToolSchemas(decision, { tiered: true, surface });
+  const { activeTools } = initializeLoopToolSurface({
+    decision, surface, adbConnected: false, subagentDepth: 0, readonlySubagent: false, permissionPolicy,
+    options: { tieredTools: true },
+  });
   const args = {
-    model, decision, diy, strengthProfile: params.strengthProfile, capabilities: params.hostCapabilities, skills: params.skills,
+    model, decision, diy, strengthProfile: params.strengthProfile, permissionPolicy, capabilities: params.hostCapabilities, skills: params.skills,
     memory: params.memory, startInstruction: params.startInstruction,
     activeToolNames: activeTools.map((t) => t.name), toolSchemas: activeTools,
   };
@@ -545,7 +549,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
     const [memStore, skillReg] = await Promise.all([getStandaloneMemoryStore(), getStandaloneSkillsRegistry()]);
     const promptObj = await compileStandalonePrompt({
       sessionId: params.sessionId, modelId: params.modelId, strengthProfile: params.strengthProfile, harnessMode: params.harnessMode,
-      executionPlane: params.executionPlane, startInstruction: params.settings.startInstruction,
+      permissionPolicy: params.permissionPolicy, executionPlane: params.executionPlane, startInstruction: params.settings.startInstruction,
       memory: memStore.getState(), skills: skillReg.list(),
       hostCapabilities: params.hostCapabilities, models: params.models,
     });

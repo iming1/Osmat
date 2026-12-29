@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Plan Mode 下提示词预览忽略 `permissionPolicy` 的问题：`POST /v1/prompt/compile` 复用运行时权限策略解析并透传至 `initializeLoopToolSurface` 与提示词编译参数，Web 客户端（`compileProductPrompt`、`useCompiledPromptSync` 及独立编译路径）同步透传当前 `permissionPolicy` 并在切换权限模式时自动重新拉取预览，使 Plan Mode 预览命中运行期提示词缓存、注入 `<plan_mode_readonly>` 并仅展示只读工具与准确 token 估算。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。

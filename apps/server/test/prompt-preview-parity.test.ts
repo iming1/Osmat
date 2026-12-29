@@ -670,4 +670,92 @@ describe('Side-effect-free /v1/prompt/compile parity with /v1/runs/stream', () =
     expect(observedWireCounts[1]).toBe(7);
     expect(liveCompiled?.prompt.activeToolNames).toEqual(preview.activeToolNames);
   });
+
+  it('forwards permissionPolicy="plan" in /v1/prompt/compile to match Plan Mode /v1/runs/stream cache, hash, and read-only tool surface', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'osmat-plan-preview-data-'));
+    const workspaceDir = mkdtempSync(join(tmpdir(), 'osmat-plan-preview-ws-'));
+    tempDirs.push(dataDir, workspaceDir);
+
+    const streamTurnOverride = async (req: WireTurnRequest): Promise<WireTurnResult> => ({
+      ok: true,
+      protocolUsed: 'anthropic-messages',
+      resolvedModel: req.model.id,
+      resolvedProvider: req.model.provider,
+      ttftMs: 2,
+      thinking: '',
+      text: 'Plan ready.',
+      toolCalls: [],
+      stopReason: 'end_turn',
+      usage: { inputTokens: 600, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
+
+    server = createOsmatServer({
+      port: 0, dataDir, workspaceDir, skipAdbProbe: true, streamTurnOverride,
+    });
+    const { url } = await server.start(0, '127.0.0.1');
+    const sessionId = 'sess_plan_preview_parity';
+
+    const runRes = await fetch(`${url}/v1/runs/stream`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', permissionPolicy: 'plan', tieredTools: true, disableApprovals: true,
+        prompt: 'Inspect workspace and draft a plan.',
+      }),
+    });
+    expect(runRes.status).toBe(200);
+    const liveCompiled = parseSseData(await runRes.text()).find((e) => e.type === 'prompt_compiled') as
+      | { prompt: CompiledSystemPrompt; fromCache: boolean }
+      | undefined;
+    expect(liveCompiled).toBeDefined();
+    expect(liveCompiled!.prompt.combinedText).toContain('<plan_mode_readonly>');
+
+    const planPreview = (await (await fetch(`${url}/v1/prompt/compile`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', permissionPolicy: 'plan', tieredTools: true,
+      }),
+    })).json()) as CompiledSystemPrompt & { ok: boolean; fromCache: boolean };
+
+    expect(planPreview.ok).toBe(true);
+    expect(planPreview.fromCache).toBe(true);
+    expect(planPreview.configurationHash).toBe(liveCompiled!.prompt.configurationHash);
+    expect(planPreview.stablePrefixHash).toBe(liveCompiled!.prompt.stablePrefixHash);
+    expect(planPreview.toolSchemaTokens).toBe(liveCompiled!.prompt.toolSchemaTokens);
+    expect(planPreview.combinedText).toContain('<plan_mode_readonly>');
+    expect([...planPreview.activeToolNames].sort()).toEqual([...liveCompiled!.prompt.activeToolNames].sort());
+    expect(planPreview.activeToolNames).toContain('read_file');
+    expect(planPreview.activeToolNames).toContain('todo_write');
+    for (const mutating of ['write_file', 'edit_file', 'exec_shell', 'patch_file']) {
+      expect(planPreview.activeToolNames).not.toContain(mutating);
+    }
+
+    // Default mode preview (omitting permissionPolicy) stays backward-compatible and does not pollute live Plan cache
+    const defaultPreview = (await (await fetch(`${url}/v1/prompt/compile`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', tieredTools: true,
+      }),
+    })).json()) as CompiledSystemPrompt & { ok: boolean; fromCache: boolean };
+
+    expect(defaultPreview.ok).toBe(true);
+    expect(defaultPreview.fromCache).toBe(false);
+    expect(defaultPreview.combinedText).not.toContain('<plan_mode_readonly>');
+    expect(defaultPreview.activeToolNames).toContain('write_file');
+    expect(defaultPreview.activeToolNames).toContain('edit_file');
+    expect(defaultPreview.activeToolNames).toContain('exec_shell');
+    expect(defaultPreview.toolSchemaTokens!).toBeGreaterThan(planPreview.toolSchemaTokens!);
+
+    const planPreviewAgain = (await (await fetch(`${url}/v1/prompt/compile`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', permissionPolicy: 'plan', tieredTools: true,
+      }),
+    })).json()) as CompiledSystemPrompt & { ok: boolean; fromCache: boolean };
+    expect(planPreviewAgain.fromCache).toBe(true);
+    expect(planPreviewAgain.configurationHash).toBe(liveCompiled!.prompt.configurationHash);
+  });
 });

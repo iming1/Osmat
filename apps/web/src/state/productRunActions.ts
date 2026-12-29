@@ -369,6 +369,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       modelId: runModelId,
       strengthProfile: runProfile,
       harnessMode: runHarness,
+      permissionPolicy: runPermissionPolicy,
       executionPlane: runPlane,
       workspacePath: runWsPath,
     });
@@ -551,6 +552,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: reattachModelId,
         strengthProfile: reattachProfile,
         harnessMode: reattachHarness,
+        permissionPolicy,
         executionPlane: reattachPlane,
         workspacePath: reattachWsPath,
       }),
