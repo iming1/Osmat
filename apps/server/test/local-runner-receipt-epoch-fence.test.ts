@@ -209,6 +209,16 @@ describe('LocalCommandReceiptBuffer retryable errors & clearEpoch fencing', () =
     expect(buffer.get('runner-1', 'cmd-stale-ev')).toBeNull();
   });
 
+  it('does not fall through to a new cloud account while checking whether a command is local', async () => {
+    const { client } = makeDirectClient(1);
+    const pending = client.executeCommandDirect('other-runner', {
+      client_cmd_id: 'old-account',
+      command: { action: 'resolve_approval' },
+    });
+    client.invalidateAccountCaches();
+    expect(await pending).toMatchObject({ handled: true, status: 499, body: { pre_send_abort: true } });
+  });
+
   it('drops post-clear() writeback for in-flight executeCommandDirect', async () => {
     const gate = createDeferred<void>();
     const started = createDeferred<void>();

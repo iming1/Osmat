@@ -388,10 +388,10 @@ export class LocalOsmatRunnerDirectClient {
     if (execSignal.aborted) return clientAbortedHttpResult(true);
     const expectedClearEpoch = this.receiptBuffer.getClearEpoch();
     const status = await this.getVerifiedLocalRunnerStatus();
+    if (execSignal.aborted) return clientAbortedHttpResult(true);
     if (!status) return { handled: false, status: 503, body: {} };
     const localId = status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
     if (runnerId.trim() !== localId) return { handled: false, status: 404, body: {} };
-    if (execSignal.aborted) return clientAbortedHttpResult(true);
 
     const cmdPayload: Record<string, unknown> = { ...payload };
     if (typeof cmdPayload.host_generation !== 'string' || !cmdPayload.host_generation.trim()) {
