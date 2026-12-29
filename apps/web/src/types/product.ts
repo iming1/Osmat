@@ -277,6 +277,7 @@ export interface OsmatProductStore {
   sessionHistory?: 'loading' | 'failed';
   activeSessionPagination?: import('../state/productSessionPagination').SessionPaginationState | null;
   loadOlderHistory?: (sessionId?: string) => Promise<boolean>;
+  loadFullHistory?: (sessionId?: string) => Promise<PersistentChatSession | null>;
   activeSessionId: string;
   persistedLocalSessionId?: string | null;
   activeSession: PersistentChatSession | null;
