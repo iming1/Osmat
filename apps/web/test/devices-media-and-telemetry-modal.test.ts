@@ -50,6 +50,22 @@ describe('authorized navigation traces', () => {
     expect(() => compileTapTrace({ ...trace, events: [{ ...trace.events[0]!, uiLabel: '发送' }] })).toThrow();
   });
 
+  it('accepts a 4% offset in either direction and rejects one pixel beyond it', () => {
+    const skill = JSON.stringify({
+      format: 'osmat-navigation-v1', targetPackage: packageName, landscape: false,
+      anchors: [{ label: '首页', xNorm: 0.5, yNorm: 0.5 }],
+    });
+    const at = (x: number, y: number) => importNavigationSkill(skill, {
+      packageName, displayId: 0, width: 1000, height: 2000, nodes: [{ id: 1, label: '首页', x, y }],
+    });
+    expect(at(460, 920)).not.toBeNull();
+    expect(at(540, 1080)).not.toBeNull();
+    expect(at(459, 1000)).toBeNull();
+    expect(at(541, 1000)).toBeNull();
+    expect(at(500, 919)).toBeNull();
+    expect(at(500, 1081)).toBeNull();
+  });
+
   it('rejects disarmed, redacted and unverified screens', () => {
     expect(readTapSurface({ ...payload, armed: false })).toBeNull();
     expect(readTapSurface({ ...payload, cashierBlocked: true })).toBeNull();
