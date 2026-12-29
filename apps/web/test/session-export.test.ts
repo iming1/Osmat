@@ -302,8 +302,11 @@ describe('sessionExport formatting & sanitization', () => {
     expect(html).toContain('<div class="turn-body">Answer</div>');
   });
 
-  it.each(['`<thinking>example</thinking>`', '`<thinking>`', '`` `<thought>` ``'])('keeps inline code %s in remote replies', (code) => {
-    const text = `Use ${code} as an example. Keep &lt; and &amp;.`;
+  it.each([
+    '`<thinking>example</thinking>`', '`<thinking>`', '`` `<thought>` ``',
+    '`alpha\n<thinking>example</thinking>\nomega`', '`alpha\n<thinking>\nomega`', '``alpha\r\n<thought> `\r\nomega``',
+  ])('keeps inline code %s in remote replies', (code) => {
+    const text = `Use ${code} as an example. Keep &lt;, &amp; and &code1;.`;
     const out = formatRemoteSessionExport({
       session: makeRemoteSession(),
       items: [
@@ -317,6 +320,29 @@ describe('sessionExport formatting & sanitization', () => {
     ]);
     expect(out.markdown).toContain(text);
   });
+
+  it.each(['\n\n', '\n  \n', '\n```xml\n<thinking>Literal</thinking>\n```\n', '\n~~~\nvalue\n~~~\n'])(
+    'does not pair stray backticks across Markdown blocks %s', separator => {
+      const text = 'Unmatched ` before <thought>Check</thought>ok' + separator + 'after `';
+      const out = formatRemoteSessionExport({
+        session: makeRemoteSession(),
+        items: [{ id: 'reply', kind: 'assistant', text }],
+      });
+      expect(out.document.transcript[0]).toMatchObject({
+        thinking: 'Check', content: 'Unmatched ` before ok' + separator + 'after `',
+      });
+    },
+  );
+
+  it.each(['```xml\r\n<thinking>Literal</thinking>\r\n```\r\n', '  ~~~xml\n<thinking>Literal</thinking>\n  ~~~~\n'])(
+    'separates thought after a Windows or indented fence %s', example => {
+      const out = formatRemoteSessionExport({
+        session: makeRemoteSession(),
+        items: [{ id: 'reply', kind: 'assistant', text: `Before\n${example}<thought>Check</thought>Answer` }],
+      });
+      expect(out.document.transcript[0]).toMatchObject({ thinking: 'Check', content: `Before\n${example}Answer` });
+    },
+  );
 
   it('preserves literal tags in user messages and fenced examples, including surrounding whitespace', () => {
     const literal = '<thinking>example</thinking>';

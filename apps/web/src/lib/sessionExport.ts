@@ -307,13 +307,22 @@ export function formatLocalSessionExport(
 }
 
 function splitExportThinking(text: string) {
-  if (!text.includes('`')) return splitThinkingContent(text);
-  const protectedText = text.replaceAll('&', '&amp;').replace(
-    /(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g,
-    code => code.replaceAll('<', '&lt;'),
-  );
+  if (!/`|~~~/.test(text) || !/<(?:thinking|thought)>/i.test(text)) return splitThinkingContent(text);
+  const snippets: string[] = [];
+  const protect = (code: string) => `&code${snippets.push(code)};`;
+  const blocks = text.replaceAll('&', '&amp;').split(/(^[ \t]*(?:`{3,}|~{3,})[^\r\n]*|\r?\n[ \t]*\r?\n)/m);
+  let fence = '';
+  const protectedText = blocks.map((block, index) => {
+    const marker = index % 2 && /^(`{3,}|~{3,})/.exec(block.trimStart())?.[0];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && marker === block.trim()) fence = '';
+      return protect(block);
+    }
+    return fence ? protect(block) : block.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, protect);
+  }).join('');
   const { cleanText, thinking } = splitThinkingContent(protectedText);
-  const restore = (value: string) => value.replaceAll('&lt;', '<').replaceAll('&amp;', '&');
+  const restore = (value: string) => value.replace(/&code(\d+);/g, (_, id) => snippets[Number(id) - 1]!).replaceAll('&amp;', '&');
   return { cleanText: restore(cleanText), thinking: thinking && restore(thinking) };
 }
 
