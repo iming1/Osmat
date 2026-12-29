@@ -5,13 +5,23 @@
  * - Strict per-field sanitization of malformed `uiPreferences` without NaN or unsafe URLs
  * Author: Tanner
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateNtfyServerUrl } from '../src/state/notificationValidation';
-import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../src/state/uiPreferences';
+import {
+  CURRENT_CHAT_SCHEMA_VER,
+  CURRENT_GLASS_SCHEMA_VER,
+  CURRENT_NOTIF_SCHEMA_VER,
+  CURRENT_PALETTE_VER,
+  DEFAULT_UI_PREFS,
+  type OsmatUiPreferences,
+} from '../src/state/uiPreferences';
 import { REDACTED_SECRET_PLACEHOLDER } from '@osmat/protocol';
 import { mergeRestoredUiPrefs, sanitizeUiPrefsForBackup } from '../src/components/settingsBackupUiPrefs';
 
 describe('settingsBackupUiPrefs hardening', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('redacts URL credentials in ntfyServer and mediaExternalUrl on export and preserves raw URLs on opt-in', () => {
     const prefs: OsmatUiPreferences = {
       ...DEFAULT_UI_PREFS,
@@ -271,5 +281,214 @@ describe('settingsBackupUiPrefs hardening', () => {
     expect(merged.chat.contextPolicy).toEqual({ thresholdPct: 75, keepRecentTurns: 8 });
     expect(merged.crossDevice?.allowRemoteDeviceControl).toBe(false);
     expect(merged.crossDevice?.enablePcControlTools).toBe(false);
+  });
+
+  it('exports sanitized keybindings and preserves or merges keybindings across restore modes', () => {
+    const current: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      keybindings: {
+        'nav-sidebar-search': { binding: ['Mod', 'Shift', 'S'] },
+        'chat-find': { enabled: false },
+      },
+    };
+
+    const exported = sanitizeUiPrefsForBackup(
+      {
+        ...current,
+        keybindings: {
+          ...current.keybindings,
+          'unknown-id': { binding: ['Mod', 'Q'] },
+          'cmdk-toggle': { binding: ['NotAKey' as never] },
+        },
+      },
+      false,
+    );
+    expect(exported.keybindings).toEqual({
+      'nav-sidebar-search': { binding: ['Mod', 'Shift', 'S'] },
+      'chat-find': { enabled: false },
+    });
+
+    // Partial merge omitting keybindings preserves local custom shortcuts
+    const mergedOmitted = mergeRestoredUiPrefs(current, { accent: 'teal' }, 'merge');
+    expect(mergedOmitted.keybindings).toEqual(current.keybindings);
+
+    // Partial merge with new shortcut merges cleanly without wiping local shortcuts
+    const mergedAdded = mergeRestoredUiPrefs(
+      current,
+      {
+        keybindings: {
+          'nav-open-dovet': { binding: ['Alt', '9'] },
+          'unknown-shortcut': { binding: ['Mod', 'Shift', 'X'] },
+        },
+      },
+      'merge',
+    );
+    expect(mergedAdded.keybindings).toEqual({
+      'nav-sidebar-search': { binding: ['Mod', 'Shift', 'S'] },
+      'nav-open-dovet': { binding: ['Alt', '9'] },
+      'chat-find': { enabled: false },
+    });
+
+    // Malformed keybindings field in merge mode falls back to local keybindings with warning
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mergedInvalid = mergeRestoredUiPrefs(current, { keybindings: ['bad'] }, 'merge');
+    expect(mergedInvalid.keybindings).toEqual(current.keybindings);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toContain('keybindings');
+
+    // Replace mode resets keybindings to sanitized incoming snapshot
+    const replaced = mergeRestoredUiPrefs(
+      current,
+      { keybindings: { 'cmdk-toggle': { binding: ['Mod', 'Shift', 'P'] } } },
+      'replace',
+    );
+    expect(replaced.keybindings).toEqual({
+      'cmdk-toggle': { binding: ['Mod', 'Shift', 'P'] },
+    });
+  });
+
+  it('preserves active local IndexedDB wallpaper state on partial merge and clears it on explicit override or replace', () => {
+    const withLocalWallpaper: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      background: {
+        ...DEFAULT_UI_PREFS.background,
+        mode: 'media',
+        mediaKind: 'image',
+        mediaExternalUrl: '',
+        hasStoredBlob: true,
+        mediaRevision: 'rev-local-42',
+        acrylicBlurPx: 20,
+      },
+    };
+
+    // 1. Omitted background preserves local IndexedDB wallpaper completely
+    const mergedOmittedBg = mergeRestoredUiPrefs(withLocalWallpaper, { accent: 'blue' }, 'merge');
+    expect(mergedOmittedBg.background.mode).toBe('media');
+    expect(mergedOmittedBg.background.hasStoredBlob).toBe(true);
+    expect(mergedOmittedBg.background.mediaRevision).toBe('rev-local-42');
+    expect(mergedOmittedBg.background.mediaKind).toBe('image');
+
+    // 2. Partial background update (blur/veil only) preserves local IndexedDB wallpaper
+    const mergedBlurOnly = mergeRestoredUiPrefs(
+      withLocalWallpaper,
+      { background: { acrylicBlurPx: 14, veilPct: 20 } },
+      'merge',
+    );
+    expect(mergedBlurOnly.background.mode).toBe('media');
+    expect(mergedBlurOnly.background.hasStoredBlob).toBe(true);
+    expect(mergedBlurOnly.background.mediaRevision).toBe('rev-local-42');
+    expect(mergedBlurOnly.background.mediaKind).toBe('image');
+    expect(mergedBlurOnly.background.acrylicBlurPx).toBe(14);
+    expect(mergedBlurOnly.background.veilPct).toBe(20);
+
+    // 3. Explicit mode override clears local IndexedDB wallpaper flags
+    const mergedPresetOverride = mergeRestoredUiPrefs(
+      withLocalWallpaper,
+      { background: { mode: 'preset', preset: 'aurora' } },
+      'merge',
+    );
+    expect(mergedPresetOverride.background.mode).toBe('preset');
+    expect(mergedPresetOverride.background.preset).toBe('aurora');
+    expect(mergedPresetOverride.background.hasStoredBlob).toBe(false);
+    expect(mergedPresetOverride.background.mediaRevision).toBe('');
+
+    // 4. Explicit external media URL override replaces local IndexedDB wallpaper
+    const mergedExternalOverride = mergeRestoredUiPrefs(
+      withLocalWallpaper,
+      {
+        background: {
+          mode: 'media',
+          mediaKind: 'video',
+          mediaExternalUrl: 'https://cdn.example.test/loop.mp4',
+        },
+      },
+      'merge',
+    );
+    expect(mergedExternalOverride.background.mode).toBe('media');
+    expect(mergedExternalOverride.background.mediaKind).toBe('video');
+    expect(mergedExternalOverride.background.mediaExternalUrl).toBe('https://cdn.example.test/loop.mp4');
+    expect(mergedExternalOverride.background.hasStoredBlob).toBe(false);
+    expect(mergedExternalOverride.background.mediaRevision).toBe('');
+
+    // 5. Replace mode never preserves local IndexedDB wallpaper
+    const replaced = mergeRestoredUiPrefs(withLocalWallpaper, { accent: 'blue' }, 'replace');
+    expect(replaced.background.mode).toBe('none');
+    expect(replaced.background.hasStoredBlob).toBe(false);
+    expect(replaced.background.mediaRevision).toBe('');
+  });
+
+  it('upgrades stale schema versions, migrates legacy chat.wrapCode: true, and rejects invalid hex colors and HH:MM quiet hours', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const current: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      background: {
+        ...DEFAULT_UI_PREFS.background,
+        diyColorA: '#112233',
+        diyColorB: '#445566',
+        diyColorC: '#778899',
+      },
+      notifications: {
+        ...DEFAULT_UI_PREFS.notifications,
+        quietHoursStart: '22:30',
+        quietHoursEnd: '07:30',
+      },
+    };
+
+    const restored = mergeRestoredUiPrefs(
+      current,
+      {
+        paletteVer: 1,
+        background: {
+          glassSchemaVer: 3,
+          diyColorA: '#abcdef',
+          diyColorB: 'rgb(255, 0, 0)',
+          diyColorC: '#zzzzzz',
+        },
+        notifications: {
+          notifSchemaVer: 1,
+          quietHoursEnabled: true,
+          quietHoursStart: '24:00',
+          quietHoursEnd: '06:15',
+        },
+        chat: {
+          chatSchemaVer: 1,
+          wrapCode: true,
+          showToolActivity: false,
+          mergeAdjacentTools: false,
+          showTimestamps: true,
+          contextPolicy: { thresholdPct: 80, keepRecentTurns: 6 },
+        },
+        crossDevice: {
+          allowRemoteDeviceControl: 'false',
+          enablePhoneControlTools: false,
+        },
+      },
+      'merge',
+    );
+
+    expect(restored.paletteVer).toBe(CURRENT_PALETTE_VER);
+    expect(restored.background.glassSchemaVer).toBe(CURRENT_GLASS_SCHEMA_VER);
+    expect(restored.notifications.notifSchemaVer).toBe(CURRENT_NOTIF_SCHEMA_VER);
+    expect(restored.chat.chatSchemaVer).toBe(CURRENT_CHAT_SCHEMA_VER);
+    expect(restored.background.diyColorA).toBe('#abcdef');
+    expect(restored.background.diyColorB).toBe('#445566');
+    expect(restored.background.diyColorC).toBe('#778899');
+    expect(restored.notifications.quietHoursStart).toBe('22:30');
+    expect(restored.notifications.quietHoursEnd).toBe('06:15');
+    expect(restored.chat.wrapCode).toBe('always');
+    expect(restored.chat.showReasoning).toBe(false);
+    expect(restored.chat.showToolActivity).toBe(false);
+    expect(restored.chat.mergeAdjacentTools).toBe(false);
+    expect(restored.chat.showTimestamps).toBe(true);
+    expect(restored.chat.contextPolicy).toEqual({ thresholdPct: 80, keepRecentTurns: 6 });
+    expect(restored.crossDevice?.allowRemoteDeviceControl).toBe(false);
+    expect(restored.crossDevice?.enablePhoneControlTools).toBe(false);
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const warningMsg = String(warnSpy.mock.calls[0]?.[0] ?? '');
+    expect(warningMsg).toContain('background.diyColorB');
+    expect(warningMsg).toContain('background.diyColorC');
+    expect(warningMsg).toContain('notifications.quietHoursStart');
+    expect(warningMsg).toContain('crossDevice.allowRemoteDeviceControl');
   });
 });
