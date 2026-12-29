@@ -70,11 +70,11 @@ class MainActivity : FragmentActivity() {
     private var rootContainer: FrameLayout? = null
     private var webView: WebView? = null
     private var webViewDensity = 0
-    internal var keepAliveService: OsmatKeepAliveService? = null
+    @Volatile internal var keepAliveService: OsmatKeepAliveService? = null
     private var serviceBound: Boolean = false
     private var initialLoadStarted: Boolean = false
     private var currentPageFinished: Boolean = false
-    private var loadedLoopbackPort: Int = 0
+    @Volatile private var loadedLoopbackPort: Int = 0
     @Volatile internal var floatingSessionKey = ""
     @Volatile private var currentMainFrameUrl: String? = null
     private var backPressedCallback: OnBackPressedCallback? = null
