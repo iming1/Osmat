@@ -118,7 +118,7 @@ export function OsmatContextSidebar({
           <strong id="context-tool-title" ref={setTitleSlot} className="ctx-header-title detail-title-slot"><span>{title}</span></strong>
           {reviewCount > 0 && <span className="sidebar-count-badge tabular">{reviewCount}</span>}
           {tab === 'steps' && <span className="ctx-muted-meta tabular">{todos.filter(item => item.status === 'completed').length}/{todos.length}</span>}
-          {(tab === 'files' || tab === 'collab' || tab === 'prompts') && <button type="button" className="remote-icon-btn" aria-label={isEn ? 'Refresh' : '刷新'}
+          {(tab === 'files' || tab === 'collab' || tab === 'prompts' || tab === 'team' || tab === 'board') && <button type="button" className="remote-icon-btn" aria-label={isEn ? 'Refresh' : '刷新'}
             onClick={() => {
               if (tab === 'prompts') void store.refreshCompiledPrompt(false);
               else setRefresh(value => value + 1);
@@ -127,8 +127,8 @@ export function OsmatContextSidebar({
         <div className="ctx-sidebar-body" key={tab}>
           <Suspense fallback={<div className="osmat-skeleton-card" role="status" aria-label={title} style={{ height: 120 }} />}>
             {tab === 'collab' && <ContextCollabPanel store={store} active refresh={refresh} />}
-            {tab === 'team' && <ContextTeamPanel store={store} active />}
-            {tab === 'board' && <ContextBoardPanel store={store} active />}
+            {tab === 'team' && <ContextTeamPanel store={store} active refresh={refresh} />}
+            {tab === 'board' && <ContextBoardPanel store={store} active refresh={refresh} />}
             {tab === 'review' && <ContextReviewPanel store={store} agentHub={agentHub} active
               remoteSessionDiffs={remoteDiffs} nativeFallbackToolDiffs={nativeDiffs} />}
             {tab === 'files' && <ContextWorkspaceFilesPanel key={remote ? `${remote.runnerId}:${remote.hubSessionId}` : workspace}
