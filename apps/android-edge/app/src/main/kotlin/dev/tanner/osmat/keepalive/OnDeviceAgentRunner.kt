@@ -473,7 +473,16 @@ class OnDeviceAgentRunner(
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(
                     role = "assistant", content = turnOutcome.text, timestampMs = System.currentTimeMillis(),
                     entryId = assistantEntryId, modelId = resolvedModel, thinking = turnOutcome.thinking,
-                    thinkingBlocks = turnOutcome.thinkingBlocks.map { SecureConfigStore.StoredThinkingBlock(it.thinking, it.signature, it.redactedData) },
+                    thinkingBlocks = turnOutcome.thinkingBlocks.map {
+                        SecureConfigStore.StoredThinkingBlock(
+                            thinking = it.thinking,
+                            signature = it.signature,
+                            redactedData = it.redactedData,
+                            thoughtSignature = it.thoughtSignature,
+                            reasoningDetail = it.reasoningDetail,
+                            reasoningDetailOrigin = it.reasoningDetailOrigin,
+                        )
+                    },
                     reasoningContent = turnOutcome.reasoningContent,
                     toolCalls = normalizedCalls.map {
                         val persistedArgs = if (isMemoryManageToolName(it.name)) {
