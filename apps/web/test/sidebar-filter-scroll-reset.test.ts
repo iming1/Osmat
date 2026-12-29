@@ -346,11 +346,12 @@ describe('SidebarAgentHubPanel filter and search scrollTop reset', () => {
     expect(mockNav.scrollTop).toBe(0);
   });
 
-  it('preserves scrollTop during background status updates, Show more expansion, and subagent toggles', () => {
+  it('preserves scrollTop during background status updates, Show more expansion, and opening subagents', () => {
     const h = createHarness();
     harnessBox.current = h;
     let sessions = makeManySessions(64);
     let activeActivity: string | undefined;
+    const openContextSidebar = vi.fn();
 
     const renderPanel = () => {
       h.stateIdx = 0;
@@ -359,6 +360,7 @@ describe('SidebarAgentHubPanel filter and search scrollTop reset', () => {
       return PanelFn({
         store: makeStore(),
         agentHub: makeHub(sessions, { activeActivity }),
+        openContextSidebar,
         isMobile: false,
       });
     };
@@ -386,12 +388,13 @@ describe('SidebarAgentHubPanel filter and search scrollTop reset', () => {
     expect(mockNav.scrollTop).toBe(420);
     expect(getVisibleItemsCount(tree)).toBe(48);
 
-    // 3. Toggling subagent / parent expansion preserves scrollTop
+    // 3. Opening subagents in right context sidebar preserves scrollTop
     const vlist = collectElements(tree, (el) => el.type === SidebarVirtualList)[0]!;
     const vlistProps = vlist.props as { items: unknown[]; renderItem: (item: unknown) => ReactElement };
     const rowEl = vlistProps.renderItem(vlistProps.items[0]);
     expect(rowEl.type).toBe(SidebarSessionRow);
-    (rowEl.props as { onToggleExpand: (key: string, next: boolean) => void }).onToggleExpand('runner-mac/hub-sess-1', true);
+    (rowEl.props as { onOpenSubagents: (parentKey: string) => void }).onOpenSubagents('runner-mac/hub-sess-1');
+    expect(openContextSidebar).toHaveBeenCalledWith('subagents', 'runner-mac/hub-sess-1');
     tree = renderPanel();
     flushEffects(h);
     expect(mockNav.scrollTop).toBe(420);
