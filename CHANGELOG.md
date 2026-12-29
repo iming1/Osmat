@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复 ACP 插件桥接 `session/cancel` 在本地 `activeRuns` 未命中时直接返回成功而未中止外部 Hub 活跃运行的问题，并加固 `OsmatAcpServer` 销毁后的 RPC 门控：在 `acp-session-helpers.ts` 抽离 `buildAcpBridgeExternalCancelSnippet()`，对非空会话查询 `GET /v1/runs/active?sessionId=...` 并逐一调用 `POST /v1/runs/:runId/abort`（404 视为已结束，查询或非 404 中止失败向带 `id` 请求返回 `-32000` 并静默处理通知）；在 `acp-server.ts` 的 `handleRpcLine()` 与 `handlePromptRequest()` 补充 `this.disposePromise` 守卫，使销毁后到达的请求快速返回 `-32000`（通知静默忽略）、已入队等待锁的 `session/prompt` 直接返回 `{ stopReason: "cancelled", sessionId }` 而不再访问已关闭的 `sessionStore` 或拉起工具进程，并补充回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
