@@ -108,6 +108,7 @@ const OSMAT_EXTRA_REMOTE_ERROR_MAP: Readonly<Record<string, string>> = {
   host_generation_mismatch: '工作站刚刚重启，正在自动刷新状态，请重试',
   local_runner_error: '本机 osmat-runner 执行异常，请重试',
   command_rejected: '工作站拒绝执行该指令，请检查会话与工作区状态',
+  command_cancelled: '该指令已被工作站取消，请确认后重试',
   steer_not_supported: '此会话暂不支持立即补充，可以加入队列',
   turn_changed: '原任务已结束，这条补充没有发送',
   indeterminate: '工作站未能确认执行结果，请先核对对话，避免重复发送。',

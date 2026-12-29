@@ -105,6 +105,16 @@ export function extractRemoteCommandReceipt(
   return candidate as unknown as ExtractedRemoteCommandReceipt;
 }
 
+export function isTerminalFailureReceiptStatus(status?: string): boolean {
+  const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  return (
+    normalized === 'failed' ||
+    normalized === 'rejected' ||
+    normalized === 'cancelled' ||
+    normalized === 'canceled'
+  );
+}
+
 export function hasTerminalCommandReceipt(
   res: RemoteCommandReceiptCarrier | null | undefined,
   activeCmdId?: string,
@@ -114,11 +124,9 @@ export function hasTerminalCommandReceipt(
   if (receipt.client_cmd_id && activeCmdId && receipt.client_cmd_id !== activeCmdId) {
     return false;
   }
-  const status = receipt.status?.trim().toLowerCase();
   return (
-    status === 'rejected' ||
-    status === 'failed' ||
-    (status === 'accepted' && receipt.result?.response_sent === false)
+    isTerminalFailureReceiptStatus(receipt.status) ||
+    (receipt.status?.trim().toLowerCase() === 'accepted' && receipt.result?.response_sent === false)
   );
 }
 

@@ -4,7 +4,7 @@
  * Author: Tanner
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { hasTerminalCommandReceipt } from '../src/lib/remoteCommandRetry';
+import { classifyRemoteCommandResult, hasTerminalCommandReceipt } from '../src/lib/remoteCommandRetry';
 import {
   clearAllQuestionDrafts,
   getOrCreateQuestionCmdId,
@@ -19,6 +19,26 @@ afterEach(() => {
 });
 
 describe('hasTerminalCommandReceipt shared classification', () => {
+  it.each(['cancelled', 'canceled'])('handles matching %s receipts for approvals and questions', (status) => {
+    const attemptKey = JSON.stringify(['r1', 'hub-1', 'q-cancel', 'g1', 't1']);
+    const firstId = getOrCreateQuestionCmdId(attemptKey, 'Yes', () => 'cmd-1');
+    settleQuestionDispatch(attemptKey, { ok: false, errorCode: 'indeterminate' });
+    const dispatch = (action: string, clientCmdId: string) => classifyRemoteCommandResult({
+      result: { ok: true, status: 200, data: { receipt: { status, client_cmd_id: clientCmdId } } },
+      command: { action, question_id: 'q-cancel', approval_id: 'a-cancel' },
+      hubSessionId: 'hub-1',
+      clientCmdId: firstId,
+      deliveredQuestionId: () => undefined,
+    });
+    expect(dispatch('resolve_approval', firstId)).toMatchObject({ ok: false, outcome: 'failed' });
+    const foreign = dispatch('answer_question', 'other');
+    expect(settleQuestionDispatch(attemptKey, foreign).outcome).toBe('pending');
+    expect(getOrCreateQuestionCmdId(attemptKey, 'Yes', () => 'too-early')).toBe(firstId);
+    const answer = dispatch('answer_question', firstId);
+    expect(settleQuestionDispatch(attemptKey, answer).outcome).toBe('failed');
+    expect(getOrCreateQuestionCmdId(attemptKey, 'Yes', () => 'cmd-2')).toBe('cmd-2');
+  });
+
   it('treats rejected, failed, and accepted+response_sent:false as terminal only when client_cmd_id matches or is omitted', () => {
     expect(
       hasTerminalCommandReceipt(

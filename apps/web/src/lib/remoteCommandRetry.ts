@@ -32,6 +32,7 @@ import {
   hasPendingAsyncStart,
   hasTerminalCommandReceipt,
   isNonAtomicConnectOnlyRetry,
+  isTerminalFailureReceiptStatus,
   isTerminalTurnMismatchResult,
   isUnknownOutcomeError,
   promptWithReceipt,
@@ -177,9 +178,11 @@ export function classifyRemoteCommandResult<TData extends {
   if (receipt?.status === 'indeterminate' || result.data?.indeterminate === true || result.data?.error === 'indeterminate') {
     return { ...result, ok: false, errorCode: 'indeterminate', errorMessage: formatRemoteErrorCode('indeterminate'), outcome: 'indeterminate', clientCmdId };
   }
-  if (receipt?.status === 'rejected' || receipt?.status === 'failed' ||
+  const receiptStatus = receipt?.status?.trim().toLowerCase();
+  if (isTerminalFailureReceiptStatus(receiptStatus) ||
       ((command.action === 'resolve_approval' || command.action === 'answer_question') && receipt?.result?.response_sent === false)) {
-    const errorCode = receipt?.code || 'command_rejected';
+    const defaultCode = receiptStatus === 'cancelled' || receiptStatus === 'canceled' ? 'command_cancelled' : 'command_rejected';
+    const errorCode = receipt?.code || defaultCode;
     return { ...result, ok: false, errorCode, errorMessage: formatRemoteErrorCode(errorCode), outcome: 'failed', clientCmdId };
   }
   const dataRecord = result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null;

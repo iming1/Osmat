@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 远端提问和审批的 `cancelled` / `canceled` 回执不再显示为成功或等待确认。匹配当前命令的取消回执允许下次重试换号，其他命令的回执不改变当前重试编号。
 - 修复远端提问与审批在收到确认终态失败回执后重试仍复用已消耗 `client_cmd_id` 导致 Runner 持续重放旧失败的问题：在 `remoteCommandReconcile.ts` 抽离共享 `hasTerminalCommandReceipt`（覆盖 `rejected`、`failed` 与 `accepted` 且 `response_sent: false` 并校验 `client_cmd_id` 匹配）并由 `remoteCommandRetry.ts` 再导出供 `settleApprovalDispatch` 与 `settleQuestionDispatch` 共用；在 `questionDraftStore.ts` 为 `QuestionCommandMeta` 增加 `pendingAttempt` 追踪，终态失败后即使回答未修改也轮换新 `client_cmd_id` 并保留草稿，同时在 `indeterminate` / `command_outcome_unknown` / `question_unconfirmed` 后的预投递错误或不匹配回执期间保持原 `client_cmd_id` 锁定。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
