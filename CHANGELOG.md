@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `POST /v1/codemode/run-custom` 在 HTTP 客户端中途断开后继续执行 QuickJS 与后续工作区写入的问题：为每次请求绑定 `AbortController`（监听 `!res.writableEnded` 的 `res.close` 与 `req.aborted`，`finally` 清理并在中止或连接关闭时跳过事件发布与 `sendJson`）；在 `quickjs-runner.ts` / `quickjs-interrupt.ts` 中区分调用方中止（保留 `AbortError` 或原始原因）与墙钟超时（`TimeoutError`，不再裸报 `InternalError: interrupted`，同时保留 OOM 分类），并让 `simulateCrashReplay` 在 dry-run 失败或中止时直接短路跳过第二次 WASM 执行。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
