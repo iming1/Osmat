@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
 import type {
   ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile,
-  TerminalEngineKind,
+  ResolvedHarnessMode, TerminalEngineKind,
 } from '@osmat/protocol';
 import {
   analyzeTaskPrompt, formatShanghaiDate, initializeLoopToolSurface,
@@ -359,6 +359,7 @@ export async function handleProductRuntimeRoute(
     }
     const effectiveActiveLeafId = hasBranchParent ? branchParent : session.activeLeafId;
     let streamedPersistCount = 0;
+    let fallbackHarnessMode: ResolvedHarnessMode = requestedMode === 'auto' ? 'pi-sovereign' : requestedMode;
 
     const runEpoch = productStore.getSessionEpoch(session.sessionId);
     const maxTurns = typeof body.maxTurns === 'number' && Number.isFinite(body.maxTurns) ? Math.max(1, Math.min(64, Math.floor(body.maxTurns))) : 25;
@@ -522,6 +523,7 @@ export async function handleProductRuntimeRoute(
       const taskProfile = analyzeTaskPrompt(effectivePrompt, requestedPlane === 'phone-direct-api' ? 'android' : 'desktop');
       if (attachedImages) taskProfile.hasVisualInput = true;
       const decision = routeTaskAndModel(model, taskProfile, effectiveDiy, requestedMode);
+      fallbackHarnessMode = decision.resolvedMode;
       runCtrl.acceptsSteerImages = !decision.enabledGuards.includes('multimodal-context-firewall');
       if (isReasoningEffort(requestedEffort) && model.supportedEfforts.includes(requestedEffort)) {
         decision.recommendedEffort = requestedEffort;
@@ -699,7 +701,8 @@ export async function handleProductRuntimeRoute(
               title: 'User Prompt',
               content: effectivePrompt, memoryWorkspace: null,
               ...(attachedImages ? { images: attachedImages } : {}),
-              harnessMode: 'pi-sovereign',
+              ...(attachedDocuments ? { documents: attachedDocuments } : {}),
+              harnessMode: fallbackHarnessMode,
               modelId: requestedModelId || settings.defaultModelId,
             },
           ],
