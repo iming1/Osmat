@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 旧桌面通知对应的审批或提问已失效、或目标卡片尚未挂载时，只打开对应会话，不再把焦点移到其他待处理项。
 - 修复 Windows 桌面端系统通知（Toast）与顶栏的待审批/待回复跳转链路：在 Web 与 Tauri Rust 桥接层（`notificationsBridge.ts`、`tauriNotificationBridge.ts`、`desktop_actions.rs`、`toast_activation.rs`）透传并校验 `approvalId`（保持 `deny_unknown_fields` 与长度限制）；在 `useDesktopNotificationDeepLink` 中对照当前已水合会话校验远端目标、对新会话单次刷新、切换 `workspaceOwnerId` 时清理待处理跳转并丢弃失效目标避免打开空占位会话，打开后自动聚焦对应审批/提问卡片（本地审批标记已查看键，永不自动批准）；同时在 `OsmatRemoteHeader` 仅在移动端由本机审批横幅抑制远端横幅，并同步对齐 `OsmatWelcome` 与 `shouldSuppressWelcomeUrgentBanner` 的桌面端去重逻辑。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
