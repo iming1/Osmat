@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 统一工作区文件二进制检测与截断前缀 UTF-8 解码（`workspace-fs-helpers.ts` 新增 `decodeUtf8Prefix`）：在 NUL 字节检查之外启用严格 `TextDecoder('utf-8', { fatal: true, ignoreBOM: true })` 校验，并在截断读取时裁剪末尾最多 3 字节不完整多字节 UTF-8 序列；覆盖 `isBinaryBuffer`、`readBoundedTextFile`、`workspace-ops.ts` 读写改删、`workspace-browser.ts` 预览（返回 415 `binary_file`）、`workspace-git-diff.ts` 未跟踪/重建差异与 `prompt-mention-resolver.ts` 文件提及，同时保持 `.pdf`/`.docx`/`.xlsx`/`.pptx` 文档提取优先。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
