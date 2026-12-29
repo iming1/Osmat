@@ -7,10 +7,11 @@
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ModelDescriptor } from '@osmat/protocol';
-import { parseModelMentionsFromPrompt } from '../lib/composerMentionProviders';
-import { clearAcceptedLocalDraft, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
+import { parseModelMentionsFromPrompt, stripModelMentionsFromPrompt } from '../lib/composerMentionProviders';
+import { clearSubmittedComposerText } from '../lib/composerSubmitPreflight';
 import { triggerOsmatHaptic } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
+import { writeSessionDraft } from '../utils/experienceContinuity';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
 import { handleRovingSelectionKeyDown, resolveRovingTabIndex } from '../utils/useAccessibleOverlay';
 import { computeComposerPopoverBounds, useComposerPopoverFocus } from './ComposerModelPopover';
@@ -26,9 +27,13 @@ export function resolveEffectiveCompareTargets(
   models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
 ): { modelIds: string[]; mentionedModelIds: string[]; cleanedPrompt: string } {
   const { mentionedModelIds, cleanedPrompt } = parseModelMentionsFromPrompt(composerText, models);
+  const validModelIds = models.length > 0 ? new Set(models.map((m) => m.id)) : null;
+  const activePickerIds = validModelIds
+    ? pickerModelIds.filter((id) => validModelIds.has(id.trim()))
+    : pickerModelIds;
   const seen = new Set<string>();
   const merged: string[] = [];
-  for (const id of [...pickerModelIds, ...mentionedModelIds]) {
+  for (const id of [...activePickerIds, ...mentionedModelIds]) {
     const clean = id.trim();
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
@@ -36,6 +41,47 @@ export function resolveEffectiveCompareTargets(
     if (merged.length >= MAX_COMPARE_TARGETS) break;
   }
   return { modelIds: merged, mentionedModelIds, cleanedPrompt };
+}
+
+export function resolveLocalSubmissionTargets(params: {
+  alreadyExpanded: boolean;
+  rawText: string;
+  pickerModelIds: readonly string[];
+  models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>;
+  compareTargets: { modelIds: string[]; mentionedModelIds: string[]; cleanedPrompt: string };
+}): { compareModelIds: string[]; cleanedPrompt: string; expandedPrompt?: string } {
+  if (!params.alreadyExpanded) {
+    return {
+      compareModelIds: params.compareTargets.modelIds,
+      cleanedPrompt: params.compareTargets.cleanedPrompt,
+    };
+  }
+  const expandedTargets = resolveEffectiveCompareTargets(params.pickerModelIds, params.rawText, params.models);
+  return {
+    compareModelIds: expandedTargets.modelIds,
+    cleanedPrompt: expandedTargets.cleanedPrompt,
+    expandedPrompt: expandedTargets.cleanedPrompt,
+  };
+}
+
+export function updateCompareSelectionAndDraft(params: {
+  store: Pick<OsmatProductStore, 'compareModelIds' | 'setCompareModelIds' | 'models' | 'setComposerText'>;
+  composerTextRef: MutableRefObject<string>;
+  draftScopeKey: string;
+  removeModelId?: string;
+}): void {
+  const { store, composerTextRef, draftScopeKey, removeModelId } = params;
+  const nextPickerIds = removeModelId === undefined
+    ? []
+    : (store.compareModelIds ?? []).filter((m) => m !== removeModelId);
+  store.setCompareModelIds?.(nextPickerIds);
+  const currentText = composerTextRef.current;
+  const nextText = stripModelMentionsFromPrompt(currentText, store.models, removeModelId);
+  if (nextText !== currentText) {
+    composerTextRef.current = nextText;
+    writeSessionDraft(draftScopeKey, nextText);
+    store.setComposerText(nextText);
+  }
 }
 
 export function submitLocalOrComparePrompt(params: {
@@ -61,10 +107,13 @@ export function submitLocalOrComparePrompt(params: {
   } = params;
   const onAccepted = () => {
     triggerOsmatHaptic('confirm');
-    clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, draftScopeKeyRef.current, composerTextRef);
-    if (draftScopeKeyRef.current === submittedScopeKey && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft)) {
-      store.setComposerText('');
-    }
+    clearSubmittedComposerText({
+      submittedScopeKey,
+      submittedDraft,
+      currentScopeKey: draftScopeKeyRef.current,
+      composerTextRef,
+      setComposerText: store.setComposerText,
+    });
   };
   if (compareModelIds.length >= MIN_COMPARE_TARGETS && store.sendComparePrompt) {
     void store.sendComparePrompt([...compareModelIds], {

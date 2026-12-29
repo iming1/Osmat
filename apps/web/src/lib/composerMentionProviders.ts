@@ -188,36 +188,94 @@ export function parseTypedMentionPrefix(query: string): {
   return { provider, argument };
 }
 
-export function parseModelMentionsFromPrompt(
-  text: string,
+const MODEL_MENTION_TOKEN_RE = /(^|\s)@model:([^\s]+)/gi;
+const MODEL_MENTION_TRAILING_PUNCT_RE = /^(.*?)([,.;:!?)\]}，。；：！？]+)$/;
+
+function buildModelMentionLookup(
   models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
-): { mentionedModelIds: string[]; cleanedPrompt: string } {
-  if (!text.includes('@model:') && !text.includes('@MODEL:')) {
-    return { mentionedModelIds: [], cleanedPrompt: text };
-  }
+): { byId: Map<string, string>; byName: Map<string, string> } {
   const byId = new Map<string, string>();
   const byName = new Map<string, string>();
   for (const m of models) {
     byId.set(m.id.toLowerCase(), m.id);
     if (m.displayName) byName.set(m.displayName.toLowerCase(), m.id);
   }
+  return { byId, byName };
+}
+
+function resolveModelMentionToken(
+  rawToken: string,
+  byId: ReadonlyMap<string, string>,
+  byName: ReadonlyMap<string, string>,
+  allowCatalogFallback: boolean,
+): { resolved: string; trailing: string } | null {
+  const token = rawToken.trim();
+  if (!token) return null;
+  const lower = token.toLowerCase();
+  const exact = byId.get(lower) ?? byName.get(lower);
+  if (exact) return { resolved: exact, trailing: '' };
+  const punctMatch = MODEL_MENTION_TRAILING_PUNCT_RE.exec(token);
+  if (punctMatch?.[1]) {
+    const core = punctMatch[1];
+    const coreLower = core.toLowerCase();
+    const resolved = byId.get(coreLower) ?? byName.get(coreLower) ?? (allowCatalogFallback ? core : undefined);
+    if (resolved) return { resolved, trailing: punctMatch[2] ?? '' };
+  }
+  if (allowCatalogFallback) return { resolved: token, trailing: '' };
+  return null;
+}
+
+function formatStrippedMentionGap(prefix: string, trailing: string): string {
+  if (!trailing) return prefix;
+  return /^[ \t]+$/.test(prefix) ? trailing : `${prefix}${trailing}`;
+}
+
+function normalizeMentionStrippedText(text: string): string {
+  return text.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').trim();
+}
+
+export function parseModelMentionsFromPrompt(
+  text: string,
+  models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
+): { mentionedModelIds: string[]; cleanedPrompt: string } {
+  if (!/@model:/i.test(text)) {
+    return { mentionedModelIds: [], cleanedPrompt: text };
+  }
+  const { byId, byName } = buildModelMentionLookup(models);
   const seen = new Set<string>();
   const mentionedModelIds: string[] = [];
-  const cleaned = text.replace(/(^|\s)@model:([^\s]+)/gi, (full, prefix: string, rawToken: string) => {
-    const token = rawToken.trim();
-    const lower = token.toLowerCase();
-    const resolved = byId.get(lower) ?? byName.get(lower) ?? (models.length === 0 ? token : undefined);
-    if (!resolved) return full;
-    if (!seen.has(resolved) && mentionedModelIds.length < 4) {
-      seen.add(resolved);
-      mentionedModelIds.push(resolved);
+  const cleaned = text.replace(MODEL_MENTION_TOKEN_RE, (full, prefix: string, rawToken: string) => {
+    const match = resolveModelMentionToken(rawToken, byId, byName, models.length === 0);
+    if (!match) return full;
+    if (!seen.has(match.resolved) && mentionedModelIds.length < 4) {
+      seen.add(match.resolved);
+      mentionedModelIds.push(match.resolved);
     }
-    return prefix;
+    return formatStrippedMentionGap(prefix, match.trailing);
   });
   return {
     mentionedModelIds,
-    cleanedPrompt: mentionedModelIds.length > 0 ? cleaned.replace(/[ \t]{2,}/g, ' ').trim() : text,
+    cleanedPrompt: mentionedModelIds.length > 0 ? normalizeMentionStrippedText(cleaned) : text,
   };
+}
+
+export function stripModelMentionsFromPrompt(
+  text: string,
+  models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
+  targetModelId?: string,
+): string {
+  if (!/@model:/i.test(text)) return text;
+  const { byId, byName } = buildModelMentionLookup(models);
+  const targetLower = targetModelId?.trim().toLowerCase();
+  let changed = false;
+  const cleaned = text.replace(MODEL_MENTION_TOKEN_RE, (full, prefix: string, rawToken: string) => {
+    const match = resolveModelMentionToken(rawToken, byId, byName, models.length === 0);
+    if (!match) return full;
+    if (targetLower !== undefined && match.resolved.toLowerCase() !== targetLower) return full;
+    changed = true;
+    return formatStrippedMentionGap(prefix, match.trailing);
+  });
+  return changed ? normalizeMentionStrippedText(cleaned) : text;
 }
 
 export function buildTypedArgumentMentionItem(
