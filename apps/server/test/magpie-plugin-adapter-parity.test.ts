@@ -354,6 +354,13 @@ export function runMagpiePluginAdapterParitySuite(
       const dashDisabled = await fetch(`${url}/v1/plugins/magpie/dashboard?window=24h`);
       expect(dashDisabled.status).toBe(403);
       expect(((await dashDisabled.json()) as { code: string }).code).toBe('MAGPIE_PLUGIN_DISABLED');
+      const disabledProbe = await fetch(`${url}/v1/plugins/magpie/probe`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ baseUrl: 'https://draft.example.com', reusePrimaryEndpoint: true }),
+      });
+      expect(disabledProbe.status).toBe(403);
+      expect(await disabledProbe.json()).toMatchObject({ code: 'MAGPIE_PLUGIN_DISABLED' });
       expect(outboundUrls).toEqual([]);
     });
 

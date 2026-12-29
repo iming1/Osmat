@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Magpie 停用后，要求复用主端点的探测请求即使同时传入草稿地址，也在调用适配器前统一返回 403。内置和官方适配器均不发起上游请求。
 - 统一 Magpie 服务端路由守卫至 `handleMagpiePluginRoute`：为 `MagpiePluginRouteContext` 增加可选的 `probeTransport` 与 `modelsTransport` 钩子，使官方 ACP 适配器直接复用单一错误映射、过期实例（404/409）、插件禁用（403）、源绑定（409 `MAGPIE_ORIGIN_CHANGED`）与探测同源凭据隔离逻辑；修复内置探测路由将 `readJsonBody` 置于 `try` 之外及 409 响应缺少 `heldKey`/`message` 的分叉，并补充双适配器一致性回归测试。
 
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。

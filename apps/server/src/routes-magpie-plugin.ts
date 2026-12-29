@@ -198,7 +198,7 @@ export async function handleMagpiePluginRoute(
       if (!ensureCurrentStore(res, ctx)) return true;
       const rawCfg = ctx.magpiePluginStore.getRawConfig();
       const rawDraftBase = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : undefined;
-      if (!rawCfg.enabled && !rawDraftBase) {
+      if (!rawCfg.enabled && (body.reusePrimaryEndpoint === true || !rawDraftBase)) {
         sendJson(res, 403, {
           ok: false,
           code: 'MAGPIE_PLUGIN_DISABLED',
