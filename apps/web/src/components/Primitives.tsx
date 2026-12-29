@@ -113,7 +113,7 @@ export function SegmentedControl<T extends string>({
     }
   };
 
-  const isScrollable = scrollable ?? (!wrapOnMobile && options.length >= 4);
+  const isScrollable = scrollable ?? options.length >= 4;
   return (
     <div
       role={isTabMode ? 'tablist' : 'radiogroup'}

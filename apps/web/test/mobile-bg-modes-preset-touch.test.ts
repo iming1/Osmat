@@ -2,12 +2,13 @@
  * Mobile Background Studio Mode Wrap, Preset ARIA Semantics & Coarse Help Target Tests
  * (`mobile-bg-modes-preset-touch.test.ts`).
  * Covers:
- * 1. `SegmentedControl` opt-in `wrapOnMobile` class toggling (`.is-mobile-wrap` without `.is-scrollable`),
- *    leaving default 4+ option callers on `.is-scrollable` and preserving keyboard navigation.
+ * 1. `SegmentedControl` opt-in `wrapOnMobile` class toggling (`.is-mobile-wrap` alongside `.is-scrollable`
+ *    for 4+ options so >520px compact desktop keeps horizontal scroll fallback), leaving other callers unchanged
+ *    and preserving keyboard navigation.
  * 2. `SettingsBackgroundSheet` 5-option BackgroundMode switcher enabling `wrapOnMobile` and
  *    6 `.bg-preset-card` buttons exposing dynamic `aria-pressed` selection state.
- * 3. `remote-modals.css` `@media (max-width: 520px)` wrap rules and `.ht-detail-help-trigger`
- *    `position: relative` + `@media (pointer: coarse)` `::after` 44px touch-target expansion.
+ * 3. `remote-modals.css` `@media (max-width: 520px)` wrap rules overriding overflow/flex/min-width and
+ *    `.ht-detail-help-trigger` `position: relative` + `@media (pointer: coarse)` `::after` 44px touch-target expansion.
  * Author: Tanner
  */
 import { readFileSync } from 'node:fs';
@@ -63,7 +64,7 @@ describe('SegmentedControl wrapOnMobile & keyboard navigation', () => {
     { value: 'media' as const, label: 'Photo / Video' },
   ];
 
-  it('toggles .is-mobile-wrap without .is-scrollable when wrapOnMobile is enabled, leaving default callers unchanged', () => {
+  it('keeps .is-scrollable alongside .is-mobile-wrap for 4+ options when wrapOnMobile is enabled, leaving default callers unchanged', () => {
     const wrappedHtml = renderToStaticMarkup(
       createElement(SegmentedControl<BackgroundMode>, {
         ariaLabel: 'Background',
@@ -73,8 +74,20 @@ describe('SegmentedControl wrapOnMobile & keyboard navigation', () => {
         onChange: () => {},
       }),
     );
-    expect(wrappedHtml).toMatch(/class="[^"]*\bht-seg-track\b[^"]*\bis-mobile-wrap\b[^"]*"/);
-    expect(wrappedHtml).not.toMatch(/class="[^"]*\bis-scrollable\b[^"]*"/);
+    expect(wrappedHtml).toMatch(/class="[^"]*\bht-seg-track\b[^"]*\bis-scrollable\b[^"]*\bis-mobile-wrap\b[^"]*"/);
+
+    const explicitNonScrollHtml = renderToStaticMarkup(
+      createElement(SegmentedControl<BackgroundMode>, {
+        ariaLabel: 'Explicit Non Scroll',
+        options: fiveModes,
+        value: 'preset',
+        scrollable: false,
+        wrapOnMobile: true,
+        onChange: () => {},
+      }),
+    );
+    expect(explicitNonScrollHtml).toMatch(/class="[^"]*\bht-seg-track\b[^"]*\bis-mobile-wrap\b[^"]*"/);
+    expect(explicitNonScrollHtml).not.toMatch(/class="[^"]*\bis-scrollable\b[^"]*"/);
 
     const defaultHtml = renderToStaticMarkup(
       createElement(SegmentedControl<BackgroundMode>, {
@@ -178,11 +191,11 @@ describe('SettingsBackgroundSheet preset aria-pressed and mobile wrap wiring', (
       );
 
     const html = renderSheetHtml('en');
-    // 5-option background mode track has .is-mobile-wrap and not .is-scrollable
+    // 5-option background mode track keeps .is-scrollable (>520px fallback) alongside .is-mobile-wrap
     const tracks = [...html.matchAll(/<div[^>]*role="radiogroup"[^>]*>/g)].map((m) => m[0]);
     const wrappedTracks = tracks.filter((tag) => tag.includes('is-mobile-wrap'));
     expect(wrappedTracks).toHaveLength(1);
-    expect(wrappedTracks[0]).not.toContain('is-scrollable');
+    expect(wrappedTracks[0]).toContain('is-scrollable');
 
     // All 6 gradient preset cards expose aria-pressed with exactly 1 true and 5 false
     const presetButtons = [...html.matchAll(/<button[^>]*class="bg-preset-card[^"]*"[^>]*>/g)].map((m) => m[0]);
@@ -226,17 +239,21 @@ describe('remote-modals.css mobile wrap and coarse-pointer help trigger rules', 
     expect(coarseHelpMatch![0]).toContain('height: var(--osmat-target-coarse)');
     expect(coarseHelpMatch![0]).not.toContain('!important');
 
-    // @media (max-width: 520px) wraps .ht-seg-track.is-mobile-wrap without overflow clipping
+    // @media (max-width: 520px) overrides .is-scrollable overflow/flex/min-width to wrap cleanly
     const wrapMediaMatch = css.match(
       /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.ht-seg-track\.is-mobile-wrap\s*\{[^}]*\}[\s\S]*?\.ht-seg-track\.is-mobile-wrap\s+\.ht-seg-btn\s*\{[^}]*\}[\s\S]*?\}/,
     );
     expect(wrapMediaMatch).not.toBeNull();
     expect(wrapMediaMatch![0]).toContain('flex-wrap: wrap;');
-    expect(wrapMediaMatch![0]).toContain('overflow-x: visible;');
+    expect(wrapMediaMatch![0]).toContain('overflow: visible;');
+    expect(wrapMediaMatch![0]).toContain('scroll-snap-type: none;');
+    expect(wrapMediaMatch![0]).toContain('overscroll-behavior-x: auto;');
     expect(wrapMediaMatch![0]).toContain('border-radius: 16px;');
     expect(wrapMediaMatch![0]).toContain('flex: 1 0 auto;');
+    expect(wrapMediaMatch![0]).toContain('min-width: 0;');
     expect(wrapMediaMatch![0]).toContain('min-height: 36px;');
     expect(wrapMediaMatch![0]).toContain('border-radius: 12px;');
+    expect(wrapMediaMatch![0]).toContain('scroll-snap-align: none;');
     expect(wrapMediaMatch![0]).not.toContain('!important');
   });
 });
