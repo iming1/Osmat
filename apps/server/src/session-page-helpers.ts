@@ -8,7 +8,6 @@
 import {
   indexSiblingBranches,
   projectActiveBranchEntries,
-  resolveBranchTodos,
   type BranchSiblingInfo,
   type BranchSiblingTarget,
   type PersistentChatSession,
@@ -266,7 +265,7 @@ export function buildSessionPageFromFull(
       ...full,
       entryCount: full.entries.length,
       entries: page.slice.map(cloneEntry),
-      todos: resolveBranchTodos(full.entries, full.activeLeafId, full.todos),
+      todos: full.todos.map((t) => ({ ...t })),
     },
     totalEntries: page.totalEntries,
     offset: page.offset,
