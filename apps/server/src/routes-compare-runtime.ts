@@ -415,9 +415,14 @@ export async function handleCompareRuntimeRoute(
       const isStillAuthoritative = () =>
         isRunAuthoritativeForSession(productStore, sessionId, runEpoch, runCtrl);
 
-      const remapAndPersistEntries = (rawEntries: SessionTreeEntry[], isFinal = false): void => {
+      const remapAndPersistEntries = (
+        rawEntries: SessionTreeEntry[],
+        isFinal = false,
+        finalTelemetry?: { usage?: WireTokenUsage | null; ttftMs?: number | null },
+      ): void => {
         if (!isStillAuthoritative()) return;
         const toPersist: SessionTreeEntry[] = [];
+        let lastAssistantIdx = -1;
         for (const entry of rawEntries) {
           if (entry.kind === 'user') {
             localUserEntryId ??= entry.id;
@@ -439,8 +444,19 @@ export async function handleCompareRuntimeRoute(
           };
           if (stamped.kind === 'assistant') {
             lastAssistantEntryId = stamped.id;
+            lastAssistantIdx = toPersist.length;
           }
           toPersist.push(stamped);
+        }
+        if (isFinal && lastAssistantIdx >= 0 && finalTelemetry) {
+          const target = toPersist[lastAssistantIdx]!;
+          toPersist[lastAssistantIdx] = {
+            ...target,
+            ...(finalTelemetry.usage ? { usage: finalTelemetry.usage } : {}),
+            ...(typeof finalTelemetry.ttftMs === 'number' && finalTelemetry.ttftMs > 0
+              ? { ttftMs: finalTelemetry.ttftMs }
+              : {}),
+          };
         }
         if (toPersist.length === 0) return;
         const hasAssistant = toPersist.some((e) => e.kind === 'assistant');
@@ -526,10 +542,15 @@ export async function handleCompareRuntimeRoute(
           onLoopEvent: emitTargetEvent,
         });
 
+        const normalizedUsage = normalizeUsageOrNull(loopRes.totalUsage);
+        const targetTtftMs = loopRes.ttftMs > 0 ? loopRes.ttftMs : null;
         const deltaEntries = loopRes.entries.length > priorCount
           ? loopRes.entries.slice(priorCount)
           : loopRes.entries;
-        remapAndPersistEntries(deltaEntries, true);
+        remapAndPersistEntries(deltaEntries, true, {
+          usage: normalizedUsage,
+          ttftMs: targetTtftMs,
+        });
 
         const aborted = runSignal.aborted;
         const errCode = !loopRes.ok && !aborted
@@ -572,8 +593,8 @@ export async function handleCompareRuntimeRoute(
           ...(errCode ? { errorCode: errCode } : {}),
           ...(loopRes.errorMessage ? { errorMessage: loopRes.errorMessage } : {}),
           durationMs: Date.now() - startedAtMs,
-          ttftMs: loopRes.ttftMs > 0 ? loopRes.ttftMs : null,
-          usage: normalizeUsageOrNull(loopRes.totalUsage),
+          ttftMs: targetTtftMs,
+          usage: normalizedUsage,
         });
       } catch (err) {
         const aborted = runSignal.aborted || err instanceof PreLoopAbortError;

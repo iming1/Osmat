@@ -87,7 +87,10 @@ function isValidRate(value: unknown): value is number {
 
 export function resolveTotalPromptTokens(usage: WireTokenUsage | undefined): number {
   if (!usage) return 0;
-  return safeNonNegativeTokenCount(usage.totalInputTokens ?? usage.inputTokens);
+  const totalInput = safeNonNegativeTokenCount(usage.totalInputTokens);
+  if (totalInput > 0) return totalInput;
+  const cacheInput = safeNonNegativeTokenCount(usage.cacheInputTokens);
+  return cacheInput > 0 ? cacheInput : safeNonNegativeTokenCount(usage.inputTokens);
 }
 
 /**

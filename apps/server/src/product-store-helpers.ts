@@ -129,6 +129,7 @@ export function cloneEntry(entry: SessionTreeEntry): SessionTreeEntry {
     ...entry,
     ...(entry.toolInput ? { toolInput: { ...entry.toolInput } } : {}),
     ...(entry.diffStat ? { diffStat: { ...entry.diffStat } } : {}),
+    ...(entry.usage ? { usage: { ...entry.usage } } : {}),
     ...(entry.compaction
       ? {
           compaction: {

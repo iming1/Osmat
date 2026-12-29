@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复本机用量统计实时更新、多模型对比计费与提示词 Token 口径一致性：在 `ephemeralStores` 为本机用量新增 `useSyncExternalStore` 订阅（`subscribeLocalUsage`、`useSessionRunUsage`、`useLocalUsageAggregate`）并追踪未上报轮次；`compareRunActions` 在 `compare_target_done` 到达时按模型目录解析定价并记入本机用量；`@osmat/protocol` 与服务端 `routes-compare-runtime` 在助手条目可选持久化 `usage` 与 `ttftMs` 供历史对比卡片 `MultiModelCompareGroup` 回显；`SettingsUsagePanel` 与 `ComposerContextRing` 接入响应式订阅，设置页拆分“当前会话”与“工作区累计”内存统计并将 `reported === false` 的轮次诚实显示为 `未提供` / `Unavailable`；统一 `usageCost.ts` 的 `resolveTotalPromptTokens` 在缺省 `totalInputTokens` 时优先回退 `cacheInputTokens`。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
