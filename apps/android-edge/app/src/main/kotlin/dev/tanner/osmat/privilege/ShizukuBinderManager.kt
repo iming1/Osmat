@@ -426,7 +426,10 @@ class ShizukuBinderManager(
                     }
                     lastErrorText = null
                     refreshState()
-                    deferred.complete(iface)
+                    val stillBound = synchronized(stateLock) {
+                        boundService === iface && activeConnection === this
+                    }
+                    deferred.complete(if (stillBound) iface else null)
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
@@ -464,14 +467,15 @@ class ShizukuBinderManager(
                 return@withLock null
             }
 
+            var timedOut = true
             val resolved = try {
-                withTimeoutOrNull(timeoutMs) { deferred.await() }
+                withTimeoutOrNull(timeoutMs) { deferred.await().also { timedOut = false } }
             } catch (e: CancellationException) {
                 clearIfPending(deferred)
                 runCatching { probe.unbindUserService(serviceArgs, connection, true) }
                 throw e
             }
-            if (resolved == null) {
+            if (timedOut) {
                 clearIfPending(deferred)
                 runCatching { probe.unbindUserService(serviceArgs, connection, true) }
                 lastErrorText = "Timed out binding Shizuku UserService (${timeoutMs}ms)."
