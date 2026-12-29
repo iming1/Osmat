@@ -11,6 +11,7 @@ import type { PersistentChatSession, SessionTreeEntry } from '@osmat/protocol';
 import { I18nProvider } from '../src/i18n/messages';
 import { fetchProductBootstrap } from '../src/state/productApiClient';
 import { createBranchSwitcher } from '../src/state/productBranchSwitcher';
+import { settlePostRunSession } from '../src/state/productRunReconciliation';
 import {
   DEFAULT_SESSION_PAGE_LIMIT,
   fetchProductSessionPage,
@@ -539,5 +540,194 @@ describe('tail-first session pagination client and store hydration', () => {
       ),
     );
     expect(loadingHtml).toContain('正在加载更早消息…');
+  });
+
+  it('resets pagination state after settlePostRunSession syncs full 252-entry history on a tail-100 session and keeps e-000..e-251 order', async () => {
+    await connectServerHub();
+    const makePaddedEntries = (count: number): SessionTreeEntry[] =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `e-${String(idx).padStart(3, '0')}`,
+        parentId: idx === 0 ? null : `e-${String(idx - 1).padStart(3, '0')}`,
+        timestamp: new Date(Date.UTC(2026, 11, 27, 0, 0, idx)).toISOString(),
+        kind: idx % 2 === 0 ? 'user' : 'assistant',
+        harnessMode: 'pi-sovereign',
+        content: `entry ${idx}`,
+      }));
+
+    const preRunEntries = makePaddedEntries(250);
+    const postRunEntries = makePaddedEntries(252);
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1:4390');
+      requestedUrls.push(`${url.pathname}${url.search}`);
+      const isTail = url.searchParams.get('tail') === '1';
+      if (isTail) {
+        const limit = Number.parseInt(url.searchParams.get('limit') ?? '100', 10);
+        const start = Math.max(0, preRunEntries.length - limit);
+        return Response.json({
+          ok: true,
+          session: makeSession('sess-post-run', preRunEntries.slice(start), preRunEntries.at(-1)!.id),
+          totalEntries: preRunEntries.length,
+          offset: start,
+          limit,
+          hasMore: start > 0,
+        });
+      }
+      if (url.searchParams.has('offset')) {
+        const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
+        const limit = Number.parseInt(url.searchParams.get('limit') ?? '100', 10);
+        return Response.json({
+          ok: true,
+          session: makeSession('sess-post-run', postRunEntries.slice(offset, offset + limit), postRunEntries.at(-1)!.id),
+          totalEntries: postRunEntries.length,
+          offset,
+          limit,
+          hasMore: offset > 0,
+        });
+      }
+      return Response.json({
+        ok: true,
+        session: makeSession('sess-post-run', postRunEntries, postRunEntries.at(-1)!.id),
+      });
+    }));
+
+    let sessions: PersistentChatSession[] = [makeSession('sess-post-run', [], preRunEntries.at(-1)!.id)];
+    const sessionsRef = { current: sessions };
+    const setSessions = (next: PersistentChatSession[] | ((prev: PersistentChatSession[]) => PersistentChatSession[])) => {
+      sessions = typeof next === 'function' ? next(sessions) : next;
+      sessionsRef.current = sessions;
+    };
+    const activeSessionIdRef = { current: 'sess-post-run' };
+    const selectSessionSeqRef = { current: 0 };
+    const gatewayScopeSeqRef = { current: 0 };
+    const deletedSessionIdsRef = { current: new Set<string>() };
+    const streamingRunRef = { current: null as ActiveStreamingRun | null };
+    const setHistory = vi.fn();
+
+    const { render } = mountPaginationHook({
+      sessionsRef,
+      setSessions,
+      activeSessionIdRef,
+      selectSessionSeqRef,
+      gatewayScopeSeqRef,
+      deletedSessionIdsRef,
+      streamingRunRef,
+      getLiveEntries: () => [],
+      setHistory,
+    });
+
+    await render().loadHistory('sess-post-run');
+    expect(sessions[0]!.entries).toHaveLength(100);
+    expect(render().paginationBySession['sess-post-run']).toMatchObject({
+      totalEntries: 250,
+      loadedOffset: 150,
+      hasMoreOlder: true,
+      loadingOlder: false,
+    });
+
+    const runEpochRef = { current: 1 };
+    const userEntry = postRunEntries[250]!;
+    await settlePostRunSession({
+      connectionMode: 'server-hub',
+      sessionId: 'sess-post-run',
+      myEpoch: 1,
+      runEpochRef,
+      deletedSessionIdsRef,
+      liveEntries: postRunEntries.slice(250),
+      accTodos: undefined,
+      autoTitle: 'Session sess-post-run',
+      mutatedStateTools: false,
+      sawRunError: false,
+      userEntry,
+      adoptedUserEntryId: userEntry.id,
+      preRunEntryIds: new Set(preRunEntries.map((e) => e.id)),
+      runAgentId: 'osmat',
+      setSessions,
+      markSessionHistoryComplete: render().markSessionHistoryComplete,
+      refreshAgentHub: vi.fn(async () => {}),
+      refreshBootstrap: vi.fn(async () => ({})),
+    });
+
+    expect(render().paginationBySession['sess-post-run']).toEqual({
+      totalEntries: 252,
+      loadedOffset: 0,
+      hasMoreOlder: false,
+      loadingOlder: false,
+    });
+    expect(sessions[0]!.entries.map((e) => e.id)).toEqual(postRunEntries.map((e) => e.id));
+
+    const fetchCountBeforeOlder = requestedUrls.length;
+    expect(await render().loadOlderHistory('sess-post-run')).toBe(false);
+    expect(requestedUrls).toHaveLength(fetchCountBeforeOlder);
+    expect(sessions[0]!.entries.map((e) => e.id)).toEqual(postRunEntries.map((e) => e.id));
+  });
+
+  it('defensively prevents prependOlderSessionEntries and loadOlderHistory from hoisting duplicate middle slices', async () => {
+    await connectServerHub();
+    const all252: SessionTreeEntry[] = Array.from({ length: 252 }, (_, idx) => ({
+      id: `e-${String(idx).padStart(3, '0')}`,
+      parentId: idx === 0 ? null : `e-${String(idx - 1).padStart(3, '0')}`,
+      timestamp: new Date(Date.UTC(2026, 11, 27, 0, 0, idx)).toISOString(),
+      kind: idx % 2 === 0 ? 'user' : 'assistant',
+      harnessMode: 'pi-sovereign',
+      content: `entry ${idx}`,
+    }));
+
+    const guarded = prependOlderSessionEntries(all252.slice(50, 150), all252);
+    expect(guarded.map((e) => e.id)).toEqual(all252.map((e) => e.id));
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1:4390');
+      if (url.searchParams.get('tail') === '1') {
+        return Response.json({
+          ok: true,
+          session: makeSession('sess-stale', all252.slice(150, 250), all252[249]!.id),
+          totalEntries: 250,
+          offset: 150,
+          limit: 100,
+          hasMore: true,
+        });
+      }
+      return Response.json({
+        ok: true,
+        session: makeSession('sess-stale', all252.slice(50, 150), all252.at(-1)!.id),
+        totalEntries: 252,
+        offset: 50,
+        limit: 100,
+        hasMore: true,
+      });
+    }));
+
+    let sessions: PersistentChatSession[] = [makeSession('sess-stale', [], all252[249]!.id)];
+    const sessionsRef = { current: sessions };
+    const setSessions = (next: PersistentChatSession[] | ((prev: PersistentChatSession[]) => PersistentChatSession[])) => {
+      sessions = typeof next === 'function' ? next(sessions) : next;
+      sessionsRef.current = sessions;
+    };
+    const { render } = mountPaginationHook({
+      sessionsRef,
+      setSessions,
+      activeSessionIdRef: { current: 'sess-stale' },
+      selectSessionSeqRef: { current: 0 },
+      gatewayScopeSeqRef: { current: 0 },
+      deletedSessionIdsRef: { current: new Set<string>() },
+      streamingRunRef: { current: null },
+      getLiveEntries: () => [],
+      setHistory: vi.fn(),
+    });
+
+    await render().loadHistory('sess-stale');
+    // Simulate stale pagination state where full 252 entries replaced session without resetting pagination.
+    setSessions([makeSession('sess-stale', all252, all252.at(-1)!.id)]);
+
+    expect(await render().loadOlderHistory('sess-stale')).toBe(false);
+    expect(sessions[0]!.entries.map((e) => e.id)).toEqual(all252.map((e) => e.id));
+    expect(render().paginationBySession['sess-stale']).toMatchObject({
+      totalEntries: 252,
+      loadedOffset: 0,
+      hasMoreOlder: false,
+      loadingOlder: false,
+    });
   });
 });
