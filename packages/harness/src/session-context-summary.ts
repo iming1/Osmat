@@ -323,21 +323,26 @@ export function resolveActiveBranchContextBuckets(
 
   if (trailingEdits) {
     const snapshotEntriesById = new Map<string, SessionTreeEntry>();
+    let snapshotEdits: Map<string, ContextEditPayload> | null = null;
     for (let i = 0; i <= snapshotIdx; i += 1) {
       const entry = entries[i]!;
       snapshotEntriesById.set(entry.id, entry);
+      if (entry.kind === 'context_edit' && entry.contextEdit) {
+        if (!snapshotEdits) snapshotEdits = new Map();
+        snapshotEdits.set(entry.contextEdit.targetEntryId, entry.contextEdit);
+      }
     }
     for (const targetId of trailingEdits.keys()) {
       const target = snapshotEntriesById.get(targetId);
       if (!target || target.kind === 'context_edit' || target.kind === 'compaction') continue;
-      const before = estimateSessionEntryTokens(target);
+      const before = estimateActiveEntry(target, snapshotEdits);
       const after = estimateActiveEntry(target, trailingEdits);
-      const delta = Math.max(0, before - after);
-      if (delta <= 0) continue;
+      const diff = after - before;
+      if (diff === 0) continue;
       if (target.kind === 'tool_call' || target.kind === 'tool_result') {
-        toolsTokens = Math.max(0, toolsTokens - delta);
+        toolsTokens = Math.max(0, toolsTokens + diff);
       } else if (target.kind === 'user' || target.kind === 'assistant') {
-        messagesTokens = Math.max(0, messagesTokens - delta);
+        messagesTokens = Math.max(0, messagesTokens + diff);
       }
     }
   }

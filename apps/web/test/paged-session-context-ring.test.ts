@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompactionPayload, PersistentChatSession, SessionContextSummary, SessionTreeEntry } from '@osmat/protocol';
-import { computeActiveBranchContextSummary } from '@osmat/harness';
+import { computeActiveBranchContextSummary, resolveActiveBranchContextBuckets } from '@osmat/harness';
 import { computeContextUsageBreakdown } from '../src/components/ComposerContextRing';
 import { fetchProductBootstrap } from '../src/state/productApiClient';
 import {
@@ -450,5 +450,101 @@ describe('ComposerContextRing tail-paged contextSummary & compaction regressions
     })));
     const legacy = await fetchProductSessionPage('sess-legacy', { branch: 'active', tail: true, limit: 100 });
     expect(legacy?.contextSummary).toBeUndefined();
+  });
+
+  it('matches full-session totals when the same entry is edited both before and after snapshotLeafId', () => {
+    const prompt = { compiledTotal: 0, systemPromptTokens: 0, effectiveMemoryTokens: 0 };
+
+    // 1. Exact P2 repro: old user (100) + target user (100), folded before snapshot (saved 80 -> base 120),
+    //    then omitted after snapshot -> must be 100 (not 20).
+    const baseEntries: SessionTreeEntry[] = [
+      mkEntry('u-old', null, 'user', 'Old prompt', { tokenEstimate: 100 }),
+      mkEntry('u-target', 'u-old', 'user', 'Target prompt', { tokenEstimate: 100 }),
+      mkEntry('edit-1', 'u-target', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-target', action: 'fold', savedTokens: 80 },
+      }),
+    ];
+    const snapshotSummary = computeActiveBranchContextSummary(baseEntries);
+    expect(snapshotSummary).toEqual({
+      entryCount: 3,
+      snapshotLeafId: 'edit-1',
+      messagesTokens: 120,
+      toolsTokens: 0,
+    });
+
+    const fullAfterOmit: SessionTreeEntry[] = [
+      ...baseEntries,
+      mkEntry('edit-2', 'edit-1', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-target', action: 'omit', savedTokens: 100 },
+      }),
+    ];
+    const pagedAfterOmit = fullAfterOmit.slice(1); // u-old precedes loaded tail window
+
+    const fullBuckets = resolveActiveBranchContextBuckets(fullAfterOmit, prompt);
+    const pagedBuckets = resolveActiveBranchContextBuckets(pagedAfterOmit, prompt, {
+      hasMoreOlder: true,
+      contextSummary: snapshotSummary,
+    });
+    expect(fullBuckets.messagesTokens).toBe(100);
+    expect(pagedBuckets).toEqual(fullBuckets);
+
+    const fullRing = computeContextUsageBreakdown(
+      makeStore({ activeSession: makeSession('sess-double-edit', fullAfterOmit, 'edit-2') }),
+      '',
+    );
+    const pagedRing = computeContextUsageBreakdown(
+      makeStore({
+        activeSession: makeSession('sess-double-edit', pagedAfterOmit, 'edit-2'),
+        activeSessionPagination: {
+          totalEntries: 3,
+          loadedOffset: 1,
+          hasMoreOlder: true,
+          loadingOlder: false,
+          contextSummary: snapshotSummary,
+        },
+      }),
+      '',
+    );
+    expect(pagedRing.usedTokens).toBe(fullRing.usedTokens);
+    expect(pagedRing.segments).toEqual(fullRing.segments);
+
+    // 2. Tool result folded -> omitted, folded -> deeper fold, and omitted -> folded across snapshot boundary.
+    const scenarios: Array<{
+      firstEdit: NonNullable<SessionTreeEntry['contextEdit']>;
+      secondEdit: NonNullable<SessionTreeEntry['contextEdit']>;
+    }> = [
+      {
+        firstEdit: { targetEntryId: 't-target', action: 'fold', savedTokens: 600 },
+        secondEdit: { targetEntryId: 't-target', action: 'omit', savedTokens: 1_000 },
+      },
+      {
+        firstEdit: { targetEntryId: 't-target', action: 'fold', savedTokens: 200 },
+        secondEdit: { targetEntryId: 't-target', action: 'fold', savedTokens: 700 },
+      },
+      {
+        firstEdit: { targetEntryId: 't-target', action: 'omit', savedTokens: 1_000 },
+        secondEdit: { targetEntryId: 't-target', action: 'fold', foldedSummary: 'short summary', savedTokens: 900 },
+      },
+    ];
+
+    for (const { firstEdit, secondEdit } of scenarios) {
+      const snapEntries: SessionTreeEntry[] = [
+        mkEntry('t-old', null, 'tool_result', 'old tool output', { toolName: 'exec_shell', tokenEstimate: 500 }),
+        mkEntry('t-target', 't-old', 'tool_result', 'target tool output', { toolName: 'exec_shell', tokenEstimate: 1_000 }),
+        mkEntry('e-snap', 't-target', 'context_edit', '', { contextEdit: firstEdit }),
+      ];
+      const summaryAtSnap = computeActiveBranchContextSummary(snapEntries);
+      const fullEntries: SessionTreeEntry[] = [
+        ...snapEntries,
+        mkEntry('e-post', 'e-snap', 'context_edit', '', { contextEdit: secondEdit }),
+      ];
+      const pagedEntries = fullEntries.slice(1);
+      expect(
+        resolveActiveBranchContextBuckets(pagedEntries, prompt, {
+          hasMoreOlder: true,
+          contextSummary: summaryAtSnap,
+        }),
+      ).toEqual(resolveActiveBranchContextBuckets(fullEntries, prompt));
+    }
   });
 });
