@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `LocalOsmatRunnerDirectClient.enrichRemoteRunnerHelloResponse` 在拉取实时快照期间本机执行器完成绑定或切换 `deviceId` 时未复检 `live.runnerId` 导致响应覆写 `runner_id`、混入新旧工作区/候选会话或在云端非 2xx 错误下伪造 `ok: true` 的问题：在 `fetchLiveSnapshot` 返回后复验 `live.runnerId.trim() === cleanRunnerId`，不一致时直接回退未合并的云端响应 `{ status: cloudStatus, body: cloudBody }`，并补充行为回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

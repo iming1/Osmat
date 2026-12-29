@@ -561,7 +561,7 @@ export class LocalOsmatRunnerDirectClient {
       return { status: cloudStatus, body: cloudBody };
     }
     const live = await this.fetchLiveSnapshot(status);
-    if (!live) return { status: cloudStatus, body: cloudBody };
+    if (!live || live.runnerId.trim() !== cleanRunnerId) return { status: cloudStatus, body: cloudBody };
 
     const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
     const cloudHello = cloudOk ? (asObj(cloudBody.hello) ?? {}) : {};
