@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复云端网关故障（`unavailable` / `pending`）期间本机直连（`localDirect`）会话因无游标降级围栏卡在 `running` 的问题：`retainMissingSessions` 额外返回新鲜的 `localDirectSessionKeys` 并经 `applyRetainedSnapshot`、`useAgentHubStore` 与 `stabilizeSessions` 透传至 `reconcileSessionSnapshot`（新增可选 `allowCursorlessDowngrade` 参数），允许非保留的本机直连快照在满足同端客户端时钟围栏时从 `running` 收敛为 `idle` 并清除过期云端 `bindingCursor`，同时保持纯云端与离线保留会话的游标围栏不变，并在网关恢复后重新打标正数 `bindingCursor`。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
