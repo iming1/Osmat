@@ -187,6 +187,104 @@ describe('dual-track filterConversations & resolveCrossSessionSearchScope', () =
     }
   });
 
+  it('merges untagged-platform Windows UNC case variants through sidebar model while keeping POSIX double-slash paths case-sensitive', () => {
+    const { items: remoteItems } = buildAgentHubSidebarModel({
+      runners: [{
+        id: 'remote',
+        online: true,
+        hostGeneration: 'g1',
+        remoteFsSupported: false,
+        workspaces: ['ws-unc-upper'],
+        workspaceLabels: { 'ws-unc-upper': '\\\\Server\\Share\\Repo' },
+        candidates: [
+          {
+            workspacePath: '\\\\server\\share\\repo',
+            provider: 'codex',
+            providerSessionId: 'cand-unc-lower',
+            title: 'UNC Lower Candidate',
+          },
+          {
+            workspacePath: '//PosixHost/Share/Repo',
+            provider: 'codex',
+            providerSessionId: 'cand-posix-upper',
+            title: 'POSIX Double Slash Upper',
+          },
+          {
+            workspacePath: '//posixhost/share/repo',
+            provider: 'codex',
+            providerSessionId: 'cand-posix-lower',
+            title: 'POSIX Double Slash Lower',
+          },
+        ],
+      }],
+      sessions: [{
+        runnerId: 'remote',
+        hubSessionId: 'bound-unc-upper',
+        agent: 'codex',
+        title: 'UNC Upper Bound',
+        workspacePath: 'ws-unc-upper',
+        online: true,
+        executionState: 'idle',
+        controlConnected: false,
+        hostGeneration: 'g1',
+      }],
+      selectedRunnerId: 'all',
+      selectedAgentId: 'all',
+      searchQuery: '',
+      pendingCountForSession: () => 0,
+    });
+
+    const merged = combineConversations(
+      [
+        makeLocalSession({
+          sessionId: 'loc-unc',
+          title: 'Local UNC Session',
+          workspacePath: '\\\\server\\share\\repo',
+          workspaceLabel: 'repo',
+          agentId: 'osmat',
+        }),
+      ],
+      remoteItems,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+
+    const allFiltered = filterConversations(merged, 'all', 'all', '', true, 'all', 'win32');
+    expect(allFiltered.workspaceOptions.map((opt) => ({
+      id: opt.id,
+      count: opt.count,
+      displayPath: opt.displayPath,
+    }))).toEqual([
+      { id: 'all', count: 5, displayPath: undefined },
+      { id: '//server/share/repo', count: 3, displayPath: '//Server/Share/Repo' },
+      { id: '//posixhost/share/repo', count: 1, displayPath: '//posixhost/share/repo' },
+      { id: '//PosixHost/Share/Repo', count: 1, displayPath: '//PosixHost/Share/Repo' },
+    ]);
+
+    const uncFiltered = filterConversations(merged, 'all', 'all', '', true, '//server/share/repo', 'win32');
+    expect(uncFiltered.items.map((item) => item.key).sort()).toEqual([
+      'bound:remote:bound-unc-upper',
+      'cand:remote:cand-unc-lower',
+      'local:loc-unc',
+    ]);
+    const uncSearchScope = resolveCrossSessionSearchScope({
+      device: 'all',
+      selectedAgentId: 'all',
+      selectedWorkspaceKey: '//server/share/repo',
+      hostPlatform: 'win32',
+      tabPool: merged,
+    });
+    expect(uncSearchScope.enabled).toBe(true);
+    expect([...(uncSearchScope.allowedSessionIds ?? [])]).toEqual(['loc-unc']);
+
+    const posixUpperFiltered = filterConversations(merged, 'all', 'all', '', true, '//PosixHost/Share/Repo', 'win32');
+    expect(posixUpperFiltered.items.map((item) => item.key)).toEqual(['cand:remote:cand-posix-upper']);
+    const posixLowerFiltered = filterConversations(merged, 'all', 'all', '', true, '//posixhost/share/repo', 'win32');
+    expect(posixLowerFiltered.items.map((item) => item.key)).toEqual(['cand:remote:cand-posix-lower']);
+  });
+
   const localSessions = [
     makeLocalSession({ sessionId: 'loc-osmat-1', title: 'Osmat Local Fix', workspacePath: 'D:\\Workspace\\Osmat', workspaceLabel: 'Osmat', agentId: 'osmat' }),
     makeLocalSession({ sessionId: 'loc-other-1', title: 'Other Repo', workspacePath: 'D:/Workspace/Other', workspaceLabel: 'Other', agentId: 'osmat' }),

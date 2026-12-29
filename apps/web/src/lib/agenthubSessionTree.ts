@@ -10,7 +10,7 @@
  */
 import { cleanAttachmentTitle, firstPromptTitle } from './codexTranscript';
 import { publicAssetUrl } from './platformGateway';
-import { normalizeWorkspaceDisplayPath } from './sidebarWorkspaceFilter';
+import { canonicalWorkspaceKey, normalizeWorkspaceDisplayPath } from './sidebarWorkspaceFilter';
 import type {
   RemoteDiscoveryCandidate,
   RemoteRunnerInfo,
@@ -56,6 +56,7 @@ export interface AgentHubSidebarItem {
   agent: string;
   normalizedAgent: string;
   workspacePath: string;
+  workspaceKey?: string;
   workspaceLeaf: string;
   model?: string;
   totalTokens?: number;
@@ -642,9 +643,8 @@ export function buildAgentHubSidebarModel(params: {
       pendingCount,
       isEn,
     });
-    const displayPath = normalizeWorkspaceDisplayPath(
-      (runner?.workspaceLabels?.[sess.workspacePath] || sess.workspacePath) ?? '',
-    );
+    const rawWorkspacePath = (runner?.workspaceLabels?.[sess.workspacePath] || sess.workspacePath) ?? '';
+    const displayPath = normalizeWorkspaceDisplayPath(rawWorkspacePath);
     const nextItem: AgentHubSidebarItem = {
       key: `bound:${sess.runnerId}:${sess.hubSessionId}`,
       kind: 'bound',
@@ -658,6 +658,7 @@ export function buildAgentHubSidebarModel(params: {
       agent: sess.agent,
       normalizedAgent,
       workspacePath: displayPath || sess.workspacePath,
+      workspaceKey: canonicalWorkspaceKey(rawWorkspacePath) || undefined,
       workspaceLeaf: workspaceLeafLabel(sess.workspacePath, runner?.workspaceLabels),
       model: sess.model,
       totalTokens: sess.totalTokens,
@@ -715,9 +716,8 @@ export function buildAgentHubSidebarModel(params: {
         pendingCount: 0,
         isEn,
       });
-      const displayPath = normalizeWorkspaceDisplayPath(
-        (runner.workspaceLabels?.[cand.workspacePath] || cand.workspacePath) ?? '',
-      );
+      const rawWorkspacePath = (runner.workspaceLabels?.[cand.workspacePath] || cand.workspacePath) ?? '';
+      const displayPath = normalizeWorkspaceDisplayPath(rawWorkspacePath);
       combined.push({
         key: `cand:${runner.id}:${cand.providerSessionId}`,
         kind: 'candidate',
@@ -730,6 +730,7 @@ export function buildAgentHubSidebarModel(params: {
         agent: cand.provider,
         normalizedAgent,
         workspacePath: displayPath || cand.workspacePath,
+        workspaceKey: canonicalWorkspaceKey(rawWorkspacePath) || undefined,
         workspaceLeaf: wsLeaf,
         model: cand.model,
         totalTokens: cand.totalTokens,

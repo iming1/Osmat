@@ -16,6 +16,7 @@ export interface WorkspaceFilterOption {
 
 export interface WorkspacePathCarrier {
   workspacePath?: string;
+  workspaceKey?: string;
   workspaceLeaf?: string;
   kind?: string;
   platform?: string | null;
@@ -129,6 +130,7 @@ export function conversationWorkspaceKey(
   item: WorkspacePathCarrier,
   hostPlatform?: string | null,
 ): string {
+  if (item.workspaceKey) return item.workspaceKey;
   const itemPlatform = item.kind && item.kind !== 'local'
     ? item.platform
     : (item.platform ?? hostPlatform);
@@ -147,9 +149,9 @@ export function buildWorkspaceFilterOptions(
     const itemPlatform = item.kind && item.kind !== 'local'
       ? item.platform
       : (item.platform ?? hostPlatform);
-    const key = canonicalWorkspaceKey(item.workspacePath, itemPlatform);
+    const key = conversationWorkspaceKey(item, hostPlatform);
     if (!key) continue;
-    const displayPath = normalizeWorkspaceDisplayPath(item.workspacePath, itemPlatform);
+    const displayPath = normalizeWorkspaceDisplayPath(item.workspacePath, itemPlatform) || item.workspacePath || key;
     const prev = groups.get(key);
     if (prev) {
       prev.count += 1;
