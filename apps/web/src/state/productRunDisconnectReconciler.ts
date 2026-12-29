@@ -63,6 +63,7 @@ export interface ResyncSessionSnapshotOnReplayGapParams {
   deletedSessionIdsRef: MutableRefObject<Set<string>>;
   signal: AbortSignal;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
+  syncFullSessionPagination?: (sessionId: string, totalEntries: number) => void;
   pausePendingDelta: () => void;
   resyncFromSnapshot: (canonical: PersistentChatSession) => void;
   approvalSnapshotRef?: MutableRefObject<ApprovalSnapshotFence>;
@@ -186,7 +187,7 @@ export async function resyncSessionSnapshotOnReplayGap(
 ): Promise<void> {
   const {
     connectionMode, baseUrl, resolveBaseUrl, sessionId, runIds = [], myEpoch, runEpochRef,
-    deletedSessionIdsRef, signal, setSessions, pausePendingDelta, resyncFromSnapshot,
+    deletedSessionIdsRef, signal, setSessions, syncFullSessionPagination, pausePendingDelta, resyncFromSnapshot,
     approvalSnapshotRef, upsertApproval, clearRunApproval,
   } = params;
   const isStale = () =>
@@ -205,6 +206,7 @@ export async function resyncSessionSnapshotOnReplayGap(
       ? prev.map((s) => (s.sessionId === sessionId ? canonical : s))
       : [canonical, ...prev],
   ));
+  syncFullSessionPagination?.(sessionId, canonical.entries.length);
 
   const isRemoteMode = connectionMode === 'server-hub' || connectionMode === 'android-standalone';
   if (!isRemoteMode || (!upsertApproval && !clearRunApproval)) return;

@@ -233,6 +233,25 @@ export function useProductSessionPagination(deps: {
     setPaginationBySessionState({});
   }, []);
 
+  const syncFullSessionPagination = useCallback(
+    (sessionId: string, totalEntries: number) => {
+      const sid = sessionId.trim();
+      if (!sid) return;
+      olderLoadSeqRef.current += 1;
+      const safeTotal = Number.isFinite(totalEntries) ? Math.max(0, Math.trunc(totalEntries)) : 0;
+      updatePagination((prev) => ({
+        ...prev,
+        [sid]: {
+          totalEntries: safeTotal,
+          loadedOffset: 0,
+          hasMoreOlder: false,
+          loadingOlder: false,
+        },
+      }));
+    },
+    [updatePagination],
+  );
+
   const commitLoadedSession = useCallback(
     (
       id: string,
@@ -260,8 +279,19 @@ export function useProductSessionPagination(deps: {
           getActiveConnectionInfo().mode !== 'browser-local',
         );
       });
-      if (resolvedSession.activeLeafId === fresh.activeLeafId) {
-        updatePagination((prev) => ({ ...prev, [id]: nextPagination }));
+      if (resolvedSession.activeLeafId === fresh.activeLeafId || live) {
+        let appendedLiveCount = 0;
+        if (live && live.length > 0 && resolvedSession.entries.length > fresh.entries.length) {
+          const freshIds = new Set(fresh.entries.map((entry) => entry.id));
+          const liveIds = new Set(live.map((entry) => entry.id));
+          for (const entry of resolvedSession.entries) {
+            if (liveIds.has(entry.id) && !freshIds.has(entry.id)) appendedLiveCount += 1;
+          }
+        }
+        const pagination = appendedLiveCount > 0
+          ? { ...nextPagination, totalEntries: nextPagination.totalEntries + appendedLiveCount }
+          : nextPagination;
+        updatePagination((prev) => ({ ...prev, [id]: pagination }));
       }
       return resolvedSession;
     },
@@ -426,5 +456,6 @@ export function useProductSessionPagination(deps: {
     loadFullHistory,
     loadOlderHistory,
     resetPagination,
+    syncFullSessionPagination,
   };
 }
