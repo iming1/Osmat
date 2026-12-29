@@ -306,6 +306,17 @@ export function formatLocalSessionExport(
   };
 }
 
+function splitExportThinking(text: string) {
+  if (!text.includes('`')) return splitThinkingContent(text);
+  const protectedText = text.replaceAll('&', '&amp;').replace(
+    /(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g,
+    code => code.replaceAll('<', '&lt;'),
+  );
+  const { cleanText, thinking } = splitThinkingContent(protectedText);
+  const restore = (value: string) => value.replaceAll('&lt;', '<').replaceAll('&amp;', '&');
+  return { cleanText: restore(cleanText), thinking: thinking && restore(thinking) };
+}
+
 function remoteItemToExportItem(item: RemoteTranscriptItem): SessionExportTranscriptItem {
   const ts = formatTimestampIso(item.timestamp);
   if (item.kind === 'tool') {
@@ -324,7 +335,7 @@ function remoteItemToExportItem(item: RemoteTranscriptItem): SessionExportTransc
     };
   }
   const text = item.text ?? '';
-  const parsed = item.kind === 'assistant' ? splitThinkingContent(text) : null;
+  const parsed = item.kind === 'assistant' ? splitExportThinking(text) : null;
   return {
     id: item.id,
     kind: item.kind,

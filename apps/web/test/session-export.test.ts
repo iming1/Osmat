@@ -302,6 +302,22 @@ describe('sessionExport formatting & sanitization', () => {
     expect(html).toContain('<div class="turn-body">Answer</div>');
   });
 
+  it.each(['`<thinking>example</thinking>`', '`<thinking>`', '`` `<thought>` ``'])('keeps inline code %s in remote replies', (code) => {
+    const text = `Use ${code} as an example. Keep &lt; and &amp;.`;
+    const out = formatRemoteSessionExport({
+      session: makeRemoteSession(),
+      items: [
+        { id: 'plain', kind: 'assistant', text },
+        { id: 'mixed', kind: 'assistant', text: `<thought>Check</thought>\n${text}` },
+      ],
+    });
+    expect(out.document.transcript).toEqual([
+      { id: 'plain', kind: 'assistant', content: text },
+      { id: 'mixed', kind: 'assistant', thinking: 'Check', content: text },
+    ]);
+    expect(out.markdown).toContain(text);
+  });
+
   it('preserves literal tags in user messages and fenced examples, including surrounding whitespace', () => {
     const literal = '<thinking>example</thinking>';
     const code = '\n~~~xml\n' + literal + '\n~~~\n';
