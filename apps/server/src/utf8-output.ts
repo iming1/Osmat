@@ -26,6 +26,10 @@ export class Utf8TailRing {
 
   constructor(private readonly maxBytes: number) {}
 
+  get byteLength(): number {
+    return this.totalBytes;
+  }
+
   push(chunk: Buffer): void {
     if (chunk.length === 0) return;
     if (chunk.length >= this.maxBytes) {
@@ -38,9 +42,12 @@ export class Utf8TailRing {
     }
     this.chunks.push(chunk);
     this.totalBytes += chunk.length;
-    while (this.totalBytes > this.maxBytes && this.chunks.length > 1) {
-      const dropped = this.chunks.shift()!;
-      this.totalBytes -= dropped.length;
+    while (this.totalBytes > this.maxBytes) {
+      const first = this.chunks[0]!;
+      const excess = this.totalBytes - this.maxBytes;
+      if (excess >= first.length) this.chunks.shift();
+      else this.chunks[0] = first.subarray(excess);
+      this.totalBytes -= Math.min(excess, first.length);
       this.overflow = true;
     }
   }
@@ -48,8 +55,6 @@ export class Utf8TailRing {
   toUtf8(): string {
     if (this.chunks.length === 0) return '';
     const joined = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks, this.totalBytes);
-    const trimmed = joined.length > this.maxBytes;
-    const slice = trimmed ? joined.subarray(joined.length - this.maxBytes) : joined;
-    return decodeUtf8Tail(slice, this.overflow || trimmed);
+    return decodeUtf8Tail(joined, this.overflow);
   }
 }

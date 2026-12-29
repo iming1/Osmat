@@ -77,6 +77,18 @@ afterEach(() => {
 });
 
 describe('decodeUtf8Tail & Utf8TailRing', () => {
+  it.each([
+    [['abcdefgh', 'i'], 'bcdefghi'],
+    [['ab', 'cde', 'fghijk'], 'defghijk'],
+    [['X中文', 'Z!'], '中文Z!'],
+    [['中文', 'abcd'], '文abcd'],
+  ] as const)('keeps the complete UTF-8 tail of %j across chunk boundaries', (chunks, expected) => {
+    const ring = new Utf8TailRing(8);
+    for (const chunk of chunks) ring.push(Buffer.from(chunk));
+    expect(ring.toUtf8()).toBe(expected);
+    expect(ring.overflow).toBe(true);
+  });
+
   it('aligns 3-byte CJK and 4-byte emoji on oversized single chunks and multi-chunk overflow', () => {
     const cjkBuf = Buffer.from('中'.repeat(100), 'utf8'); // 300 bytes
     const cjkRing = new Utf8TailRing(100); // 100 % 3 === 1 -> starts on continuation byte
@@ -246,10 +258,10 @@ describe('Server terminal UTF-8 decoding in Chinese workspace with spaces', () =
       expect(cjkLogs.logs.length).toBeGreaterThan(0);
     }
 
-    // Wrap again with a smaller tail chunk starting mid-character so the whole ring fits under 32,000 chars.
+    // Cross the byte limit while splitting a valid character between writes.
     const emojiBytes = Buffer.from('🚀'.repeat(1000), 'utf8'); // 4000 bytes
     stdout.write(Buffer.alloc(260_000, 0x61));
-    // Start chunk on continuation byte of 🚀 (offset 1) so ring drops previous chunks and starts mid-emoji.
+    stdout.write(emojiBytes.subarray(0, 1));
     stdout.write(emojiBytes.subarray(1));
 
     const wrappedLogs = mgr.getLogs(started.task.taskId, 201, wsRoot);
@@ -260,10 +272,12 @@ describe('Server terminal UTF-8 decoding in Chinese workspace with spaces', () =
       expect(wrappedLogs.logs.endsWith('🚀'.repeat(50))).toBe(true);
     }
 
-    // Also verify short tail right at the wrapped ring start (full ring <= maxChars).
+    // A partial eviction must retain the previous write up to the requested character limit.
     const fullWrapped = mgr.getLogs(started.task.taskId, 32_000, wsRoot);
     expect(fullWrapped.ok).toBe(true);
     if (fullWrapped.ok) {
+      expect(fullWrapped.task.logBytes).toBe(256 * 1024);
+      expect(fullWrapped.logs).toBe('a'.repeat(30_000) + '🚀'.repeat(1000));
       expect(countReplacementChars(fullWrapped.logs)).toBe(0);
       expect(hasLoneSurrogate(fullWrapped.logs)).toBe(false);
     }
