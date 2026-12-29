@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复 `ContextHostTelemetryCard` 在本机 Runner 探测失败、返回非 200 或超时后仍保留旧 `localRunnerReadiness` 与 `localRunnerId` 的问题，并将 `browser-local` 模式排除在 `canQueryLocalHost` 之外以避免无连接时误显 "本机电脑" 绿点；为 `ContextHostTelemetryCard` 与 `AgentHubRunnerSidecarCard` 接入 `OSMAT_POWER_RESUMED_EVENT`、`visibilitychange`（`visible`）与 `online` 唤醒刷新及卸载清理；为 `SettingsSystemPanel` 中 `setDesktopRunnerAutoStart` 与 `setDesktopLaunchAtLogin` 开关补齐 `createBoundedAbort` / `raceWithAbortSignal` 超时守卫，超时后回滚开关、解除锁定并提示错误。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
