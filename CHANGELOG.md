@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 区分 `sessions` 和 `hello` 的两种取消时机：云端请求仍在途时保留 499；云端已返回、本机仍在补充数据时切号返回 401。回归测试等待云端响应与本机读取两个信号，避免只等预取就误测前一种情况。
 - 修复 AgentHub Cloud 回退与本地增强链路的多项边界问题：在 `agenthub-client-helpers.ts` 抽离共享 `keepStatus` 响应体读取助手并接入 Cloud 回退路径，对齐 Tailnet 的 `401`/`403`/`429` 状态码与 `Retry-After` 保留（消除截断响应体导致的 GET 重试放大与 `/v3/remote/events` 401 旁路）；为 `/v3/remote/sessions`、`/v3/remote/runners/:id/hello`、`/v1/agenthub/status`、`/v1/agenthub/overview` 补齐 `loginGeneration` 围栏并在 `local-runner-direct.ts` 中对 `cachedPathToWsId` 写入做账号代次校验，防止登出/切号期间泄露旧账号数据、污染缓存或返回 `200` + `hasAuth: true` + `statusCode: 499`；同时为 `fetchLocalConversationSnapshotFallback` 透传 `AbortSignal` 以便客户端取消时及时中止 `/api/conversation` 且不连坐共享合并快照请求，补充双端点回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

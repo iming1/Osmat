@@ -8,7 +8,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentHubGatewayClient } from '../src/agenthub-client.js';
 import type { AgentHubRunnerSidecarManager } from '../src/agenthub-runner-sidecar.js';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { LocalOsmatRunnerDirectClient } from '../src/local-runner-direct.js';
@@ -363,10 +364,17 @@ describe('AgentHub Cloud keepStatus parity, loginGeneration fencing, and snapsho
     cleanups.push(() => runner.close());
 
     const { baseUrl } = await bootOsmat({ cloudUrl: cloud.url, runnerPort: runner.port, identity });
+    const proxy = vi.spyOn(AgentHubGatewayClient.prototype, 'proxyJson');
+    cleanups.push(() => { proxy.mockRestore(); });
+    const waitForCloud = async (path: string) => {
+      const callIndex = () => proxy.mock.calls.findIndex(([, url]) => url === path);
+      await waitUntil(() => callIndex() >= 0);
+      expect(await proxy.mock.results[callIndex()]!.value).toMatchObject({ status: 200 });
+    };
 
     // A) Mid-enrichment logout during GET /v3/remote/sessions
     const sessionsPromise = fetch(`${baseUrl}/v3/remote/sessions`);
-    await snapshotEntered.promise;
+    await Promise.all([snapshotEntered.promise, waitForCloud('/v3/remote/sessions')]);
     const logoutRes = await fetch(`${baseUrl}/v1/agenthub/logout`, { method: 'POST' });
     expect(logoutRes.status).toBe(200);
     holdSnapshot = false;
@@ -392,7 +400,7 @@ describe('AgentHub Cloud keepStatus parity, loginGeneration fencing, and snapsho
       body: JSON.stringify({ agentHubBaseUrl: cloud.url, agentHubToken: 'tok-account-a-2' }),
     });
     const helloPromise = fetch(`${baseUrl}/v3/remote/runners/${deviceId}/hello`);
-    await discoverEntered.promise;
+    await Promise.all([discoverEntered.promise, waitForCloud(`/v3/remote/runners/${deviceId}/hello`)]);
     const loginRes = await fetch(`${baseUrl}/v1/agenthub/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
