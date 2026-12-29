@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复 Windows Rust `osmat-runner` 忽略 `~/.Osmat/runner/legacy-migration.json` 导致解绑工作站重启后回弹的问题：对齐 Node 侧车 `{ "version": 1, "bindingMigrated": true, "updatedAt": "<ISO-8601>" }` 原子读写契约，在 `config.rs` 回退解析与 `migration.rs` 迁移/清理绑定路径中跳过已迁移解绑后的 `~/.agenthub/binding.json` 回拷（保持 `~/.agenthub/` 只读不删），并补充首次迁移、解绑重启与 Node 互操作回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
