@@ -57,6 +57,7 @@ import {
 import { startAgentHubStreamSync } from './agentHubStreamSync';
 import { applyExplicitRemoteSelection } from './agentHubNativeHandoff';
 import { pruneQuestionDraftsForRunners } from './questionDraftStore';
+import { syncDraftEndpointCapabilityFromSnapshot } from './useSharedDraft';
 
 export type {
   ActiveRemoteTarget, AgentHubControlPhase, AgentHubGatewayPhase, AgentHubGlobalStore,
@@ -303,6 +304,7 @@ export function useAgentHubStore(params: {
       }
       syncRemoteGroupScope(snap.archives?.scope, scope.endpoint, scope.account);
       if (!snap.gateway) syncPendingChoices(snap.sessions, scope);
+      syncDraftEndpointCapabilityFromSnapshot(scope.endpoint, snap);
       const prevRunners = runnersRef.current;
       const merged = mergeSlimRunnersWithoutFlash(prevRunners, snap.runners);
       const nextRunners = stabilizeRunners(prevRunners, merged);
