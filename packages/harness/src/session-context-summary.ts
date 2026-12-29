@@ -22,6 +22,8 @@ export interface ResolvedContextBuckets {
   messagesTokens: number;
   toolsTokens: number;
   recordedSchemaTokens: number;
+  /** True when a trailing `context_edit` targets an unloaded historical entry preceding the loaded tail window. */
+  needsSummaryRefresh?: boolean;
 }
 
 export interface ContextPromptBaseline {
@@ -42,9 +44,10 @@ function readValidToolSchemaTokens(entry: SessionTreeEntry): number {
     : 0;
 }
 
-function readSavedTokens(edit: ContextEditPayload | undefined): number {
-  const saved = edit?.savedTokens;
-  return typeof saved === 'number' && Number.isFinite(saved) && saved > 0 ? saved : 0;
+function entryTokenBucket(kind: SessionTreeEntry['kind']): 'messages' | 'tools' | null {
+  if (kind === 'tool_call' || kind === 'tool_result') return 'tools';
+  if (kind === 'user' || kind === 'assistant') return 'messages';
+  return null;
 }
 
 export function estimateSessionEntryTokens(entry: SessionTreeEntry): number {
@@ -57,20 +60,26 @@ export function estimateSessionEntryTokens(entry: SessionTreeEntry): number {
   return stamped > 0 ? Math.max(stamped, payloadTokens) : payloadTokens;
 }
 
-function estimateActiveEntry(
-  entry: SessionTreeEntry,
-  edits: Map<string, ContextEditPayload> | null,
+function estimateEditedTokens(
+  rawTokens: number,
+  edit: ContextEditPayload | undefined,
 ): number {
-  const edit = edits?.get(entry.id);
   if (edit?.action === 'omit') return 0;
   if (edit?.action === 'fold') {
     return edit.foldedSummary !== undefined
       ? estimateTextTokens(edit.foldedSummary)
       : edit.savedTokens > 0
-        ? Math.max(16, estimateSessionEntryTokens(entry) - Math.max(0, edit.savedTokens))
+        ? Math.max(16, rawTokens - Math.max(0, edit.savedTokens))
         : estimateTextTokens('[context folded]');
   }
-  return estimateSessionEntryTokens(entry);
+  return rawTokens;
+}
+
+function estimateActiveEntry(
+  entry: SessionTreeEntry,
+  edits: Map<string, ContextEditPayload> | null,
+): number {
+  return estimateEditedTokens(estimateSessionEntryTokens(entry), edits?.get(entry.id));
 }
 
 /**
@@ -189,14 +198,15 @@ export function computeActiveBranchContextSummary(
     for (let i = keptRangeStart; i < meterCompactionIdx; i += 1) {
       const entry = entries[i];
       if (!entry || entry.kind === 'context_edit' || entry.kind === 'compaction') continue;
-      const currentTokens = estimateActiveEntry(entry, editsByTarget);
+      const rawTokens = estimateSessionEntryTokens(entry);
+      const currentTokens = estimateEditedTokens(rawTokens, editsByTarget?.get(entry.id));
       if (editsByTarget) {
-        const meterTokens = estimateActiveEntry(entry, editsAtMeter);
+        const meterTokens = estimateEditedTokens(rawTokens, editsAtMeter?.get(entry.id));
         if (meterTokens > currentTokens) {
           postMeterSavedTokens += meterTokens - currentTokens;
         }
       }
-      if (entry.kind === 'tool_call' || entry.kind === 'tool_result') {
+      if (entryTokenBucket(entry.kind) === 'tools') {
         keptToolsTokens += currentTokens;
       }
     }
@@ -207,10 +217,12 @@ export function computeActiveBranchContextSummary(
   for (let i = startIndex; i < entries.length; i += 1) {
     const entry = entries[i];
     if (!entry || entry.kind === 'context_edit' || entry.kind === 'compaction') continue;
+    const bucket = entryTokenBucket(entry.kind);
+    if (!bucket) continue;
     const est = estimateActiveEntry(entry, editsByTarget);
-    if (entry.kind === 'tool_call' || entry.kind === 'tool_result') {
+    if (bucket === 'tools') {
       toolsTokens += est;
-    } else if (entry.kind === 'user' || entry.kind === 'assistant') {
+    } else {
       messagesTokens += est;
     }
   }
@@ -311,8 +323,7 @@ export function resolveActiveBranchContextBuckets(
     }
   }
 
-  const base = resolveContextBucketsFromSummary(summary, prompt);
-  if (trailing.length === 0) return base;
+  if (trailing.length === 0) return resolveContextBucketsFromSummary(summary, prompt);
 
   let trailingEdits: Map<string, ContextEditPayload> | null = null;
   let trailingEntryIds: Set<string> | null = null;
@@ -327,8 +338,10 @@ export function resolveActiveBranchContextBuckets(
     }
   }
 
+  const base = resolveContextBucketsFromSummary(summary, prompt);
   let messagesTokens = base.messagesTokens;
   let toolsTokens = base.toolsTokens;
+  let needsSummaryRefresh = false;
 
   if (trailingEdits) {
     const snapshotEntriesById = new Map<string, SessionTreeEntry>();
@@ -341,37 +354,25 @@ export function resolveActiveBranchContextBuckets(
         snapshotEdits.set(entry.contextEdit.targetEntryId, entry.contextEdit);
       }
     }
-    for (const [targetId, trailingEdit] of trailingEdits) {
+    for (const targetId of trailingEdits.keys()) {
       const target = snapshotEntriesById.get(targetId);
-      if (target) {
-        if (target.kind === 'context_edit' || target.kind === 'compaction') continue;
-        const before = estimateActiveEntry(target, snapshotEdits);
-        const after = estimateActiveEntry(target, trailingEdits);
-        const diff = after - before;
-        if (diff === 0) continue;
-        if (target.kind === 'tool_call' || target.kind === 'tool_result') {
-          toolsTokens = Math.max(0, toolsTokens + diff);
-        } else if (target.kind === 'user' || target.kind === 'assistant') {
-          messagesTokens = Math.max(0, messagesTokens + diff);
+      if (!target) {
+        if (!trailingEntryIds?.has(targetId)) {
+          // Target precedes the loaded tail window: signal caller to refresh authoritative contextSummary
+          // instead of blindly subtracting savedTokens (which would misattribute buckets or double-subtract).
+          needsSummaryRefresh = true;
         }
         continue;
       }
-      if (trailingEntryIds?.has(targetId)) continue;
-      // Target precedes the loaded tail window: apply incremental savedTokens delta against base buckets.
-      const prevSaved = readSavedTokens(snapshotEdits?.get(targetId));
-      const nextSaved = readSavedTokens(trailingEdit);
-      const diff = prevSaved - nextSaved;
-      if (diff < 0) {
-        const reduction = -diff;
-        const fromTools = Math.min(toolsTokens, reduction);
-        toolsTokens -= fromTools;
-        messagesTokens = Math.max(0, messagesTokens - (reduction - fromTools));
-      } else if (diff > 0) {
-        if (toolsTokens === 0 && messagesTokens > 0) {
-          messagesTokens += diff;
-        } else {
-          toolsTokens += diff;
-        }
+      if (target.kind === 'context_edit' || target.kind === 'compaction') continue;
+      const before = estimateActiveEntry(target, snapshotEdits);
+      const after = estimateActiveEntry(target, trailingEdits);
+      const diff = after - before;
+      if (diff === 0) continue;
+      if (target.kind === 'tool_call' || target.kind === 'tool_result') {
+        toolsTokens = Math.max(0, toolsTokens + diff);
+      } else if (target.kind === 'user' || target.kind === 'assistant') {
+        messagesTokens = Math.max(0, messagesTokens + diff);
       }
     }
   }
@@ -391,5 +392,6 @@ export function resolveActiveBranchContextBuckets(
     messagesTokens,
     toolsTokens,
     recordedSchemaTokens: base.recordedSchemaTokens,
+    ...(needsSummaryRefresh ? { needsSummaryRefresh: true } : {}),
   };
 }

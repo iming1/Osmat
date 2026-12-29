@@ -53,6 +53,7 @@ interface BaseSessionContextUsage {
   memoryTokens: number;
   messagesTokens: number;
   toolsTokens: number;
+  needsSummaryRefresh?: boolean;
 }
 
 function computeBaseSessionContext(store: OsmatProductStore): BaseSessionContextUsage {
@@ -103,6 +104,7 @@ function computeBaseSessionContext(store: OsmatProductStore): BaseSessionContext
     memoryTokens: effectiveMemoryTokens,
     messagesTokens: resolved.messagesTokens,
     toolsTokens: resolved.toolsTokens,
+    ...(resolved.needsSummaryRefresh ? { needsSummaryRefresh: true } : {}),
   };
 }
 
@@ -333,6 +335,19 @@ export function ComposerContextRing({
       store.activeSessionPagination,
     ],
   );
+  const refreshedSummaryKeyRef = useRef<string | null>(null);
+  const activeSessionId = store.activeSession?.sessionId;
+  const activeLeafId = store.activeSession?.activeLeafId ?? '';
+  const activeEntryCount = store.activeSession?.entries?.length ?? 0;
+  const refreshContextSummary = store.refreshContextSummary;
+  useEffect(() => {
+    if (!baseUsage.needsSummaryRefresh || !activeSessionId || !refreshContextSummary) return;
+    const key = `${activeSessionId}:${activeLeafId}:${activeEntryCount}`;
+    if (refreshedSummaryKeyRef.current === key) return;
+    refreshedSummaryKeyRef.current = key;
+    void refreshContextSummary(activeSessionId);
+  }, [activeEntryCount, activeLeafId, activeSessionId, baseUsage.needsSummaryRefresh, refreshContextSummary]);
+
   const quotesTokens = useMemo(
     () => (store.quotes ?? []).reduce((sum, q) => sum + estimateTextTokens(q.label) + estimateTextTokens(q.text), 0),
     [store.quotes],

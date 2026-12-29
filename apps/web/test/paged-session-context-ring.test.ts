@@ -548,98 +548,173 @@ describe('ComposerContextRing tail-paged contextSummary & compaction regressions
     }
   });
 
-  it('updates paged summary when trailing context_edit targets an unloaded historical entry without double-counting trailing entries', () => {
+  it('signals needsSummaryRefresh for unloaded trailing context_edit targets without blind savedTokens subtraction and converges via refreshContextSummary', async () => {
     const prompt = { compiledTotal: 0, systemPromptTokens: 0, effectiveMemoryTokens: 0 };
 
-    // 1. Unloaded historical user entry edited once after snapshot (fold & omit).
-    const baseUserEntries: SessionTreeEntry[] = [
-      mkEntry('u-old', null, 'user', 'Unloaded historical prompt', { tokenEstimate: 100 }),
-      mkEntry('u-loaded', 'u-old', 'user', 'Loaded tail prompt', { tokenEstimate: 50 }),
-    ];
-    const userSnapSummary = computeActiveBranchContextSummary(baseUserEntries);
-    const fullUserFold: SessionTreeEntry[] = [
-      ...baseUserEntries,
-      mkEntry('e-fold-old', 'u-loaded', 'context_edit', '', {
-        contextEdit: { targetEntryId: 'u-old', action: 'fold', savedTokens: 80 },
-      }),
-    ];
-    expect(
-      resolveActiveBranchContextBuckets(fullUserFold.slice(1), prompt, {
-        hasMoreOlder: true,
-        contextSummary: userSnapSummary,
-      }),
-    ).toEqual(resolveActiveBranchContextBuckets(fullUserFold, prompt));
-
-    const fullUserOmit: SessionTreeEntry[] = [
-      ...baseUserEntries,
-      mkEntry('e-omit-old', 'u-loaded', 'context_edit', '', {
-        contextEdit: { targetEntryId: 'u-old', action: 'omit', savedTokens: 100 },
-      }),
-    ];
-    expect(
-      resolveActiveBranchContextBuckets(fullUserOmit.slice(1), prompt, {
-        hasMoreOlder: true,
-        contextSummary: userSnapSummary,
-      }),
-    ).toEqual(resolveActiveBranchContextBuckets(fullUserOmit, prompt));
-
-    // 2. Unloaded historical tool_result folded before snapshot (inside loaded window) then omitted after snapshot.
-    const baseToolEntries: SessionTreeEntry[] = [
+    // 1. Exact P2 repro: unloaded tool_result=1000, loaded user=100, trailing omit on tool_result.
+    //    Must NOT blindly subtract savedTokens; must signal needsSummaryRefresh so client fetches authoritative summary.
+    const reproSnap: SessionTreeEntry[] = [
       mkEntry('t-old', null, 'tool_result', 'Heavy unloaded tool output', { toolName: 'exec_shell', tokenEstimate: 1_000 }),
-      mkEntry('u-tail', 't-old', 'user', 'Loaded prompt', { tokenEstimate: 50 }),
-      mkEntry('e-pre', 'u-tail', 'context_edit', '', {
-        contextEdit: { targetEntryId: 't-old', action: 'fold', savedTokens: 600 },
-      }),
+      mkEntry('u-tail', 't-old', 'user', 'Loaded prompt', { tokenEstimate: 100 }),
     ];
-    const toolSnapSummary = computeActiveBranchContextSummary(baseToolEntries);
-    const fullToolOmit: SessionTreeEntry[] = [
-      ...baseToolEntries,
-      mkEntry('e-post', 'e-pre', 'context_edit', '', {
+    const reproSummary = computeActiveBranchContextSummary(reproSnap);
+    const reproFull: SessionTreeEntry[] = [
+      ...reproSnap,
+      mkEntry('e-omit', 'u-tail', 'context_edit', '', {
         contextEdit: { targetEntryId: 't-old', action: 'omit', savedTokens: 1_000 },
       }),
     ];
-    expect(
-      resolveActiveBranchContextBuckets(fullToolOmit.slice(1), prompt, {
-        hasMoreOlder: true,
-        contextSummary: toolSnapSummary,
-      }),
-    ).toEqual(resolveActiveBranchContextBuckets(fullToolOmit, prompt));
+    const beforeRefresh = resolveActiveBranchContextBuckets(reproFull.slice(1), prompt, {
+      hasMoreOlder: true,
+      contextSummary: reproSummary,
+    });
+    expect(beforeRefresh).toEqual({
+      messagesTokens: 100,
+      toolsTokens: 1_000,
+      recordedSchemaTokens: 0,
+      needsSummaryRefresh: true,
+    });
 
-    // 3. Unloaded historical entry omitted before snapshot (inside loaded window) then switched to fold after snapshot.
-    const baseOmitEntries: SessionTreeEntry[] = [
-      mkEntry('u-old-2', null, 'user', 'Unloaded prompt', { tokenEstimate: 100 }),
-      mkEntry('u-tail-2', 'u-old-2', 'user', 'Loaded prompt', { tokenEstimate: 50 }),
-      mkEntry('e-pre-omit', 'u-tail-2', 'context_edit', '', {
-        contextEdit: { targetEntryId: 'u-old-2', action: 'omit', savedTokens: 100 },
+    // 2. Repeated pre-window edit: unloaded user=100 already folded (saved 80) before tail window,
+    //    then omitted after snapshot -> must NOT blindly subtract 100 (which would zero out loaded user=100!).
+    const doubleUnloadedSnap: SessionTreeEntry[] = [
+      mkEntry('u-hidden', null, 'user', 'Hidden prompt', { tokenEstimate: 100 }),
+      mkEntry('e-hidden-fold', 'u-hidden', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-hidden', action: 'fold', savedTokens: 80 },
+      }),
+      mkEntry('u-tail', 'e-hidden-fold', 'user', 'Loaded tail prompt', { tokenEstimate: 100 }),
+    ];
+    const doubleSummary = computeActiveBranchContextSummary(doubleUnloadedSnap);
+    const doubleFull: SessionTreeEntry[] = [
+      ...doubleUnloadedSnap,
+      mkEntry('e-hidden-omit', 'u-tail', 'context_edit', '', {
+        contextEdit: { targetEntryId: 'u-hidden', action: 'omit', savedTokens: 100 },
       }),
     ];
-    const omitSnapSummary = computeActiveBranchContextSummary(baseOmitEntries);
-    const fullOmitToFold: SessionTreeEntry[] = [
-      ...baseOmitEntries,
-      mkEntry('e-post-fold', 'e-pre-omit', 'context_edit', '', {
-        contextEdit: { targetEntryId: 'u-old-2', action: 'fold', savedTokens: 80 },
-      }),
-    ];
-    expect(
-      resolveActiveBranchContextBuckets(fullOmitToFold.slice(1), prompt, {
-        hasMoreOlder: true,
-        contextSummary: omitSnapSummary,
-      }),
-    ).toEqual(resolveActiveBranchContextBuckets(fullOmitToFold, prompt));
+    const doublePaged = resolveActiveBranchContextBuckets(doubleFull.slice(2), prompt, {
+      hasMoreOlder: true,
+      contextSummary: doubleSummary,
+    });
+    expect(doublePaged.needsSummaryRefresh).toBe(true);
+    expect(doublePaged.messagesTokens).toBe(120); // Base preserved cleanly; no double-subtraction to 20!
 
-    // 4. Newly appended trailing entry edited in trailing must NOT be subtracted from base buckets.
+    // 3. Matrix across kinds/sizes/actions: unloaded targets always signal needsSummaryRefresh;
+    //    newly appended trailing targets never signal needsSummaryRefresh.
+    for (const kind of ['user', 'assistant', 'tool_call', 'tool_result'] as const) {
+      for (const action of ['fold', 'omit'] as const) {
+        const snap: SessionTreeEntry[] = [
+          mkEntry('hidden', null, kind, 'hidden', { tokenEstimate: 500 }),
+          mkEntry('tail', 'hidden', 'user', 'tail', { tokenEstimate: 100 }),
+        ];
+        const summary = computeActiveBranchContextSummary(snap);
+        const full: SessionTreeEntry[] = [
+          ...snap,
+          mkEntry('e-trail', 'tail', 'context_edit', '', {
+            contextEdit: { targetEntryId: 'hidden', action, savedTokens: 400 },
+          }),
+        ];
+        const res = resolveActiveBranchContextBuckets(full.slice(1), prompt, {
+          hasMoreOlder: true,
+          contextSummary: summary,
+        });
+        expect(res.needsSummaryRefresh).toBe(true);
+      }
+    }
+
     const fullTrailingEdit: SessionTreeEntry[] = [
-      ...baseUserEntries,
-      mkEntry('t-new', 'u-loaded', 'tool_result', 'New tool output', { toolName: 'read_file', tokenEstimate: 500 }),
+      ...reproSnap,
+      mkEntry('t-new', 'u-tail', 'tool_result', 'New tool output', { toolName: 'read_file', tokenEstimate: 500 }),
       mkEntry('e-new-omit', 't-new', 'context_edit', '', {
         contextEdit: { targetEntryId: 't-new', action: 'omit', savedTokens: 500 },
       }),
     ];
-    expect(
-      resolveActiveBranchContextBuckets(fullTrailingEdit.slice(1), prompt, {
-        hasMoreOlder: true,
-        contextSummary: userSnapSummary,
-      }),
-    ).toEqual(resolveActiveBranchContextBuckets(fullTrailingEdit, prompt));
+    const trailingRes = resolveActiveBranchContextBuckets(fullTrailingEdit.slice(1), prompt, {
+      hasMoreOlder: true,
+      contextSummary: reproSummary,
+    });
+    expect(trailingRes.needsSummaryRefresh).toBeUndefined();
+    expect(trailingRes).toEqual(resolveActiveBranchContextBuckets(fullTrailingEdit, prompt));
+
+    // 4. End-to-end refreshContextSummary convergence: fetching tail=1&limit=1 updates contextSummary
+    //    to the server's authoritative post-omit summary (messages=100, tools=0) and clears needsSummaryRefresh.
+    vi.stubGlobal('fetch', async () => Response.json({
+      ok: true, sessions: [], memory: {}, skills: [], settings: {},
+    }));
+    await fetchProductBootstrap();
+
+    const authoritativeSummary = computeActiveBranchContextSummary(reproFull);
+    expect(authoritativeSummary).toEqual({
+      entryCount: 3,
+      snapshotLeafId: 'e-omit',
+      messagesTokens: 100,
+      toolsTokens: 0,
+    });
+
+    const requestedUrls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1:4390');
+      requestedUrls.push(url.pathname + url.search);
+      if (url.searchParams.get('limit') === '1') {
+        return Response.json({
+          ok: true,
+          session: makeSession('sess-refresh', reproFull.slice(2), 'e-omit'),
+          totalEntries: 3,
+          offset: 2,
+          limit: 1,
+          hasMore: true,
+          contextSummary: authoritativeSummary,
+        });
+      }
+      return Response.json({
+        ok: true,
+        session: makeSession('sess-refresh', reproSnap.slice(1), 'u-tail'),
+        totalEntries: 2,
+        offset: 1,
+        limit: DEFAULT_SESSION_PAGE_LIMIT,
+        hasMore: true,
+        contextSummary: reproSummary,
+      });
+    }));
+
+    let sessions: PersistentChatSession[] = [makeSession('sess-refresh', [], 'u-tail')];
+    const sessionsRef = { current: sessions };
+    const setSessions = (next: PersistentChatSession[] | ((prev: PersistentChatSession[]) => PersistentChatSession[])) => {
+      sessions = typeof next === 'function' ? next(sessions) : next;
+      sessionsRef.current = sessions;
+    };
+    const harness: HookHarness = { states: [], refs: [], stateIdx: 0, refIdx: 0 };
+    hookBox.current = harness;
+    const render = () => {
+      harness.stateIdx = 0;
+      harness.refIdx = 0;
+      return useProductSessionPagination({
+        sessionsRef,
+        setSessions,
+        activeSessionIdRef: { current: 'sess-refresh' },
+        selectSessionSeqRef: { current: 0 },
+        gatewayScopeSeqRef: { current: 0 },
+        deletedSessionIdsRef: { current: new Set<string>() },
+        streamingRunRef: { current: null as ActiveStreamingRun | null },
+        getLiveEntries: () => [],
+        setHistory: vi.fn(),
+      });
+    };
+
+    await render().loadHistory('sess-refresh');
+    // Simulate trailing context_edit arriving on the loaded tail session.
+    setSessions([makeSession('sess-refresh', reproFull.slice(1), 'e-omit')]);
+
+    const refreshed = await render().refreshContextSummary('sess-refresh');
+    expect(refreshed).toBe(true);
+    expect(requestedUrls.some((u) => u.includes('tail=1') && u.includes('limit=1'))).toBe(true);
+
+    const updatedPagination = render().paginationBySession['sess-refresh'];
+    expect(updatedPagination?.contextSummary).toEqual(authoritativeSummary);
+    const afterRefresh = resolveActiveBranchContextBuckets(reproFull.slice(1), prompt, {
+      hasMoreOlder: true,
+      contextSummary: updatedPagination?.contextSummary,
+    });
+    expect(afterRefresh).toEqual(resolveActiveBranchContextBuckets(reproFull, prompt));
+    expect(afterRefresh.needsSummaryRefresh).toBeUndefined();
   });
 });

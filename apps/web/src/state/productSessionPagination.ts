@@ -524,6 +524,36 @@ export function useProductSessionPagination(deps: {
     return true;
   }, [activeSessionIdRef, deletedSessionIdsRef, gatewayScopeSeqRef, sessionsRef, setSessions, updatePagination]);
 
+  const refreshContextSummary = useCallback(async (sessionId?: string): Promise<boolean> => {
+    const sid = (sessionId ?? activeSessionIdRef.current).trim();
+    if (!sid || deletedSessionIdsRef.current.has(sid) || getActiveConnectionInfo().mode !== 'server-hub') {
+      return false;
+    }
+    const currentPage = paginationBySessionRef.current[sid];
+    if (!currentPage?.hasMoreOlder) return false;
+    const currentSession = sessionsRef.current.find((s) => s.sessionId === sid);
+    if (!currentSession) return false;
+
+    const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const expectedLeafId = currentSession.activeLeafId;
+    const page = await fetchProductSessionPage(sid, { branch: 'active', tail: true, limit: 1 }).catch(() => null);
+    if (!scopeGuard.isCurrent() || deletedSessionIdsRef.current.has(sid) || !page?.contextSummary) {
+      return false;
+    }
+    const latestSession = sessionsRef.current.find((s) => s.sessionId === sid);
+    if (!latestSession || latestSession.activeLeafId !== expectedLeafId) {
+      return false;
+    }
+    let updated = false;
+    updatePagination((prev) => {
+      const existing = prev[sid];
+      if (!existing?.hasMoreOlder) return prev;
+      updated = true;
+      return { ...prev, [sid]: { ...existing, contextSummary: page.contextSummary } };
+    });
+    return updated;
+  }, [activeSessionIdRef, deletedSessionIdsRef, gatewayScopeSeqRef, sessionsRef, updatePagination]);
+
   return {
     selectSessionAbortRef,
     hydratedSessionLruRef,
@@ -532,6 +562,7 @@ export function useProductSessionPagination(deps: {
     loadHistory,
     loadFullHistory,
     loadOlderHistory,
+    refreshContextSummary,
     resetPagination,
   };
 }
