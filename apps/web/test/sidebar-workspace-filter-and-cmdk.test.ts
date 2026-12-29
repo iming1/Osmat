@@ -10,7 +10,7 @@ import {
   PALETTE_GROUP_ORDER,
 } from '../src/components/commandPaletteItems';
 import { SidebarFilterControls } from '../src/components/SidebarFilterControls';
-import { deriveAgentHubSessionStatus, type AgentHubSidebarItem } from '../src/lib/agenthubSessionTree';
+import { buildAgentHubSidebarModel, deriveAgentHubSessionStatus, type AgentHubSidebarItem } from '../src/lib/agenthubSessionTree';
 import { buildWorkspacePaletteEntries } from '../src/lib/commandPaletteWorkspaceEntries';
 import {
   buildWorkspaceFilterOptions,
@@ -42,7 +42,7 @@ function makeLocalSession(overrides: Partial<PersistentChatSession> & { sessionI
 function makeRemoteItem(overrides: Partial<AgentHubSidebarItem> & { key: string; runnerId: string }): AgentHubSidebarItem {
   const { key, runnerId, ...rest } = overrides;
   return {
-    kind: 'session',
+    kind: 'bound',
     key,
     runnerId,
     runnerLabel: runnerId,
@@ -54,6 +54,10 @@ function makeRemoteItem(overrides: Partial<AgentHubSidebarItem> & { key: string;
     workspaceLeaf: '',
     lastActivityAtMs: Date.parse('2026-04-01T11:00:00.000Z'),
     status: deriveAgentHubSessionStatus({ executionState: 'idle', pendingCount: 0, isEn: true }),
+    executionState: 'idle',
+    controlConnected: false,
+    desktopActive: false,
+    subagents: [],
     pendingCount: 0,
     canOpen: true,
     ...rest,
@@ -65,8 +69,8 @@ describe('canonicalWorkspaceKey & buildWorkspaceFilterOptions', () => {
     expect(canonicalWorkspaceKey('D:\\Workspace\\Osmat\\')).toBe('d:/workspace/osmat');
     expect(canonicalWorkspaceKey('d:/workspace/osmat')).toBe('d:/workspace/osmat');
     expect(canonicalWorkspaceKey('D: Workspace/Osmat/')).toBe('d:/workspace/osmat');
-    expect(canonicalWorkspaceKey('/home/tanner/repos/Osmat///')).toBe('/home/tanner/repos/Osmat');
-    expect(canonicalWorkspaceKey('/home/tanner/repos/osmat')).toBe('/home/tanner/repos/osmat');
+    expect(canonicalWorkspaceKey('/home/demo/repos/Osmat///')).toBe('/home/demo/repos/Osmat');
+    expect(canonicalWorkspaceKey('/home/demo/repos/osmat')).toBe('/home/demo/repos/osmat');
     expect(canonicalWorkspaceKey('')).toBe('');
     expect(canonicalWorkspaceKey('.')).toBe('');
     expect(canonicalWorkspaceKey('ws-Agent-Nexus-1a2b3c4d')).toBe('');
@@ -160,6 +164,29 @@ describe('canonicalWorkspaceKey & buildWorkspaceFilterOptions', () => {
 });
 
 describe('dual-track filterConversations & resolveCrossSessionSearchScope', () => {
+  it('keeps bound and discovered workspace identities intact through the sidebar model', () => {
+    const paths = ['/work/api ', '/work/api', '/work/one\\two', '/work/one/two', '//server/share', '/server/share'];
+    const { items } = buildAgentHubSidebarModel({
+      runners: [{
+        id: 'remote', online: true, hostGeneration: 'g1', remoteFsSupported: false,
+        workspaces: ['ws-12345678'], workspaceLabels: { 'ws-12345678': paths[0]! },
+        candidates: paths.slice(1).map((workspacePath, index) => ({
+          workspacePath, provider: 'codex', providerSessionId: `candidate-${index}`, title: 'Example',
+        })),
+      }],
+      sessions: [{
+        runnerId: 'remote', hubSessionId: 'bound', agent: 'codex', title: 'Example',
+        workspacePath: 'ws-12345678', online: true, executionState: 'idle',
+        controlConnected: false, hostGeneration: 'g1',
+      }],
+      selectedRunnerId: 'all', selectedAgentId: 'all', searchQuery: '', pendingCountForSession: () => 0,
+    });
+    for (const path of paths) {
+      const filtered = filterConversations(items, 'all', 'all', '', true, path, 'win32');
+      expect(filtered.items.map(item => item.workspacePath)).toEqual([path]);
+    }
+  });
+
   const localSessions = [
     makeLocalSession({ sessionId: 'loc-osmat-1', title: 'Osmat Local Fix', workspacePath: 'D:\\Workspace\\Osmat', workspaceLabel: 'Osmat', agentId: 'osmat' }),
     makeLocalSession({ sessionId: 'loc-other-1', title: 'Other Repo', workspacePath: 'D:/Workspace/Other', workspaceLabel: 'Other', agentId: 'osmat' }),
@@ -322,7 +349,7 @@ describe('dual-track filterConversations & resolveCrossSessionSearchScope', () =
 describe('command palette workspaces group', () => {
   const workspaces: WorkspaceDirectoryEntry[] = [
     { id: 'w-osmat', label: 'Osmat', path: 'D:\\Workspace\\Osmat', gitBranch: 'main', gitRepoName: 'Osmat' },
-    { id: 'w-bench', label: 'TrailBench', path: '/home/tanner/work/TrailBench', gitBranch: 'feat/evals', gitRepoName: 'TrailBench' },
+    { id: 'w-bench', label: 'TrailBench', path: '/home/demo/work/TrailBench', gitBranch: 'feat/evals', gitRepoName: 'TrailBench' },
   ];
 
   it('places workspaces after models and before sessions while keeping models right after actions', () => {
@@ -385,7 +412,7 @@ describe('command palette workspaces group', () => {
     wsEntries[1]!.run();
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onSwitchStage).toHaveBeenCalledWith('local', { clearRemote: true });
-    expect(selectWorkspacePath).toHaveBeenCalledWith('/home/tanner/work/TrailBench');
+    expect(selectWorkspacePath).toHaveBeenCalledWith('/home/demo/work/TrailBench');
 
     expect(buildWorkspacePaletteEntries({
       isPlatformGateway: true,

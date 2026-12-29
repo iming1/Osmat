@@ -10,6 +10,7 @@
  */
 import { cleanAttachmentTitle, firstPromptTitle } from './codexTranscript';
 import { publicAssetUrl } from './platformGateway';
+import { normalizeWorkspaceDisplayPath } from './sidebarWorkspaceFilter';
 import type {
   RemoteDiscoveryCandidate,
   RemoteRunnerInfo,
@@ -641,7 +642,7 @@ export function buildAgentHubSidebarModel(params: {
       pendingCount,
       isEn,
     });
-    const displayPath = normalizeReadableWorkspacePath(
+    const displayPath = normalizeWorkspaceDisplayPath(
       (runner?.workspaceLabels?.[sess.workspacePath] || sess.workspacePath) ?? '',
     );
     const nextItem: AgentHubSidebarItem = {
@@ -714,7 +715,7 @@ export function buildAgentHubSidebarModel(params: {
         pendingCount: 0,
         isEn,
       });
-      const displayPath = normalizeReadableWorkspacePath(
+      const displayPath = normalizeWorkspaceDisplayPath(
         (runner.workspaceLabels?.[cand.workspacePath] || cand.workspacePath) ?? '',
       );
       combined.push({
