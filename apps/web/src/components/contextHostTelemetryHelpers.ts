@@ -39,8 +39,12 @@ export function formatCompactPower(snap: DeviceSystemSnapshot | null, isEn: bool
 export function resolveHostTelemetryOnline(
   target: Pick<ActiveDeviceDetailTarget, 'online' | 'isLocalHost'> | null | undefined,
   snapshot: DeviceSystemSnapshot | null,
+  freshness: { stale: boolean; hasError?: boolean },
 ): boolean {
-  return Boolean(target?.online || (target?.isLocalHost && snapshot !== null));
+  return Boolean(
+    target?.online ||
+      (target?.isLocalHost && snapshot !== null && !freshness.stale && !freshness.hasError),
+  );
 }
 
 export function formatCompactActivity(snap: DeviceSystemSnapshot | null, online: boolean, isEn: boolean): string {

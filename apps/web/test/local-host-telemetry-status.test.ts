@@ -14,6 +14,8 @@ import type { OsmatProductStore } from '../src/types/product';
 const mockState = vi.hoisted(() => ({
   locale: 'zh' as 'zh' | 'en',
   snapshot: null as DeviceSystemSnapshot | null,
+  showStale: false,
+  errorMsg: '',
 }));
 
 vi.mock('../src/i18n/messages', () => ({
@@ -25,9 +27,9 @@ vi.mock('../src/state/useHostTelemetry', () => ({
     snapshot: mockState.snapshot,
     receivedAtMs: mockState.snapshot ? Date.now() : null,
     loading: false,
-    errorMsg: '',
-    isStale: false,
-    showStale: false,
+    errorMsg: mockState.errorMsg,
+    isStale: mockState.showStale,
+    showStale: mockState.showStale,
     refresh: vi.fn(async () => {}),
   }),
 }));
@@ -80,17 +82,23 @@ const stubRemoteDesktop = {
 afterEach(() => {
   mockState.locale = 'zh';
   mockState.snapshot = null;
+  mockState.showStale = false;
+  mockState.errorMsg = '';
 });
 
 describe('resolveHostTelemetryOnline', () => {
-  it('derives online status from live snapshot only for local hosts', () => {
+  it('derives online status only from fresh, error-free snapshots for local hosts', () => {
     const snap = makeSnapshot();
-    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: false }, snap)).toBe(true);
-    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: false }, null)).toBe(false);
-    expect(resolveHostTelemetryOnline({ isLocalHost: false, online: false }, snap)).toBe(false);
-    expect(resolveHostTelemetryOnline({ isLocalHost: false, online: true }, null)).toBe(true);
-    expect(resolveHostTelemetryOnline(null, snap)).toBe(false);
-    expect(resolveHostTelemetryOnline(undefined, snap)).toBe(false);
+    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: false }, snap, { stale: false })).toBe(true);
+    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: false }, snap, { stale: true })).toBe(false);
+    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: false }, snap, { stale: false, hasError: true })).toBe(false);
+    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: false }, snap, { stale: true, hasError: true })).toBe(false);
+    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: false }, null, { stale: false })).toBe(false);
+    expect(resolveHostTelemetryOnline({ isLocalHost: true, online: true }, snap, { stale: true, hasError: true })).toBe(true);
+    expect(resolveHostTelemetryOnline({ isLocalHost: false, online: false }, snap, { stale: false })).toBe(false);
+    expect(resolveHostTelemetryOnline({ isLocalHost: false, online: true }, null, { stale: false })).toBe(true);
+    expect(resolveHostTelemetryOnline(null, snap, { stale: false })).toBe(false);
+    expect(resolveHostTelemetryOnline(undefined, snap, { stale: false })).toBe(false);
   });
 });
 
@@ -131,6 +139,42 @@ describe('ContextHostTelemetryCard local host telemetry status', () => {
     expect(enHtml).toContain('<span class="ctx-host-badge">Active</span>');
     expect(enHtml).not.toContain('<span class="ctx-host-badge">Offline</span>');
     expect(enHtml.match(/class="remote-status-dot online"/g)).toHaveLength(2);
+  });
+
+  it('does not treat a stale cached snapshot or refresh failure as online when local runner is offline', () => {
+    mockState.snapshot = makeSnapshot({ activityState: 'active' });
+    mockState.showStale = true;
+    mockState.errorMsg = '无法连接本机状态服务';
+
+    mockState.locale = 'zh';
+    const zhHtml = renderToStaticMarkup(
+      createElement(ContextHostTelemetryCard, {
+        store: makeProductStore('local-node'),
+        agentHub: agentHubWithOfflineLocal,
+        remoteDesktop: stubRemoteDesktop,
+      }),
+    );
+    expect(zhHtml).toContain('24%');
+    expect(zhHtml).toContain('已过期');
+    expect(zhHtml).toContain('无法连接本机状态服务');
+    expect(zhHtml).toContain('<span class="ctx-host-badge">离线</span>');
+    expect(zhHtml).not.toContain('<span class="ctx-host-badge">使用中</span>');
+    expect(zhHtml).not.toContain('remote-status-dot online');
+
+    mockState.locale = 'en';
+    mockState.errorMsg = 'Unable to connect to local host status service';
+    const enHtml = renderToStaticMarkup(
+      createElement(ContextHostTelemetryCard, {
+        store: makeProductStore('local-node'),
+        agentHub: agentHubWithOfflineLocal,
+        remoteDesktop: stubRemoteDesktop,
+      }),
+    );
+    expect(enHtml).toContain('Stale');
+    expect(enHtml).toContain('Unable to connect to local host status service');
+    expect(enHtml).toContain('<span class="ctx-host-badge">Offline</span>');
+    expect(enHtml).not.toContain('<span class="ctx-host-badge">Active</span>');
+    expect(enHtml).not.toContain('remote-status-dot online');
   });
 
   it('does not show false online dot or remote-offline error when local host snapshot is null', () => {
@@ -252,6 +296,49 @@ describe('DeviceDetailSheet local host telemetry status & Remote Control gating'
     expect(enHtml).not.toContain('<span>Offline</span>');
     expect(enHtml).toMatch(/<button[^>]*class="dev-detail-cta is-secondary"[^>]*disabled=""/);
     expect(enHtml).toContain('Runner Offline');
+  });
+
+  it('falls back to offline status when cached local snapshot is stale or refresh fails with runner offline', () => {
+    mockState.snapshot = makeSnapshot({ activityState: 'active' });
+    mockState.showStale = true;
+    mockState.errorMsg = '无法读取本机状态 (HTTP 503)';
+
+    const zhHtml = renderToStaticMarkup(
+      createElement(DeviceDetailSheet, {
+        target: localOfflineTarget,
+        remoteDesktop: stubRemoteDesktop,
+        isEn: false,
+        onClose: () => {},
+        onViewTasks: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(zhHtml).not.toContain('dev-detail-avatar-dot is-online');
+    expect(zhHtml).not.toContain('正在使用');
+    expect(zhHtml).toContain('<span>离线</span>');
+    expect(zhHtml).toContain('已过期');
+    expect(zhHtml).toContain('无法读取本机状态 (HTTP 503)');
+    expect(zhHtml).toContain('远端通道离线');
+    expect(zhHtml).toMatch(/<button[^>]*class="dev-detail-cta is-secondary"[^>]*disabled=""/);
+
+    mockState.errorMsg = 'Unable to read local host status (HTTP 503)';
+    const enHtml = renderToStaticMarkup(
+      createElement(DeviceDetailSheet, {
+        target: localOfflineTarget,
+        remoteDesktop: stubRemoteDesktop,
+        isEn: true,
+        onClose: () => {},
+        onViewTasks: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(enHtml).not.toContain('dev-detail-avatar-dot is-online');
+    expect(enHtml).not.toContain('In Use');
+    expect(enHtml).toContain('<span>Offline</span>');
+    expect(enHtml).toContain('Stale');
+    expect(enHtml).toContain('Unable to read local host status (HTTP 503)');
+    expect(enHtml).toContain('Runner Offline');
+    expect(enHtml).toMatch(/<button[^>]*class="dev-detail-cta is-secondary"[^>]*disabled=""/);
   });
 
   it('omits online dot for local host with online: false and null snapshot', () => {

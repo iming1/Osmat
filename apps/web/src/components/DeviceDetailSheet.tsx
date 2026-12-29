@@ -123,7 +123,10 @@ export function DeviceDetailSheet({
     );
   }
 
-  const telemetryOnline = resolveHostTelemetryOnline(target, activeSnapshot);
+  const telemetryOnline = resolveHostTelemetryOnline(target, activeSnapshot, {
+    stale: showStale,
+    hasError: Boolean(errorMsg),
+  });
   const powerLabel = formatPowerLabel(activeSnapshot, isEn);
   const activityLabel = formatActivityLabel(activeSnapshot, telemetryOnline, isEn);
   const osSubtitle = activeSnapshot

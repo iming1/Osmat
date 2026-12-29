@@ -343,8 +343,13 @@ describe('telemetry sanitization, honest runner state, resume recovery & Windows
 
     installFakeBrowserEnv();
     const fetchedUrls: string[] = [];
+    let fetchCount = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       fetchedUrls.push(String(input));
+      fetchCount += 1;
+      if (fetchCount === 2) {
+        return Response.json({ ok: false, error: 'local_status_unavailable' }, { status: 503 });
+      }
       return Response.json(makeSnapshot({ hostname: 'Local-PC' }));
     }) as typeof fetch;
 
@@ -383,6 +388,29 @@ describe('telemetry sanitization, honest runner state, resume recovery & Windows
     expect(html).toContain('Runner Offline');
     const remoteBtn = findButton(tree, (txt) => txt.includes('Remote Control'));
     expect((remoteBtn?.props as { disabled?: boolean })?.disabled).toBe(true);
+
+    // Refresh fails while retaining the cached snapshot -> stale snapshot must not keep showing online/In Use
+    const refreshBtn = findButton(tree, (txt) => txt.includes('Refresh'));
+    expect(refreshBtn).toBeTruthy();
+    (refreshBtn?.props as { onClick?: () => void })?.onClick?.();
+    await flushMicrotasks();
+
+    resetCursors(h);
+    const failedTree = DeviceDetailSheet({
+      target: liveTarget,
+      remoteDesktop: stubRemote,
+      isEn: true,
+      onClose: () => {},
+      onViewTasks: () => {},
+      onToast: () => {},
+    });
+    const failedHtml = renderToStaticMarkup(failedTree);
+    expect(failedHtml).not.toContain('dev-detail-avatar-dot is-online');
+    expect(failedHtml).not.toContain('In Use');
+    expect(failedHtml).toContain('<span>Offline</span>');
+    expect(failedHtml).toContain('Stale');
+    expect(failedHtml).toContain('HTTP 503');
+    expect(failedHtml).toContain('Runner Offline');
     cleanupHarness(h);
   });
 

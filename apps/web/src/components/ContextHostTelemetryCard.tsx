@@ -264,7 +264,8 @@ export function ContextHostTelemetryCard({
     effectiveTarget?.isLocalHost && !effectiveTarget.runnerId && activeSnapshot?.hostname
       ? activeSnapshot.hostname
       : (effectiveTarget?.deviceName ?? (isEn ? 'Workstation' : '电脑工作站'));
-  const telemetryOnline = resolveHostTelemetryOnline(effectiveTarget, activeSnapshot);
+  const snapshotFreshness = { stale: showStale, hasError: Boolean(errorMsg) };
+  const telemetryOnline = resolveHostTelemetryOnline(effectiveTarget, activeSnapshot, snapshotFreshness);
   const powerLabel = formatCompactPower(activeSnapshot, isEn);
   const activityLabel = formatCompactActivity(activeSnapshot, telemetryOnline, isEn);
   const cpuPct = toNullablePct(activeSnapshot?.cpu.usagePct);
@@ -314,7 +315,11 @@ export function ContextHostTelemetryCard({
         <div className="ctx-host-switcher" role="group" aria-label={isEn ? 'Select computer' : '选择电脑'}>
           {targets.map((item) => {
             const active = effectiveTarget?.deviceKey === item.deviceKey;
-            const chipOnline = resolveHostTelemetryOnline(item, active ? activeSnapshot : null);
+            const chipOnline = resolveHostTelemetryOnline(
+              item,
+              active ? activeSnapshot : null,
+              active ? snapshotFreshness : { stale: false, hasError: false },
+            );
             const fullTitle = item.disambiguator ? `${item.deviceName} (${item.disambiguator})` : item.deviceName;
             return (
               <button
