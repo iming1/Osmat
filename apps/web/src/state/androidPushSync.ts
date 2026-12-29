@@ -351,7 +351,7 @@ export function useAndroidPushAndDeepLink(params: {
   const handlersRef = useRef(params);
   handlersRef.current = params;
   const pendingDeepLinkRef = useRef<PendingAgentHubDeepLink | null>(null);
-  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const refreshInFlightRef = useRef<{ scope: string; promise: Promise<void> } | null>(null);
   const lastNotifPermStateRef = useRef<string | null>(null);
   const accountScopeKey = buildAgentHubFcmAccountScope(params.agentHubAccountScope);
   const accountScopeKeyRef = useRef(accountScopeKey);
@@ -424,7 +424,7 @@ export function useAndroidPushAndDeepLink(params: {
           return;
         }
         const resolved = resolveRunnerlessRemoteSession(target.hubSessionId, h.agentHubSessions);
-        if (resolved.status === 'unique') {
+        if (h.agentHubHydrated && resolved.status === 'unique') {
           h.onOpenRemoteSession(resolved.session.runnerId, target.hubSessionId);
           return;
         }
@@ -458,22 +458,20 @@ export function useAndroidPushAndDeepLink(params: {
         pendingDeepLinkRef.current = nextPending;
         if (shouldRefresh && h.onRefreshSnapshot) {
           const refreshFn = h.onRefreshSnapshot;
-          let refreshPromise = refreshInFlightRef.current;
-          if (!refreshPromise) {
-            let started!: Promise<void>;
-            started = (async () => {
+          let refresh = refreshInFlightRef.current;
+          if (refresh?.scope !== currentAccountScopeKey) {
+            const promise = (async () => {
               try {
                 await refreshFn();
               } catch {
                 // ignore refresh errors and settle against latest snapshot
-              } finally {
-                if (refreshInFlightRef.current === started) refreshInFlightRef.current = null;
               }
             })();
-            refreshInFlightRef.current = started;
-            refreshPromise = started;
+            refresh = { scope: currentAccountScopeKey, promise };
+            refreshInFlightRef.current = refresh;
           }
-          void refreshPromise.then(() => {
+          void refresh.promise.then(() => {
+            if (refreshInFlightRef.current === refresh) refreshInFlightRef.current = null;
             if (pendingDeepLinkRef.current !== nextPending) return;
             nextPending.awaitingRefresh = false;
             nextPending.settleTimer = setTimeout(() => {
@@ -489,7 +487,7 @@ export function useAndroidPushAndDeepLink(params: {
               }
               const postRefresh = resolveRunnerlessRemoteSession(nextPending.hubSessionId, latest.agentHubSessions);
               clearPendingDeepLink();
-              if (postRefresh.status === 'unique') {
+              if (latest.agentHubHydrated && postRefresh.status === 'unique') {
                 latest.onOpenRemoteSession(postRefresh.session.runnerId, nextPending.hubSessionId);
               } else {
                 latest.onOpenAgentHubLobby();
@@ -521,7 +519,7 @@ export function useAndroidPushAndDeepLink(params: {
       return;
     }
     const resolved = resolveRunnerlessRemoteSession(pending.hubSessionId, params.agentHubSessions);
-    if (resolved.status === 'unique') {
+    if (params.agentHubHydrated && resolved.status === 'unique') {
       clearPendingDeepLink();
       handlersRef.current.onOpenRemoteSession(resolved.session.runnerId, pending.hubSessionId);
       return;

@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Android 通知未指定工作站时，等待实时会话列表再判断是否唯一，避免只凭部分缓存打开错误工作站。连续点击只合并同账号的刷新，换号后独立请求。
 - 修复无 Runner 标识的 AgentHub 通知深链（`ah::<hubSessionId>` 与 `?session=<hubSessionId>`）热恢复卡顿与多工作站同名会话误路由：`resolveRunnerlessRemoteSession` / `resolveRemoteDeepLinkTarget` 仅在唯一非空 `runnerId` 匹配时放行，多工作站冲突时拒绝猜测并直接回退 AgentHub 大厅；`useAndroidPushAndDeepLink` 接入 `onRefreshSnapshot: agentHub.refreshSnapshot`，在已水合快照热恢复未命中时触发单飞刷新并在刷新完成后立即打开新会话或回退大厅（不再空等 8 秒），同时保留账号围栏与用户导航取消保护。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

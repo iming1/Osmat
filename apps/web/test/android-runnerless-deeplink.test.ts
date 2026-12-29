@@ -313,6 +313,39 @@ describe('useAndroidPushAndDeepLink warm-resume refresh and ambiguity rejection'
     expect(onOpenAgentHubLobby).not.toHaveBeenCalled();
   });
 
+  it('does not reuse the previous account refresh when the new account also has a miss', async () => {
+    vi.useFakeTimers();
+    const win = createAndroidWindow(null);
+    const previous = createDeferred<void>();
+    const current = createDeferred<void>();
+    const first = renderHook({ onRefreshSnapshot: () => previous.promise });
+    win.dispatch('osmat-open-session', { sessionKey: 'ah::earlier' });
+    const onRefreshSnapshot = vi.fn(() => current.promise);
+    const second = renderHook({ agentHubAccountScope: ACCOUNT_B_SCOPE, onRefreshSnapshot });
+    win.dispatch('osmat-open-session', { sessionKey: 'ah::later' });
+    expect(onRefreshSnapshot).toHaveBeenCalledOnce();
+    previous.resolve();
+    await flushMicrotasks();
+    vi.advanceTimersByTime(1);
+    expect(second.onOpenAgentHubLobby).not.toHaveBeenCalled();
+    current.resolve();
+    await flushMicrotasks();
+    vi.advanceTimersByTime(1);
+    expect(first.onOpenAgentHubLobby).not.toHaveBeenCalled();
+    expect(second.onOpenAgentHubLobby).toHaveBeenCalledOnce();
+  });
+
+  it('does not infer a unique runner from a partial cache before hydration', () => {
+    vi.useFakeTimers();
+    createAndroidWindow('ah::same');
+    const cached = [{ runnerId: 'first', hubSessionId: 'same' }];
+    const params = renderHook({ agentHubHydrated: false, agentHubSessions: cached });
+    expect(params.onOpenRemoteSession).not.toHaveBeenCalled();
+    renderHook({ ...params, agentHubHydrated: true, agentHubSessions: [...cached, { runnerId: 'second', hubSessionId: 'same' }] });
+    expect(params.onOpenRemoteSession).not.toHaveBeenCalled();
+    expect(params.onOpenAgentHubLobby).toHaveBeenCalledOnce();
+  });
+
   it('deduplicates concurrent warm-resume taps into a single-flight refresh and settles only the latest tap', async () => {
     vi.useFakeTimers();
     const win = createAndroidWindow(null);
