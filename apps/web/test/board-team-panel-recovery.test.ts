@@ -152,6 +152,17 @@ function installHookHarness(locale: 'en' | 'zh' = 'en') {
   const depsChanged = (prev?: unknown[], next?: unknown[]) =>
     !prev || !next || prev.length !== next.length || next.some((d, i) => !Object.is(d, prev[i]));
 
+  const runEffect = (effect: () => (() => void) | void, deps?: unknown[]) => {
+    const idx = effectIdx++;
+    const prev = effects[idx];
+    if (!prev || depsChanged(prev.deps, deps)) {
+      pendingEffects.push(() => {
+        if (typeof prev?.cleanup === 'function') prev.cleanup();
+        effects[idx] = { deps, cleanup: effect() };
+      });
+    }
+  };
+
   vi.doMock('react', async () => {
     const actual = await vi.importActual<typeof import('react')>('react');
     return {
@@ -186,16 +197,8 @@ function installHookHarness(locale: 'en' | 'zh' = 'en') {
         }
         return callbacks[idx]!.fn as T;
       },
-      useEffect: (effect: () => (() => void) | void, deps?: unknown[]) => {
-        const idx = effectIdx++;
-        const prev = effects[idx];
-        if (!prev || depsChanged(prev.deps, deps)) {
-          pendingEffects.push(() => {
-            if (typeof prev?.cleanup === 'function') prev.cleanup();
-            effects[idx] = { deps, cleanup: effect() };
-          });
-        }
-      },
+      useEffect: runEffect,
+      useLayoutEffect: runEffect,
     };
   });
 
