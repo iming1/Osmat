@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 优化远端快照对账守卫（`agentHubSnapshotGuard.ts`）在大历史会话下的时间复杂度：抽离无跨调用缓存的每调用临时索引子模块 `apps/web/src/state/agentHubSnapshotIndex.ts`，在 `agentHubEventCompare.ts` 导出纯函数 `getToolArgsSignature` 与 `getToolNameTokens` 并按次记忆化，将 `analyzeConfirmedEvents`、`snapshotConfirmsStreamingTail` 与 `collectEventMarkers` / `shouldRejectRegressiveBackgroundSnapshot` 中的嵌套线性扫描替换为基于 `Map`/`Set` 的按需索引查询，保持全部既有导出签名与 1-to-1 工具认领及轮次隔离语义不变，并补充回归与 2,000 条线性扩展测试。
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
