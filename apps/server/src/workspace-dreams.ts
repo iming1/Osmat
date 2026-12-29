@@ -125,6 +125,13 @@ export class WorkspaceDreams {
     this.isExcludedSession = predicate;
   }
 
+  private sharedSummary(key: string): Summary {
+    const state = this.summaries.get(key) ?? EMPTY;
+    return state.sources.some(this.isExcludedSession)
+      ? { ...state, text: '', topics: [], sources: [] }
+      : state;
+  }
+
   private sessions(key: string) {
     return this.store.listSessionSummaries().filter(s =>
       s.agentId === 'osmat'
@@ -135,15 +142,15 @@ export class WorkspaceDreams {
 
   view(root: string) {
     const key = scopeKey(root);
-    const state = this.summaries.get(key) ?? EMPTY;
+    const state = this.sharedSummary(key);
     const sources = this.sessions(key).filter(s => state.sources.includes(s.sessionId))
       .map(({ sessionId, title }) => ({ sessionId, title }));
     return { ...state, recall: state.recall !== false, topics: activeTopics(state), sources, running: this.running.has(key), error: this.errors.get(key) };
   }
 
   context(root: string, prompt = '') {
-    const state = this.summaries.get(scopeKey(root));
-    if (!state?.text || state.recall === false) return '';
+    const state = this.sharedSummary(scopeKey(root));
+    if (!state.text || state.recall === false) return '';
     const query = prompt.toLowerCase();
     const details = activeTopics(state).map(topic => ({
       fact: topic.fact,
@@ -189,7 +196,7 @@ export class WorkspaceDreams {
 
   async run(root: string, summarize: (input: string, signal: AbortSignal) => Promise<string>) {
     const key = scopeKey(root);
-    const state = this.summaries.get(key) ?? EMPTY;
+    const state = this.sharedSummary(key);
     if (this.running.has(key) || this.store.listActiveRuns().length) return 'busy';
     const sourceSnapshot = new Map<string, string | null | undefined>(this.sessions(key).map(s => [s.sessionId, s.activeLeafId]));
     const isSourceUnchanged = () => {

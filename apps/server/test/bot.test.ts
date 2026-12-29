@@ -211,7 +211,7 @@ describe('standing assistants', () => {
     expect(hub.productStore.dreams.view(botA.workspacePath).sources.map(s => s.sessionId)).toEqual([ordinary.sessionId]);
   }, 30_000);
 
-  it('scrubs contaminated workspace-summaries.json when deleting a standing assistant', async () => {
+  it.each(['delete', 'restart'])('isolates legacy bot summaries before and after %s', async (action) => {
     const bot = await create();
     const wsKey = process.platform === 'win32' ? bot.workspacePath.toLowerCase() : bot.workspacePath;
     await hub.shutdown();
@@ -232,8 +232,12 @@ describe('standing assistants', () => {
     writeFileSync(summariesFile, JSON.stringify(contaminated));
 
     await start();
-    expect(hub.productStore.dreams.view(bot.workspacePath).text).toBe('Leaked bot triage fact');
-    expect((await send(`/v1/bots/${bot.id}`, 'DELETE')).status).toBe(200);
+    expect(hub.productStore.dreams.context(bot.workspacePath, 'triage')).toBe('');
+    expect(hub.productStore.dreams.view(bot.workspacePath)).toMatchObject({ automatic: true, text: '', topics: [], sources: [] });
+    const result = action === 'delete'
+      ? await send(`/v1/bots/${bot.id}`, 'DELETE')
+      : await send(`/v1/bots/${bot.id}/session`, 'POST', {});
+    expect(result.status).toBe(200);
     expect(hub.productStore.dreams.view(bot.workspacePath)).toMatchObject({ text: '', topics: [], sources: [] });
     const persisted = JSON.parse(readFileSync(summariesFile, 'utf8')) as Record<string, { text: string; sources: string[] }>;
     expect(persisted[wsKey]?.text).toBe('');
