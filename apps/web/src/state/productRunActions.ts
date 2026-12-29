@@ -621,10 +621,13 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   ): Promise<boolean> => {
     const opts = typeof optsOrQueuedId === 'string' ? { queuedId: optsOrQueuedId } : optsOrQueuedId;
     const queuedId = opts?.queuedId;
-    const docs = opts?.documents;
+    const cur = streamingRunRef.current;
+    const queuedItem = queuedId && cur
+      ? (queuedBySessionRef.current[cur.sessionId] ?? []).find((entry) => entry.id === queuedId)
+      : undefined;
+    const docs = opts?.documents ?? queuedItem?.documents;
     const clean = text.trim() || (docs?.length && !images?.length ? '请分析附带的文档。' : images?.length ? '请分析附带的图片。' : '');
     if (!clean || promoting.current) return false;
-    const cur = streamingRunRef.current;
     if (!cur) {
       const targetSid = opts?.targetSessionId ?? activeSessionIdRef.current;
       if (queuedId || !targetSid) return false;
@@ -635,7 +638,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const sid = cur.sessionId;
     if (opts?.targetSessionId && opts.targetSessionId !== sid) return false;
     const items = queuedBySessionRef.current[sid] ?? [];
-    const item = queuedId ? items.find((entry) => entry.id === queuedId) : createQueuedFollowUpItem(sid, clean, images, docs);
+    const item = queuedId ? queuedItem : createQueuedFollowUpItem(sid, clean, images, docs);
     if (!item || (item.steerRunId && !item.paused)) return false;
     // Register before POST: the stream receipt can arrive before the HTTP response.
     const pending = { ...item, paused: false, steerRunId: cur.runId };

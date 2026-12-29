@@ -630,11 +630,11 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     if (!target || (target.steerRunId && !target.paused) || activeSessionIdRef.current !== target.sessionId) return;
     const running = streamingRunRef.current;
     if (!running) {
-      await sendPromptRef.current(target.text, target.sessionId, { queuedId: itemId, images: target.images });
+      await sendPromptRef.current(target.text, target.sessionId, { queuedId: itemId, images: target.images, documents: target.documents });
       return;
     }
     if (running.sessionId !== target.sessionId) return;
-    await steerActiveRun(target.text, target.images, itemId);
+    await steerActiveRun(target.text, target.images, { queuedId: itemId, documents: target.documents });
   }, [steerActiveRun]);
 
   sendPromptRef.current = sendPrompt;
