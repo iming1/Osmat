@@ -209,6 +209,44 @@ type AuxiliaryRecoveryOutcome =
   | { kind: 'error'; error: unknown }
   | { kind: 'quota_exceeded'; compactedSessions: number; compactedEntries: number; error: unknown };
 
+interface SessionCompactionCandidate {
+  serialized: string;
+  compactedSessions: number;
+  compactedEntries: number;
+}
+
+function buildSessionCompactionCandidates(
+  initialSessions: PersistentChatSession[],
+  initialLength: number,
+  activeSessionId?: string,
+): SessionCompactionCandidate[] {
+  const candidates: SessionCompactionCandidate[] = [];
+  const touchedSessionIds = new Set<string>();
+  let currentSessions = initialSessions;
+  let prevLength = initialLength;
+  let compactedEntries = 0;
+
+  for (let pass = 0; pass < MAX_COMPACTION_PASSES; pass += 1) {
+    const compacted = compactSessionsForQuota(currentSessions, activeSessionId);
+    if (compacted.compactedSessions === 0) break;
+    const nextSerialized = JSON.stringify(compacted.sessions);
+    if (nextSerialized.length >= prevLength) break;
+
+    recordTouchedSessionIds(currentSessions, compacted.sessions, touchedSessionIds);
+    compactedEntries += compacted.compactedEntries;
+    currentSessions = compacted.sessions;
+    prevLength = nextSerialized.length;
+
+    candidates.push({
+      serialized: nextSerialized,
+      compactedSessions: touchedSessionIds.size,
+      compactedEntries,
+    });
+  }
+
+  return candidates;
+}
+
 function tryCompactAuxiliaryStorageForQuota(
   key: string,
   serialized: string,
@@ -228,9 +266,6 @@ function tryCompactAuxiliaryStorageForQuota(
     }
   }
 
-  const touchedSessionIds = new Set<string>();
-  let compactedEntries = 0;
-
   if (key !== SESSIONS_STORAGE_KEY) {
     let raw: string | null = null;
     let parsed: unknown = null;
@@ -245,34 +280,70 @@ function tryCompactAuxiliaryStorageForQuota(
     }
 
     if (raw && Array.isArray(parsed)) {
-      let currentSessions = normalizeSessionsList(parsed as PersistentChatSession[]);
-      let prevLength = raw.length;
+      const candidates = buildSessionCompactionCandidates(
+        normalizeSessionsList(parsed as PersistentChatSession[]),
+        raw.length,
+        activeSessionId,
+      );
 
-      for (let pass = 0; pass < MAX_COMPACTION_PASSES; pass += 1) {
-        const compacted = compactSessionsForQuota(currentSessions, activeSessionId);
-        if (compacted.compactedSessions === 0) break;
-        const nextSerialized = JSON.stringify(compacted.sessions);
-        if (nextSerialized.length >= prevLength) break;
+      if (candidates.length > 0) {
+        const mostCompactedIndex = candidates.length - 1;
+        const mostCompacted = candidates[mostCompactedIndex]!;
+        let sessionsMutated = false;
 
         try {
-          window.localStorage.setItem(SESSIONS_STORAGE_KEY, nextSerialized);
+          window.localStorage.setItem(SESSIONS_STORAGE_KEY, mostCompacted.serialized);
+          sessionsMutated = true;
         } catch {
-          break;
+          sessionsMutated = false;
         }
 
-        recordTouchedSessionIds(currentSessions, compacted.sessions, touchedSessionIds);
-        compactedEntries += compacted.compactedEntries;
-        currentSessions = compacted.sessions;
-        prevLength = nextSerialized.length;
-
-        try {
-          window.localStorage.setItem(key, serialized);
-          return { kind: 'saved', compactedSessions: touchedSessionIds.size, compactedEntries };
-        } catch (retryErr) {
-          if (!isQuotaExceededError(retryErr)) {
-            return { kind: 'error', error: retryErr };
+        if (sessionsMutated) {
+          try {
+            window.localStorage.setItem(key, serialized);
+          } catch (retryErr) {
+            let restored = false;
+            try {
+              window.localStorage.setItem(SESSIONS_STORAGE_KEY, raw);
+              restored = true;
+            } catch {
+              restored = false;
+            }
+            if (!isQuotaExceededError(retryErr)) {
+              return { kind: 'error', error: retryErr };
+            }
+            return {
+              kind: 'quota_exceeded',
+              compactedSessions: restored ? 0 : mostCompacted.compactedSessions,
+              compactedEntries: restored ? 0 : mostCompacted.compactedEntries,
+              error: retryErr,
+            };
           }
-          lastQuotaErr = retryErr;
+
+          let bestIndex = mostCompactedIndex;
+          let low = 0;
+          let high = mostCompactedIndex - 1;
+          while (low <= high) {
+            const mid = Math.floor((low + high) / 2);
+            const candidate = candidates[mid]!;
+            try {
+              window.localStorage.setItem(SESSIONS_STORAGE_KEY, candidate.serialized);
+              bestIndex = mid;
+              high = mid - 1;
+            } catch (restoreErr) {
+              if (!isQuotaExceededError(restoreErr)) {
+                break;
+              }
+              low = mid + 1;
+            }
+          }
+
+          const chosen = candidates[bestIndex]!;
+          return {
+            kind: 'saved',
+            compactedSessions: chosen.compactedSessions,
+            compactedEntries: chosen.compactedEntries,
+          };
         }
       }
     }
@@ -280,8 +351,8 @@ function tryCompactAuxiliaryStorageForQuota(
 
   return {
     kind: 'quota_exceeded',
-    compactedSessions: touchedSessionIds.size,
-    compactedEntries,
+    compactedSessions: 0,
+    compactedEntries: 0,
     error: lastQuotaErr,
   };
 }
