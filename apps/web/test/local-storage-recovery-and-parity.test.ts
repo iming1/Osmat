@@ -420,6 +420,195 @@ describe('BUG 1: localStorage QuotaExceededError compaction and explicit warning
       off();
     }
   });
+
+  it('recovers session writes across multiple compaction passes when another key consumes most of localStorage without double-counting', () => {
+    const oldUnpinned = Array.from({ length: 10 }, (_, idx) =>
+      makeSession({
+        sessionId: `sess_old_${String(idx).padStart(2, '0')}`,
+        title: `Old ${idx}`,
+        pinned: false,
+        updatedAt: `2026-12-${String(10 + idx).padStart(2, '0')}T00:00:00.000Z`,
+        entries: [makeEntry(`e_old_${idx}`, 'user', 'U'.repeat(550))],
+      }),
+    );
+    const pinned = makeSession({
+      sessionId: 'sess_pinned',
+      title: 'Pinned',
+      pinned: true,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      entries: [makeEntry('e_pin', 'user', 'P'.repeat(400))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_active',
+      title: 'Active',
+      pinned: false,
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e_act', 'user', 'A'.repeat(500))],
+    });
+
+    const fullPayload = [...oldUnpinned, pinned, active];
+    const { store, dispatched } = installMockWindow({
+      initial: { 'osmat.other.blob': 'X'.repeat(6500) },
+      maxTotalBytes: 12000,
+    });
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(LS_PRODUCT_KEYS.sessions, fullPayload, { activeSessionId: 'sess_active' });
+      expect(result.ok).toBe(true);
+      expect(result.status).toBe('compacted');
+      expect(setItemSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(warnings).toHaveLength(0);
+      expect(dispatched).toHaveLength(0);
+
+      const saved = JSON.parse(store.get(LS_PRODUCT_KEYS.sessions) ?? '[]') as PersistentChatSession[];
+      const savedById = new Map(saved.map((s) => [s.sessionId, s]));
+      expect(savedById.get('sess_pinned')?.entries).toHaveLength(1);
+      expect(savedById.get('sess_active')?.entries).toHaveLength(1);
+
+      const uniqueTouched = oldUnpinned.filter((s) => {
+        const next = savedById.get(s.sessionId);
+        return !next || next.entries.length < s.entries.length;
+      }).length;
+      expect(result.compactedSessions).toBe(uniqueTouched);
+      expect(result.compactedSessions).toBeLessThanOrEqual(oldUnpinned.length);
+      expect(result.compactedEntries).toBe(uniqueTouched);
+    } finally {
+      off();
+    }
+  });
+
+  it('recovers auxiliary key writes across multiple compaction passes over stored sessions', () => {
+    const oldUnpinned = Array.from({ length: 8 }, (_, idx) =>
+      makeSession({
+        sessionId: `sess_aux_${String(idx).padStart(2, '0')}`,
+        title: `Aux ${idx}`,
+        pinned: false,
+        updatedAt: `2026-12-${String(10 + idx).padStart(2, '0')}T00:00:00.000Z`,
+        entries: [makeEntry(`e_aux_${idx}`, 'user', 'M'.repeat(650))],
+      }),
+    );
+    const pinned = makeSession({
+      sessionId: 'sess_aux_pinned',
+      title: 'Pinned',
+      pinned: true,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      entries: [makeEntry('e_ap', 'user', 'P'.repeat(300))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_aux_active',
+      title: 'Active',
+      pinned: false,
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e_aa', 'user', 'A'.repeat(300))],
+    });
+
+    const initialSessions = [...oldUnpinned, pinned, active];
+    const auxKey = 'osmat.v2.drafts';
+    const auxValue = { draft: 'D'.repeat(5500) };
+    const { store, dispatched } = installMockWindow({
+      initial: { [LS_PRODUCT_KEYS.sessions]: JSON.stringify(initialSessions) },
+      maxTotalBytes: 10000,
+    });
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(auxKey, auxValue, { activeSessionId: 'sess_aux_active' });
+      expect(result.ok).toBe(true);
+      expect(result.status).toBe('compacted');
+      expect(result.key).toBe(auxKey);
+      expect(result.compactedSessions).toBeGreaterThan(0);
+      expect(result.compactedSessions).toBeLessThanOrEqual(oldUnpinned.length);
+      expect(store.get(auxKey)).toBe(JSON.stringify(auxValue));
+      expect(warnings).toHaveLength(0);
+      expect(dispatched).toHaveLength(0);
+
+      const saved = JSON.parse(store.get(LS_PRODUCT_KEYS.sessions) ?? '[]') as PersistentChatSession[];
+      expect(saved.find((s) => s.sessionId === 'sess_aux_pinned')?.entries).toHaveLength(1);
+      expect(saved.find((s) => s.sessionId === 'sess_aux_active')?.entries).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+
+  it('preserves existing storage and emits quota warning after multi-pass compaction exhausts all evictable sessions', () => {
+    const existingRaw = JSON.stringify([makeSession({ sessionId: 'sess_existing', pinned: true })]);
+    const unpinned = Array.from({ length: 3 }, (_, idx) =>
+      makeSession({
+        sessionId: `sess_evict_${idx}`,
+        updatedAt: `2026-12-${String(10 + idx).padStart(2, '0')}T00:00:00.000Z`,
+        entries: [makeEntry(`e_ev_${idx}`, 'user', 'E'.repeat(500))],
+      }),
+    );
+    const pinned = makeSession({
+      sessionId: 'sess_keep_pinned',
+      pinned: true,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      entries: [makeEntry('e_kp', 'user', 'P'.repeat(1200))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_keep_active',
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e_ka', 'user', 'A'.repeat(1200))],
+    });
+
+    const { store, dispatched } = installMockWindow({
+      initial: { [LS_PRODUCT_KEYS.sessions]: existingRaw },
+      maxTotalBytes: 2000,
+    });
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(LS_PRODUCT_KEYS.sessions, [...unpinned, pinned, active], {
+        activeSessionId: 'sess_keep_active',
+      });
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe('quota_exceeded');
+      expect(result.compactedSessions).toBe(unpinned.length);
+      expect(result.compactedEntries).toBe(unpinned.length);
+      expect(store.get(LS_PRODUCT_KEYS.sessions)).toBe(existingRaw);
+      expect(warnings).toEqual([{ key: LS_PRODUCT_KEYS.sessions, activeSessionId: 'sess_keep_active' }]);
+      expect(dispatched.some((ev) => ev.type === OSMAT_LOCAL_STORAGE_QUOTA_EVENT)).toBe(true);
+    } finally {
+      off();
+    }
+  });
+
+  it('terminates cleanly on zero progress or when serialized payload length stops shrinking', () => {
+    const pinned = makeSession({
+      sessionId: 'sess_only_pinned',
+      pinned: true,
+      entries: [makeEntry('e_p', 'user', 'P'.repeat(600))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_only_active',
+      entries: [makeEntry('e_a', 'user', 'A'.repeat(600))],
+    });
+    installMockWindow({ maxTotalBytes: 200 });
+    const zeroProgressSpy = vi.spyOn(window.localStorage, 'setItem');
+    const zeroRes = writeLocalJson(LS_PRODUCT_KEYS.sessions, [pinned, active], {
+      activeSessionId: 'sess_only_active',
+      silentQuotaWarning: true,
+    });
+    expect(zeroRes.ok).toBe(false);
+    expect(zeroRes.status).toBe('quota_exceeded');
+    expect(zeroProgressSpy).toHaveBeenCalledTimes(1);
+
+    // Raw unnormalized session whose normalized + compacted JSON is longer than the original payload
+    const minimalRaw = [{ sessionId: 's_min', entries: [makeEntry('e_min', 'user', 'x')] }];
+    installMockWindow({ maxTotalBytes: 50 });
+    const nonShrinkSpy = vi.spyOn(window.localStorage, 'setItem');
+    const nonShrinkRes = writeLocalJson(LS_PRODUCT_KEYS.sessions, minimalRaw, {
+      silentQuotaWarning: true,
+    });
+    expect(nonShrinkRes.ok).toBe(false);
+    expect(nonShrinkRes.status).toBe('quota_exceeded');
+    expect(nonShrinkSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('BUG 2: Corrupt or missing entries/todos hydration recovery', () => {
