@@ -129,8 +129,9 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
     const mockFetch: typeof fetch = (async (input, init) => {
       const u = String(input);
       if (u.endsWith('/v1/magpie/mcp/web-search')) {
+        const { id } = JSON.parse(String(init?.body));
         return new Response(
-          JSON.stringify({ jsonrpc: '2.0', id: '1', result: { content: [{ type: 'text', text: 'LIVE_SEARCH_HIT' }] } }),
+          JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'LIVE_SEARCH_HIT' }] } }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
@@ -219,11 +220,12 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
       dataDir,
       workspaceDir: wsDir,
       skipAdbProbe: true,
-      fetchImpl: (async (input) => {
+      fetchImpl: (async (input, init) => {
         const u = String(input);
         requestedUrls.push(u);
         if (u.includes('/v1/magpie/mcp/')) {
-          return new Response(JSON.stringify({ jsonrpc: '2.0', id: '1', result: { tools: [] } }), { status: 200 });
+          const { id } = JSON.parse(String(init?.body));
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [] } }), { status: 200 });
         }
         return new Response(JSON.stringify({ data: [{ id: 'custom/magpie-model-1', owned_by: 'custom-magpie' }] }), {
           status: 200,
