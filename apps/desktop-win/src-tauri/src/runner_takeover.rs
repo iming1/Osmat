@@ -7,10 +7,10 @@ fn enter_legacy_takeover_guard(
     shutting_down: &AtomicBool,
     stop_requested: &AtomicBool,
     lifecycle_gen: &AtomicU64,
-) -> Result<u64, RunnerActionOutcome> {
+) -> Result<u64, Box<RunnerActionOutcome>> {
     let op_gen = lifecycle_gen.load(Ordering::SeqCst);
     if let Some(outcome) = check_shutdown_guard(shutting_down) {
-        return Err(outcome);
+        return Err(Box::new(outcome));
     }
     stop_requested.store(false, Ordering::SeqCst);
     if let Some(outcome) = outcome_for_startup_abort(check_startup_generation(
@@ -19,7 +19,7 @@ fn enter_legacy_takeover_guard(
         stop_requested,
         lifecycle_gen,
     )) {
-        return Err(outcome);
+        return Err(Box::new(outcome));
     }
     Ok(op_gen)
 }
@@ -39,7 +39,7 @@ pub fn takeover_legacy_runner(disable_legacy_autostart: bool) -> RunnerActionOut
         &RUNNER_LIFECYCLE_GEN,
     ) {
         Ok(op_gen) => op_gen,
-        Err(outcome) => return outcome,
+        Err(outcome) => return *outcome,
     };
     if is_managed_runner_alive().is_some() {
         return RunnerActionOutcome {
