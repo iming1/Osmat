@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复输入框浮层焦点钩子（`useComposerPopoverFocus`）与异步开关的键盘焦点路由问题：为监听 `useEffect` 补齐 `focusKey` 依赖以在 `ComposerAddMenuPopover` 切换规则子视图返回后重绑键盘与 IME 监听；在 `[role="radiogroup"]`、`[role="listbox"]`、`[role="tablist"]` 内放行方向键与 `Home`/`End` 给 React 漫游选择处理器；当浮层内存在已展开的 `[role="tooltip"].is-open` 帮助提示时延后 `Escape` 关闭浮层（先关提示再关浮层）；并将 `ComposerRulesPopoverContent` 规则开关与 `ComposerModelList` 服务商配置胶囊的异步忙碌态由 `disabled` 改为 `aria-busy` 搭配重入守卫，防止保存期间焦点跌落至 `document.body`。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
