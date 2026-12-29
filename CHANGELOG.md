@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 贯通桌面端与 Web 端 `runner_starting` / `runnerStarting` 启动态透传并加固启动期保护：在 Rust `OsmatRunnerStatus` 与 `DesktopOsmatRunnerStatus` 暴露 `runnerStarting`，在 `resolve_start_reap_or_reuse` 保护启动宽限期内的托管子进程不被手动启动误杀，在服务端 `doAutoBindToGateway` 允许处于 `daemon_starting` 的非 PATH 外部执行器进入 `start()` 等待就绪并绑定（保持 `409 EXTERNAL_RUNNER_PROTECTED`），并在执行器卡片展示"启动中…"状态徽章且禁用启动按钮。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
