@@ -150,6 +150,11 @@ describe('non-diff Bash and Read logs are rejected as diffs', () => {
 });
 
 describe('tool diff file identity', () => {
+  it('preserves real directories when both unified headers use the same path', () => {
+    const patches = ['a/x.ts', 'b/x.ts', 'x.ts'].map(path => `--- ${path}\n+++ ${path}\n@@ -1 +1 @@\n-old\n+new`);
+    expect(parseAllUnifiedDiffs(patches.join('\n')).map(item => item.filePath)).toEqual(['a/x.ts', 'b/x.ts', 'x.ts']);
+  });
+
   it('keeps real a/ and b/ directories distinct from the root when aggregating edits', () => {
     const diffs = extractSessionDiffsFromItems(['a/x.ts', 'b\\x.ts', 'x.ts'].map((file_path) => ({
       kind: 'tool',

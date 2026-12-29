@@ -233,7 +233,8 @@ function buildParsedFromUnified(rawPatch: string, fallbackTitle = ''): ParsedDif
         ? 'deleted'
         : 'modified';
   const selectedPath = !isNewNull && newPath ? newPath : oldPath;
-  const gitPath = /^[ab]\//.test(selectedPath) ? selectedPath.slice(2).replace(REDACTED_RE, '').trim() : '';
+  const gitHeaders = (isOldNull || oldPath.startsWith('a/')) && (isNewNull || newPath.startsWith('b/'));
+  const gitPath = gitHeaders ? selectedPath.slice(2).replace(REDACTED_RE, '').trim() : '';
   const filePath = gitPath || cleanFilePath(selectedPath, fallbackTitle);
   const { lines, added, removed } = annotateUnifiedLines(rawLines);
   if (lines.length === 0) return null;
