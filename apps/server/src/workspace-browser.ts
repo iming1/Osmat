@@ -219,7 +219,6 @@ export class RegisteredWorkspaceBrowser {
   private readonly workspacesFile: string | null;
   private readonly workspaces = new Map<string, WorkspaceDirectoryEntry>();
   private readonly scopedWorkspaces = new Map<string, WorkspaceDirectoryEntry>();
-  private readonly realPathCache = new Map<string, string>();
   private listedAt = 0;
 
   constructor(options: { defaultWorkspaceRoot: string; dataDir?: string | null }) {
@@ -295,14 +294,6 @@ export class RegisteredWorkspaceBrowser {
     };
     this.workspaces.set(id, entry);
     return entry;
-  }
-
-  private getCachedRealPath(absPath: string): string | null {
-    const cached = this.realPathCache.get(absPath);
-    if (cached !== undefined) return cached;
-    const real = safeRealpath(absPath);
-    if (real) this.realPathCache.set(absPath, real);
-    return real;
   }
 
   public getWorkspacesSnapshot(): WorkspaceDirectoryEntry[] {
@@ -482,12 +473,12 @@ export class RegisteredWorkspaceBrowser {
     if (!candidateDir?.trim()) return null;
     const direct = this.resolveRegisteredWorkspacePath(candidateDir);
     if (direct) return direct;
-    const candidateReal = this.getCachedRealPath(resolve(candidateDir.trim()));
+    const candidateReal = safeRealpath(resolve(candidateDir.trim()));
     if (!candidateReal) return null;
     let bestMatch: string | null = null;
     for (const pool of [this.workspaces.values(), this.scopedWorkspaces.values()]) {
       for (const ws of pool) {
-        const wsReal = this.getCachedRealPath(ws.path);
+        const wsReal = safeRealpath(ws.path);
         if (wsReal && isPathInsideRoot(wsReal, candidateReal)) {
           if (!bestMatch || ws.path.length > bestMatch.length) bestMatch = ws.path;
         }
