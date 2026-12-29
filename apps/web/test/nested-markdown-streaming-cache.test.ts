@@ -170,6 +170,17 @@ afterEach(() => {
 describe('NestedMarkdownBody streaming cache & parity', () => {
   const alertWithCode = ['> [!NOTE]', '> ```txt', '> alpha', '>', '> beta', '> ```'].join('\n');
 
+  it.each([false, true])('keeps loose and nested lists together across callout blank lines (streaming=%s)', (isStreaming) => {
+    const content = '> [!NOTE]\n> 1. Alpha\n>\n> 1. Beta\n>\n>    - Nested\n>\n> After';
+    const html = renderToStaticMarkup(createElement(MarkdownView, { content, isStreaming }));
+    expect(html.match(/<ol\b/g)).toHaveLength(1);
+    expect(html).toContain('md-list-nested');
+    expect(html).toContain('<p class="md-paragraph">After</p>');
+    const segments: string[] = [];
+    visitMarkdownHighlightSegments(content, (text) => segments.push(text));
+    expect(segments).toEqual(['Alpha', 'Beta', 'Nested', 'After']);
+  });
+
   it.each([false, true])('preserves empty code lines inside a callout (streaming=%s)', (isStreaming) => {
     const html = renderToStaticMarkup(createElement(MarkdownView, { content: alertWithCode, isStreaming }));
     expect(html).toContain('<code>alpha\n\nbeta</code>');

@@ -339,8 +339,12 @@ export function splitMarkdownBlocksWithSettleOffset(
     }
 
     if (!lineTrimmed) {
-      flush();
-      if (hasNewline) markSettled(nextCursor);
+      if (bufKind === 'list') {
+        buf.push(line);
+      } else {
+        flush();
+        if (hasNewline) markSettled(nextCursor);
+      }
       cursor = nextCursor;
       continue;
     }
@@ -380,7 +384,7 @@ export function splitMarkdownBlocksWithSettleOffset(
       flush();
     } else if (bufKind === 'quote' && !isQuote) {
       flush();
-    } else if (bufKind === 'list' && !isList && !isIndented && (isQuote || startsTable)) {
+    } else if (bufKind === 'list' && !isList && !isIndented && (isQuote || startsTable || !buf.at(-1)?.trim())) {
       flush();
     } else if (bufKind === 'para' && (isQuote || isList || startsTable)) {
       flush();
