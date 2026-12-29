@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复模型发现协议归类、探测缓存隔离与 Runner 元数据一致性：为 `parseDiscoveredModelsPayload` 与 `normalizeDiscoveredRawModel` 补充原生 Anthropic 端点识别（默认归类 `anthropic-messages` 并向 `resolveModelDescriptor` 的非内置模型透传 `resolveFallbackWireApi`）；将 `discoverMagpieModelsReadOnly` 的强制刷新代次与在途清理收敛至按 `cacheKey` 隔离，并为 `POST /v1/models/probe` 草稿探测启用无状态 `bypassCache` 避免误清活跃配置缓存；`backfillModelDescriptorFromBuiltin` 对已知非推理内置模型同步清除 `reasoningUnknown` / `supportedEffortsUnknown`；`resolveLiveOsmatModels` 回退默认模型补齐内置展示名、上下文窗口与推理档位，`withLocalClaudeEfforts` 对已存在的 `max` 档位去重。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

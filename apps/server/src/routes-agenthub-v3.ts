@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
+import { findBuiltinModelMatch, getDefaultModelCatalog } from '@osmat/plugins';
 import { normalizeRemoteV3Path, stripOsmatTokenFromSearch, type AgentHubGatewayClient } from './agenthub-client.js';
 import type { AgentHubRunnerSidecarManager } from './agenthub-runner-sidecar.js';
 import { findAntigravitySwarmForConversation, listAntigravitySwarms } from './antigravity-swarm.js';
@@ -80,14 +81,38 @@ export interface AgentHubRouteContext {
   fetchImpl?: typeof fetch;
 }
 
+function buildFallbackOsmatModel(
+  defaultModelId: string | undefined,
+  store?: OsmatHubStore,
+): Array<Record<string, unknown>> {
+  const cleanId = (defaultModelId ?? '').trim();
+  if (!cleanId) return [];
+  const builtin = findBuiltinModelMatch(
+    getDefaultModelCatalog(store?.getDiyProfile().tierOverrides),
+    cleanId,
+  );
+  return [
+    {
+      id: cleanId,
+      name: cleanId,
+      display_name: builtin?.displayName || cleanId,
+      ...(builtin
+        ? {
+            context_window: builtin.contextWindow,
+            supported_reasoning_levels: [...builtin.supportedEfforts],
+          }
+        : {}),
+      is_default: true,
+    },
+  ];
+}
+
 async function resolveLiveOsmatModels(ctx: AgentHubRouteContext): Promise<Array<Record<string, unknown>>> {
   const settings = ctx.productStore.getSettings();
   const allowFallbackMagpie = isFallbackMagpieAllowed(ctx.magpieLifecycle, ctx.magpieUrl);
   const baseRaw = settings.upstreamBaseUrl?.trim() || resolveFallbackMagpieUrl(ctx.magpieLifecycle, ctx.magpieUrl);
   if (!baseRaw.trim() || !ctx.store) {
-    return settings.defaultModelId
-      ? [{ id: settings.defaultModelId, name: settings.defaultModelId, display_name: settings.defaultModelId }]
-      : [];
+    return buildFallbackOsmatModel(settings.defaultModelId, ctx.store);
   }
   try {
     const endpointBase = resolveEffectiveUpstreamBase(baseRaw);
@@ -111,9 +136,7 @@ async function resolveLiveOsmatModels(ctx: AgentHubRouteContext): Promise<Array<
       }));
     }
   } catch { /* fall through */ }
-  return settings.defaultModelId
-    ? [{ id: settings.defaultModelId, name: settings.defaultModelId, display_name: settings.defaultModelId }]
-    : [];
+  return buildFallbackOsmatModel(settings.defaultModelId, ctx.store);
 }
 
 export async function handleEmbeddedAgentHubRoute(
