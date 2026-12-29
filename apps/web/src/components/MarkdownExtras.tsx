@@ -517,6 +517,7 @@ export function parseColumnAlign(cell: string): 'left' | 'center' | 'right' {
 
 export interface NestedListItemNode {
   indent: number;
+  marker: string;
   ordered: boolean;
   startNum: number;
   checked: boolean | null;
@@ -530,7 +531,7 @@ export interface ListGroupNode {
   items: NestedListItemNode[];
 }
 
-const LIST_ITEM_RE = /^(\s*)(?:([-*+])|(\d+)[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/;
+const LIST_ITEM_RE = /^(\s*)([-*+]|(\d+)[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/;
 
 export function buildListTree(lines: string[]): NestedListItemNode[] {
   const flat: NestedListItemNode[] = [];
@@ -540,6 +541,7 @@ export function buildListTree(lines: string[]): NestedListItemNode[] {
       const parsedStart = m[3] ? Number.parseInt(m[3], 10) : Number.NaN;
       flat.push({
         indent: (m[1] ?? '').replace(/\t/g, '  ').length,
+        marker: m[2]!.slice(-1),
         ordered: Boolean(m[3]),
         startNum: Number.isFinite(parsedStart) ? Math.max(0, parsedStart) : 1,
         checked: m[4] !== undefined ? m[4].toLowerCase() === 'x' : null,
@@ -573,7 +575,7 @@ function groupSiblingListItems(nodes: NestedListItemNode[]): ListGroupNode[] {
   const groups: ListGroupNode[] = [];
   for (const node of nodes) {
     const prev = groups[groups.length - 1];
-    if (prev && prev.ordered === node.ordered) {
+    if (prev && prev.items[0]!.marker === node.marker) {
       prev.items.push(node);
     } else {
       groups.push({ ordered: node.ordered, startNum: node.startNum, items: [node] });

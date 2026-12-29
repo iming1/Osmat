@@ -170,6 +170,16 @@ afterEach(() => {
 describe('NestedMarkdownBody streaming cache & parity', () => {
   const alertWithCode = ['> [!NOTE]', '> ```txt', '> alpha', '>', '> beta', '> ```'].join('\n');
 
+  it.each(['', '> [!TIP]\n'])('starts new sibling lists when markers change, prefix=%s', (prefix) => {
+    const rows = ['1. Alpha', '', '7) Beta', '   - First', '', '   + Second', '8) Gamma', '', '* Last', '', '- Done'];
+    const content = prefix + rows.map(line => prefix ? `> ${line}` : line).join('\n');
+    const html = renderToStaticMarkup(createElement(MarkdownView, { content }));
+    expect(html.match(/<ol\b/g)).toHaveLength(2);
+    expect(html).toContain('<ol class="md-list" start="7">');
+    expect(html.match(/<ul class="md-list md-list-nested">/g)).toHaveLength(2);
+    expect(html.match(/<ul class="md-list">/g)).toHaveLength(2);
+  });
+
   it.each([false, true])('keeps loose and nested lists together across callout blank lines (streaming=%s)', (isStreaming) => {
     const content = '> [!NOTE]\n> 1. Alpha\n>\n> 1. Beta\n>\n>    - Nested\n>\n> After';
     const html = renderToStaticMarkup(createElement(MarkdownView, { content, isStreaming }));
