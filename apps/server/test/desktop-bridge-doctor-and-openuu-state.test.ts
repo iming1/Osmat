@@ -108,6 +108,23 @@ describe('DesktopNativeBridge fail-closed doctor/verifyFloorJob & nullable OpenU
     expect(r3.error).toBe('unexpected exit 1');
   });
 
+  it.each([
+    [{}, 0],
+    [{ ok: 'false', driverAvailable: true }, 0],
+    [{ ok: true, driverAvailable: 'false' }, 0],
+    [{ ok: true, driverAvailable: true }, 1],
+  ] as const)('does not invent a healthy driver for %j and exit %i', async (body, exitCode) => {
+    const bridge = makeBridge(JSON.stringify(body), exitCode);
+    expect(await bridge.doctor()).toMatchObject({ ok: false, driverAvailable: false, integrityLevel: 'Unknown' });
+  });
+
+  it('requires a successful exit and explicit kernel evidence for FloorJob verification', async () => {
+    const valid = { ok: true, jobKillOnCloseArmed: true, breakawayAllowed: false, survivingProcessesAfterClose: 0 };
+    expect((await makeBridge(JSON.stringify(valid), 1).verifyFloorJob()).ok).toBe(false);
+    expect((await makeBridge(JSON.stringify({ ok: true }), 0).verifyFloorJob()).ok).toBe(false);
+    expect((await makeBridge(JSON.stringify({ ...valid, survivingProcessesAfterClose: 1 }), 0).verifyFloorJob()).ok).toBe(false);
+  });
+
   it('doctor() preserves healthy capabilities when driver returns ok: true', async () => {
     const bridge = makeBridge(
       JSON.stringify({

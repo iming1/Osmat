@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Windows 驱动诊断要求正常退出并明确报告可用。超时、非零退出、空对象或字符串形式的布尔值不再被当成成功；FloorJob 验证还要求明确启用关闭回收、禁止逃逸且无存活子进程。
 - 修复 Windows 原生驱动健康检查与 OpenUU 运行态误报：`DesktopNativeBridge.doctor()` 在驱动返回 `ok: false` 或非零退出且未确认 `ok: true` 时改为 fail-closed 并保留真实错误（不再伪造 `driverAvailable: true` 与健康能力），`verifyFloorJob()` 在失败时保留 `json.error` / `errorMessage`；`GET /v1/desktop/host-status` 与诊断包 `buildHostDriverSummary()` 同步校验 `report.ok`（异常时返回 503 与 `unavailable` + `null` 能力）；`DeviceRemoteDesktopHostInfo['openuu'].running` 放宽为 `boolean | null`，`probeOpenUuConfigMetadata()`、`systemStatus()` 与缓存命中的 `getRemoteControlHostInfo()` 对未实测的 OpenUU 进程状态保持 `null`（避免远控通告误报 `host_running: false`），并补充回归单测。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

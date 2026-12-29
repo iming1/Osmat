@@ -263,20 +263,20 @@ export class DesktopNativeBridge {
   async doctor(): Promise<DesktopHostDoctorReport> {
     const bin = this.resolveDriverBinaryPath();
     if (bin) {
-      const { json, errorMessage } = await this.runDriverSubcommand(bin, 'doctor');
-      if (json && json.ok !== false && (!errorMessage || json.ok === true)) {
+      const { json, errorMessage, timedOut } = await this.runDriverSubcommand(bin, 'doctor');
+      if (!errorMessage && !timedOut && json?.ok === true && json.driverAvailable === true) {
         return {
-          ok: Boolean(json.ok ?? true),
+          ok: true,
           platform: optStr(json.platform) ?? process.platform,
-          driverAvailable: Boolean(json.driverAvailable ?? true),
-          dpiAwareness: (json.dpiAwareness as DesktopHostDoctorReport['dpiAwareness']) ?? 'PerMonitorAwareV2',
+          driverAvailable: true,
+          dpiAwareness: (json.dpiAwareness as DesktopHostDoctorReport['dpiAwareness']) ?? 'Unavailable',
           pid: asNum(json.pid, process.pid),
-          integrityLevel: (json.integrityLevel as WindowsIntegrityLabel) ?? 'Medium',
-          integrityRid: asNum(json.integrityRid, 0x2000),
+          integrityLevel: (json.integrityLevel as WindowsIntegrityLabel) ?? 'Unknown',
+          integrityRid: asNum(json.integrityRid, 0),
           selfSetPids: Array.isArray(json.selfSetPids) ? (json.selfSetPids as number[]) : [process.pid],
-          floorJobKernelVerified: Boolean(json.floorJobKernelVerified),
-          antiFlashCloakSupported: Boolean(json.antiFlashCloakSupported ?? true),
-          snapLayoutsSupported: Boolean(json.snapLayoutsSupported ?? true),
+          floorJobKernelVerified: json.floorJobKernelVerified === true,
+          antiFlashCloakSupported: json.antiFlashCloakSupported === true,
+          snapLayoutsSupported: json.snapLayoutsSupported === true,
           webviewLoaded: typeof json.webviewLoaded === 'boolean' ? json.webviewLoaded : undefined,
           workingSetMb: optNum(json.workingSetMb),
           privateBytesMb: optNum(json.privateBytesMb),
@@ -452,23 +452,25 @@ export class DesktopNativeBridge {
         detail: DRIVER_NOT_FOUND_MSG,
       };
     }
-    const { json, errorMessage } = await this.runDriverSubcommand(bin, 'verify-floor-job');
+    const { json, errorMessage, timedOut } = await this.runDriverSubcommand(bin, 'verify-floor-job');
     if (json) {
+      const ok = !errorMessage && !timedOut && json.ok === true && json.jobKillOnCloseArmed === true &&
+        json.breakawayAllowed === false && json.survivingProcessesAfterClose === 0;
       const rawDetail = optStr(json.detail);
       const rawError = optStr(json.error);
       const detail =
         rawDetail && rawDetail.trim().length > 0
           ? rawDetail
-          : json.ok !== true
+          : !ok
             ? (rawError && rawError.trim().length > 0 ? rawError : undefined) ??
               errorMessage ??
               'Native FloorJob verification failed.'
             : 'Native FloorJob verification completed.';
       return {
-        ok: Boolean(json.ok) && json.breakawayAllowed !== true,
-        jobKillOnCloseArmed: Boolean(json.jobKillOnCloseArmed),
+        ok,
+        jobKillOnCloseArmed: json.jobKillOnCloseArmed === true,
         breakawayAllowed: false,
-        windowsHideApplied: Boolean(json.windowsHideApplied ?? true),
+        windowsHideApplied: json.windowsHideApplied === true,
         spawnedChildPid: asNum(json.spawnedChildPid, 0),
         spawnedGrandchildPid: optNum(json.spawnedGrandchildPid),
         survivingProcessesAfterClose: asNum(json.survivingProcessesAfterClose, 0),
