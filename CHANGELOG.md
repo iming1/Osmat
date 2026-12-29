@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复 Windows 桌面端异步本机恢复误取消已排队远端通知深链的问题（`useProductStore.ts`、`product.ts`、`useDesktopNotificationDeepLink.ts`、`App.tsx`）：在 `useProductStore` 新增单调计数 `localNavigationSeq` 并为 `setActiveSessionId` 增加 `{ automatic?: boolean }` 参数，仅在 `resolveBootstrapLocalSession` 与 `fetchActiveProductRuns` 两处自动恢复调用传入 `{ automatic: true }`，所有用户主动切换会话、新建对话与网关切换重置继续递增计数；`useDesktopNotificationDeepLink` 改为按 `baselineLocalNavigationSeq` 判定显式本机导航，使冷启动或托盘唤醒后的延迟自动恢复不再丢弃待打开的远端 Toast 目标，同时保留用户手动切换时的取消语义并补充回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
