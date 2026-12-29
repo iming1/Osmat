@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 对齐 Android 远端问题推送刷新与身份提取逻辑至审批路径：在 `RemoteWorkMonitor.cancelQuestionFromPush` 清除已匹配问题（含无 runner 与指定 runner 分支）后按前台/后台模式统一触发 `refreshAuthoritativeState()`，使同轮后续问题或完成态即时浮现；抽离 `RemoteQuestionIdentity.resolve` 替代 `remoteQuestionId`，在 `reconcile` 中保留桌面观测空 `current_turn_id` 场景下的 `turn_id` 并按审批同规则确定性选取首个待回答问题（跨轮或空 `turn_id` 歧义仍返回 `null`），并补充对应单测。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
