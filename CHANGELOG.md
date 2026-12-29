@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 为 Hub 优雅关闭补充有界运行排空与子进程清理预算（`ProductRunRegistry.abortAndDrainActiveRuns`、`createServerShutdown`、`runShutdownWithHardExit`）：`POST /v1/internal/shutdown` 在刷新存储前等待在途运行处理完收尾写入（默认 500ms 预算，保持 HTTP 200 契约不变）；子进程清理（`runnerSidecar.shutdown`、`stopBackgroundProcesses`、`disposeMcpPool`）受独立超时预算（默认 1500ms）约束并保留错误上报，确保终态 `store.flush()`、`productStore.flush()`、`productStore.close()` 与 `collab.close()` 始终执行；独立模式 `SIGINT`/`SIGTERM` 增加硬退出兜底定时器（默认 5000ms），并将 Windows 宿主 `stop_managed_hub_child()` 的 HTTP 200 后退出等待窗口对齐至 2500ms。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
