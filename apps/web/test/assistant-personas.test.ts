@@ -370,4 +370,3 @@ describe('ComposerPersonaPicker selection & custom snapshot UI states', () => {
     expect(buttons[1]!.props['aria-pressed']).toBe(false);
   });
 });
-

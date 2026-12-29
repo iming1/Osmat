@@ -6,6 +6,7 @@ import { ProductSqliteEngine, tryLoadNodeSqlite } from '../src/product-sqlite.js
 import {
   buildFtsMatchQuery,
   buildSessionSearchPlan,
+  initProductSqliteSchema,
   rowToLikeSearchHit,
 } from '../src/product-sqlite-schema.js';
 import {
@@ -75,6 +76,27 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(engine.searchSessions('alpha', 1, 5)).toEqual([]);
     expect(likeSpy).not.toHaveBeenCalled();
     likeSpy.mockRestore();
+  });
+
+  it('repairs a v14 permissions database without losing its sessions or policy', () => {
+    const sqlite = tryLoadNodeSqlite();
+    if (!sqlite) return;
+    const db = new sqlite.DatabaseSync(':memory:');
+    try {
+      initProductSqliteSchema(db);
+      db.exec(`ALTER TABLE sessions DROP COLUMN assistant_id;
+        ALTER TABLE sessions DROP COLUMN assistant_instruction;
+        ALTER TABLE sessions ADD COLUMN permission_policy TEXT;
+        INSERT INTO sessions (session_id, title, created_at, updated_at, permission_policy)
+          VALUES ('existing', 'kept', '2026-12-29', '2026-12-29', 'plan');`);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
+      initProductSqliteSchema(db);
+      initProductSqliteSchema(db);
+      expect(db.prepare('SELECT title, permission_policy, assistant_id, assistant_instruction FROM sessions').get())
+        .toEqual({ title: 'kept', permission_policy: 'plan', assistant_id: null, assistant_instruction: null });
+    } finally {
+      db.close();
+    }
   });
 
   it.each(['generation_params_json', 'group_id'])('upgrades v11 databases missing %s', async (missing) => {

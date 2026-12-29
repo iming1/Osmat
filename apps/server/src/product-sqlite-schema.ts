@@ -317,6 +317,10 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
 
 const PRODUCT_SQLITE_SCHEMA_VERSION = 14;
 
+function readSessionColumns(db: SqliteDatabaseLike): Set<string> {
+  return new Set(db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)));
+}
+
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
   const verRow = db.prepare('PRAGMA user_version').get();
@@ -327,7 +331,10 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     );
   }
   if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION) {
-    return probeFtsTableAvailable(db) ? 'unicode61' : 'none';
+    const columns = readSessionColumns(db);
+    if (columns.has('assistant_id') && columns.has('assistant_instruction')) {
+      return probeFtsTableAvailable(db) ? 'unicode61' : 'none';
+    }
   }
 
   db.exec('BEGIN IMMEDIATE');
@@ -345,9 +352,7 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     if (!checkpointColumns.has('turn_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN turn_id TEXT');
     if (!checkpointColumns.has('entry_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN entry_id TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS idx_checkpoints_session_turn ON checkpoints (session_id, turn_id, seq DESC);');
-    const sessionColumns = new Set(
-      db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)),
-    );
+    const sessionColumns = readSessionColumns(db);
     if (!sessionColumns.has('effort')) db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
     if (!sessionColumns.has('generation_params_json')) db.exec('ALTER TABLE sessions ADD COLUMN generation_params_json TEXT');
     if (!sessionColumns.has('active_leaf_id')) db.exec('ALTER TABLE sessions ADD COLUMN active_leaf_id TEXT');
