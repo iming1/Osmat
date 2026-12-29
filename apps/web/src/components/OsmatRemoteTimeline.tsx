@@ -24,6 +24,7 @@ import { LiveTurnProgress } from './LiveTurnProgress';
 import { IconClose } from './Icons';
 import { buildCompareSiblingMap, MultiModelCompareGroup } from './MultiModelCompareGroup';
 import { OsmatHistoricalTurns } from './OsmatHistoricalTurns';
+import type { TimelineFindHiddenTargetNotice } from './TimelineFindBar';
 import type { TimelineFindActiveState } from './TimelineFindController';
 import { JumpToLatest } from './TimelineMessageActions';
 import { TurnRestoreDialog } from './TurnRestoreDialog';
@@ -143,6 +144,22 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
         && blocks.some((b) => b.kind === 'tool_group' && b.items.some((i) => i.id === activeJumpTarget.entryId)),
     ),
     [activeJumpTarget, blocks, effectiveShowToolActivity],
+  );
+  const localHiddenToolNotice = useMemo<TimelineFindHiddenTargetNotice | null>(
+    () => (isJumpTargetHiddenTool
+      ? {
+          message: locale === 'en' ? 'Matched tool activity is hidden by display settings.' : '命中的工具活动已按显示偏好隐藏。',
+          actionLabel: locale === 'en' ? 'Show tool activity' : '显示工具活动',
+          onAction: () => setRevealedToolJumpKey(activeJumpKey),
+          ...(store.clearSearchJumpTarget
+            ? {
+                dismissLabel: locale === 'en' ? 'Dismiss' : '关闭',
+                onDismiss: store.clearSearchJumpTarget,
+              }
+            : {}),
+        }
+      : null),
+    [activeJumpKey, isJumpTargetHiddenTool, locale, store.clearSearchJumpTarget],
   );
   const modelById = useMemo(() => new Map(store.models.map((m) => [m.id, m])), [store.models]);
   const prevVisibleToolGroupsRef = useRef<Map<string, Extract<TimelineBlock, { kind: 'tool_group' }>>>(new Map());
@@ -294,7 +311,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     if (viewportStage.jumpToMessage(activeJumpTarget.entryId, 0)) {
       scrolledJumpKeyRef.current = jumpKey;
     }
-  }, [activeJumpTarget, entries.length, visibleBlocks.length, viewportStage.jumpToMessage]);
+  }, [activeJumpTarget, effectiveShowToolActivity, entries.length, visibleBlocks.length, viewportStage.jumpToMessage]);
   const expandHistory = (start: number) => {
     windowPinRef.current = EMPTY_NATIVE_WINDOW_PIN;
     viewportStage.keepHistoryPosition(start);
@@ -477,6 +494,29 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     </>
   );
 
+  const renderHiddenToolNotice = (notice: TimelineFindHiddenTargetNotice) => (
+    <div className="timeline-find-notice" role="status">
+      <span>{notice.message}</span>
+      <button
+        type="button"
+        className="btn btn-compact timeline-find-notice-btn"
+        onClick={notice.onAction}
+      >
+        {notice.actionLabel}
+      </button>
+      {notice.onDismiss ? (
+        <button
+          type="button"
+          className="remote-search-clear"
+          aria-label={notice.dismissLabel ?? (locale === 'en' ? 'Dismiss' : '关闭')}
+          onClick={notice.onDismiss}
+        >
+          <IconClose size={12} />
+        </button>
+      ) : null}
+    </div>
+  );
+
   const ssrFindFallback = ssrFindSummary ? (
     <div className="chat-find-bar-slot">
       <div className="chat-find-bar" role="search" aria-label={t.findInChat}>
@@ -486,6 +526,11 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
         <button type="button" disabled={ssrFindSummary.total === 0} aria-label={locale === 'en' ? 'Previous match' : '上一个匹配'} />
         <button type="button" disabled={ssrFindSummary.total === 0} aria-label={locale === 'en' ? 'Next match' : '下一个匹配'} />
       </div>
+      {localHiddenToolNotice ? renderHiddenToolNotice(localHiddenToolNotice) : null}
+    </div>
+  ) : localHiddenToolNotice ? (
+    <div className="timeline-find-bar-slot">
+      {renderHiddenToolNotice(localHiddenToolNotice)}
     </div>
   ) : null;
 
@@ -512,31 +557,12 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
             onExpandHistoryForMatch={expandHistoryForMatch}
             onFindStateChange={setFindState}
             onClose={closeFindInChat}
+            hiddenTargetNotice={localHiddenToolNotice}
           />
         </Suspense>
-      ) : null}
-      {isJumpTargetHiddenTool && !store.findInChatOpen ? (
+      ) : localHiddenToolNotice ? (
         <div className="timeline-find-bar-slot">
-          <div className="timeline-find-notice" role="status">
-            <span>{locale === 'en' ? 'Matched tool activity is hidden by display settings.' : '命中的工具活动已按显示偏好隐藏。'}</span>
-            <button
-              type="button"
-              className="btn btn-compact timeline-find-notice-btn"
-              onClick={() => setRevealedToolJumpKey(activeJumpKey)}
-            >
-              {locale === 'en' ? 'Show tool activity' : '显示工具活动'}
-            </button>
-            {store.clearSearchJumpTarget ? (
-              <button
-                type="button"
-                className="remote-search-clear"
-                aria-label={locale === 'en' ? 'Dismiss' : '关闭'}
-                onClick={store.clearSearchJumpTarget}
-              >
-                <IconClose size={12} />
-              </button>
-            ) : null}
-          </div>
+          {renderHiddenToolNotice(localHiddenToolNotice)}
         </div>
       ) : null}
       <div ref={timelineRef} className="remote-timeline" tabIndex={-1} aria-label="Timeline">

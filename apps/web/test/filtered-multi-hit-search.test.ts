@@ -70,6 +70,7 @@ import { searchSyncedMessages } from '../src/lib/searchSyncedMessages';
 import { buildTurnRenderBlocks } from '../src/lib/agenthubTurnBlocks';
 import { useRemoteTimelineFind } from '../src/lib/remoteChatFind';
 import { TimelineFindBar } from '../src/components/TimelineFindBar';
+import { TimelineFindController, type TimelineFindControllerProps } from '../src/components/TimelineFindController';
 import { usePendingRemoteFind } from '../src/state/usePendingRemoteFind';
 import { CommandPaletteModal } from '../src/components/CommandPaletteAndCheckpoints';
 import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
@@ -668,7 +669,7 @@ describe('SidebarSearchHits expandable multi-hit cards & jump-to-entry', () => {
     });
   });
 
-  it('prompts and reveals hidden local tool_call search jump hits when showToolActivity=false', () => {
+  it('prompts and reveals hidden local tool_call search jump hits when showToolActivity=false (with or without open find bar)', () => {
     const toolSession: PersistentChatSession = {
       sessionId: 'sess-local-tool',
       title: 'Local Tool Session',
@@ -688,47 +689,90 @@ describe('SidebarSearchHits expandable multi-hit cards & jump-to-entry', () => {
       ],
       todos: [],
     };
-    const store = {
-      activeSession: toolSession,
-      models: [],
-      streamingRun: null,
-      activeCompareRun: null,
-      findInChatOpen: false,
-      findInChatQuery: '',
-      sessionHistory: 'ready',
-      connectionMode: 'server-hub',
-      searchJumpTarget: { sessionId: 'sess-local-tool', entryId: 'e-tool', query: 'local_unique_tool_token' },
-      clearSearchJumpTarget: vi.fn(),
-      setFindInChatOpen: vi.fn(),
-      selectSession: vi.fn(),
-      addQuote: vi.fn(),
-      sendPrompt: vi.fn(),
-    } as unknown as OsmatProductStore;
-
     const TimelineFn = (OsmatRemoteTimeline as unknown as { type: (p: Record<string, unknown>) => ReactNode }).type;
-    const h = createHarness();
-    box.current = h;
-    const renderTimeline = () => {
-      h.stateIdx = 0;
-      h.refIdx = 0;
-      h.effectIdx = 0;
-      return TimelineFn({
-        store,
-        isMobile: false,
-        chatPrefs: { showToolActivity: false, showReasoning: false, mergeAdjacentTools: true, showTimestamps: false, suggestedReplies: false },
-      });
+    const ControllerFn = (TimelineFindController as unknown as { type: (p: TimelineFindControllerProps) => ReactNode }).type;
+    const FindBarFn = (TimelineFindBar as unknown as { type: (p: Record<string, unknown>) => ReactNode }).type;
+    const findPropElement = (node: ReactNode, key: string): ReactElement | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findPropElement(child, key);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (!isValidElement(node)) return null;
+      const props = node.props as Record<string, unknown>;
+      if (key in props) return node;
+      return findPropElement(props.children as ReactNode, key);
     };
 
-    const hiddenTree = renderTimeline();
-    const revealBtns = findButtons(hiddenTree, (p) => String(p.className ?? '').includes('timeline-find-notice-btn'));
-    expect(revealBtns).toHaveLength(1);
-    const hiddenHtml = renderToStaticMarkup(hiddenTree);
-    expect(hiddenHtml).not.toContain('data-message-id="e-tool"');
+    const runLocalCase = (findInChatOpen: boolean) => {
+      const setFindInChatOpen = vi.fn();
+      const chatPrefs = { showToolActivity: false, showReasoning: false, mergeAdjacentTools: true, showTimestamps: false, suggestedReplies: false };
+      const store = {
+        activeSession: toolSession,
+        models: [],
+        streamingRun: null,
+        activeCompareRun: null,
+        findInChatOpen,
+        findInChatQuery: findInChatOpen ? 'Done' : '',
+        sessionHistory: 'ready',
+        connectionMode: 'server-hub',
+        searchJumpTarget: { sessionId: 'sess-local-tool', entryId: 'e-tool', query: 'local_unique_tool_token' },
+        clearSearchJumpTarget: vi.fn(),
+        setFindInChatOpen,
+        selectSession: vi.fn(),
+        addQuote: vi.fn(),
+        sendPrompt: vi.fn(),
+      } as unknown as OsmatProductStore;
 
-    (revealBtns[0]!.props as { onClick: () => void }).onClick();
-    const revealedTree = renderTimeline();
-    expect(findButtons(revealedTree, (p) => String(p.className ?? '').includes('timeline-find-notice-btn'))).toHaveLength(0);
-    const revealedHtml = renderToStaticMarkup(revealedTree);
-    expect(revealedHtml).toContain('data-message-id="e-tool"');
+      const h = createHarness();
+      const renderTimeline = () => {
+        box.current = h;
+        h.stateIdx = 0;
+        h.refIdx = 0;
+        h.effectIdx = 0;
+        return TimelineFn({ store, isMobile: false, chatPrefs });
+      };
+
+      const hiddenTree = renderTimeline();
+      const hiddenHtml = renderToStaticMarkup(hiddenTree);
+      expect(hiddenHtml).not.toContain('data-message-id="e-tool"');
+
+      if (!findInChatOpen) {
+        const revealBtns = findButtons(hiddenTree, (p) => String(p.className ?? '').includes('timeline-find-notice-btn'));
+        expect(revealBtns).toHaveLength(1);
+        (revealBtns[0]!.props as { onClick: () => void }).onClick();
+        const revealedTree = renderTimeline();
+        expect(findButtons(revealedTree, (p) => String(p.className ?? '').includes('timeline-find-notice-btn'))).toHaveLength(0);
+        expect(renderToStaticMarkup(revealedTree)).toContain('data-message-id="e-tool"');
+      } else {
+        const ctrlEl = findPropElement(hiddenTree, 'hiddenTargetNotice');
+        expect(ctrlEl).not.toBeNull();
+        const ctrlProps = ctrlEl!.props as TimelineFindControllerProps;
+        expect(ctrlProps.hiddenTargetNotice).not.toBeNull();
+
+        const ctrlHarness = createHarness();
+        box.current = ctrlHarness;
+        const barEl = ControllerFn(ctrlProps) as ReactElement;
+        const barHtml = renderToStaticMarkup(FindBarFn(barEl.props as Record<string, unknown>));
+        expect(barHtml).toContain('role="search"');
+        expect(barHtml).toContain('value="Done"');
+        expect(barHtml).toContain('timeline-find-notice-btn');
+
+        ctrlProps.hiddenTargetNotice!.onAction();
+        const revealedTree = renderTimeline();
+        const nextCtrlEl = findPropElement(revealedTree, 'hiddenTargetNotice');
+        expect((nextCtrlEl!.props as TimelineFindControllerProps).hiddenTargetNotice).toBeNull();
+        expect(renderToStaticMarkup(revealedTree)).toContain('data-message-id="e-tool"');
+      }
+
+      expect(chatPrefs.showToolActivity).toBe(false);
+      expect(setFindInChatOpen).not.toHaveBeenCalled();
+    };
+
+    runLocalCase(false);
+    runLocalCase(true);
   });
 });

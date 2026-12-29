@@ -190,6 +190,8 @@ export interface TimelineFindHiddenTargetNotice {
   message: string;
   actionLabel: string;
   onAction: () => void;
+  dismissLabel?: string;
+  onDismiss?: () => void;
 }
 
 export interface TimelineFindBarProps {
@@ -657,6 +659,16 @@ export const TimelineFindBar = memo(function TimelineFindBar({
             >
               {hiddenTargetNotice.actionLabel}
             </button>
+            {hiddenTargetNotice.onDismiss ? (
+              <button
+                type="button"
+                className="remote-search-clear"
+                aria-label={hiddenTargetNotice.dismissLabel ?? (locale === 'en' ? 'Dismiss' : '关闭')}
+                onClick={hiddenTargetNotice.onDismiss}
+              >
+                <IconClose size={12} />
+              </button>
+            ) : null}
           </div>
         </>
       ) : bar}
