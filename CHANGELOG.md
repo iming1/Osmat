@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 Android 急停（通知栏 `ACTION_EMERGENCY_STOP` 与应用内 `OsmatAndroidBridge.emergencyStopShizuku`）仅撤防 Shizuku 却未中止 `AndroidRunRegistry` 活跃运行的问题：新增 `AndroidRunRegistry.abortAllActiveRuns`、独立于被动断连的 `ShizukuBinderManager` 急停回调注册（由 `LoopbackControlServer` 初始化注册并在 `close()` 反注册）及 `OsmatKeepAliveService.abortAllActiveRuns`，在急停事件与返回 JSON 中上报 `abortedRuns` 且不影响被动断连时的普通文本会话；同时加固 `ShizukuStepExecutor.observeScreen` 挂载 `activeStepJob`、前置 `checkActuationPreflight()`（未武装时返回 `SHIZUKU_DISARMED` 且零 `backend.exec`/`dumpUiXml` 调用）并在 `observeInternal` 复验协程活跃态与武装态。
+
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
