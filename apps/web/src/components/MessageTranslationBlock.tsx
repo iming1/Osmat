@@ -59,7 +59,7 @@ export const MessageTranslationBlock = memo(function MessageTranslationBlock({
   isEn = false,
   modelId,
 }: MessageTranslationBlockProps) {
-  const state = useMessageTranslation(messageId);
+  const state = useMessageTranslation(messageId, sourceText);
   const [copied, setCopied] = useState(false);
   const copyCtrlRef = useRef<ReturnType<typeof createCopyFeedbackController> | null>(null);
 

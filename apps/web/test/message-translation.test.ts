@@ -8,7 +8,7 @@ import {
   closeMessageTranslation,
   getMessageTranslationSnapshot,
   getPreferredTranslateLanguage,
-  resetMessageTranslationStoreForTest,
+  clearMessageTranslations,
   retryMessageTranslation,
   startMessageTranslation,
   stopMessageTranslation,
@@ -31,11 +31,35 @@ function makeSseResponse(chunks: string[]): Response {
 }
 
 afterEach(() => {
-  resetMessageTranslationStoreForTest();
+  clearMessageTranslations();
   vi.unstubAllGlobals();
 });
 
 describe('messageTranslationStore', () => {
+  it('replaces same-id translations on source changes and ignores late deltas after retry', async () => {
+    const response = (delta: string) => makeSseResponse([
+      `event: text_delta\ndata: ${JSON.stringify({ type: 'text_delta', delta })}\n\n`,
+      'event: done\ndata: {"type":"done"}\n\n',
+    ]);
+    let resolveOld!: (value: Response) => void;
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response('first'))
+      .mockResolvedValueOnce(response('second'))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(response('last'));
+    await startMessageTranslation('shared', 'first source', 'en', { fetchImpl });
+    await startMessageTranslation('shared', 'second source', 'en', { fetchImpl });
+    expect(getMessageTranslationSnapshot('shared')?.text).toBe('second');
+    const delayed = retryMessageTranslation('shared', 'second source', { fetchImpl });
+    await retryMessageTranslation('shared', 'second source', { fetchImpl });
+    resolveOld(response('outdated'));
+    await delayed;
+    expect(getMessageTranslationSnapshot('shared')).toMatchObject({ status: 'done', text: 'last' });
+    const { resetRemoteConnectionCaches } = await import('../src/state/useAgentHubEndpoint');
+    resetRemoteConnectionCaches();
+    expect(getMessageTranslationSnapshot('shared')).toBeNull();
+  });
+
   it('streams SSE deltas, caches by messageId + targetLanguage, and persists preferred language', async () => {
     const storage = new Map<string, string>();
     vi.stubGlobal('window', {
@@ -241,16 +265,20 @@ describe('MessageTranslationBlock & AgentHubMessageCard rendering', () => {
     expect(blockHtml).toContain('重试');
     expect(blockHtml).toContain('关闭');
 
+    const differentSource = renderToStaticMarkup(
+      createElement(MessageTranslationBlock, { messageId: 'ah-msg-1', sourceText: 'Different remote reply', isEn: false }),
+    );
+    expect(differentSource).toBe('');
     const cardHtml = renderToStaticMarkup(
       createElement(AgentHubMessageCard, {
-        item: { id: 'ah-msg-1', kind: 'assistant', text: 'Original remote reply' },
+        item: { id: 'ah-msg-1', kind: 'assistant', text: 'Translated `keep_id`' },
         agent: 'codex',
         runnerLabel: 'workstation',
         showFooterActions: true,
         isEn: false,
       }),
     );
-    expect(cardHtml).toContain('Original remote reply');
+    expect(cardHtml).toContain('Translated');
     expect(cardHtml).toContain('data-translation-message-id="ah-msg-1"');
     expect(cardHtml).toContain('已翻译内容');
 

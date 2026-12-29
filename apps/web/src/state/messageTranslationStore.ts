@@ -1,6 +1,5 @@
 /**
  * Osmat — Session-Memory Inline Message Translation Store (`messageTranslationStore.ts`).
- * - Caches translations in client session memory keyed by `messageId + targetLanguage`.
  * - Isolates each in-flight SSE request with its own `AbortController`.
  * - Remembers the last chosen target language in `localStorage` (`osmat-translate-target-lang`).
  * Author: Tanner
@@ -48,6 +47,7 @@ export interface MessageTranslationPanelState {
 }
 
 interface MessagePanelMeta {
+  sourceText: string;
   open: boolean;
   collapsed: boolean;
   activeLanguage: string;
@@ -91,7 +91,7 @@ export function setPreferredTranslateLanguage(code: string): void {
 function rebuildSnapshot(messageId: string): MessageTranslationPanelState | null {
   const meta = panelMetaByMessage.get(messageId);
   if (!meta || !meta.open) {
-    snapshotCache.set(messageId, null);
+    snapshotCache.delete(messageId);
     return null;
   }
   const entry = translationCache.get(cacheKey(messageId, meta.activeLanguage));
@@ -126,16 +126,14 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function getMessageTranslationSnapshot(messageId: string): MessageTranslationPanelState | null {
-  if (!snapshotCache.has(messageId)) return rebuildSnapshot(messageId);
   return snapshotCache.get(messageId) ?? null;
 }
 
-export function useMessageTranslation(messageId: string): MessageTranslationPanelState | null {
-  return useSyncExternalStore(
-    subscribe,
-    () => getMessageTranslationSnapshot(messageId),
-    () => getMessageTranslationSnapshot(messageId),
-  );
+export function useMessageTranslation(messageId: string, sourceText: string): MessageTranslationPanelState | null {
+  const snapshot = () => panelMetaByMessage.get(messageId)?.sourceText === sourceText.trim()
+    ? getMessageTranslationSnapshot(messageId)
+    : null;
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 export interface StartTranslationOptions {
@@ -157,10 +155,20 @@ export function startMessageTranslation(
   const langCode = langOption.code;
   setPreferredTranslateLanguage(langCode);
 
+  const previous = panelMetaByMessage.get(messageId);
+  if (previous && previous.sourceText !== text) {
+    for (const language of TRANSLATE_LANGUAGES) {
+      const staleKey = cacheKey(messageId, language.code);
+      activeControllers.get(staleKey)?.abort();
+      activeControllers.delete(staleKey);
+      translationCache.delete(staleKey);
+    }
+  }
   const key = cacheKey(messageId, langCode);
   const existing = translationCache.get(key);
 
   panelMetaByMessage.set(messageId, {
+    sourceText: text,
     open: true,
     collapsed: false,
     activeLanguage: langCode,
@@ -202,6 +210,7 @@ export function startMessageTranslation(
         }),
         signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
 
       if (!response.ok) {
         let errorCode = '';
@@ -280,6 +289,7 @@ export function startMessageTranslation(
 
       while (true) {
         const { done, value } = await reader.read();
+        if (controller.signal.aborted) return;
         if (done) break;
         const normalized = normalizeSseChunk(decoder.decode(value, { stream: true }), pendingCr);
         pendingCr = normalized.pendingCr;
@@ -407,7 +417,7 @@ export function toggleMessageTranslationCollapsed(messageId: string): void {
   notifyMessageChange(messageId);
 }
 
-export function resetMessageTranslationStoreForTest(): void {
+export function clearMessageTranslations(): void {
   for (const ctrl of activeControllers.values()) ctrl.abort();
   activeControllers.clear();
   translationCache.clear();

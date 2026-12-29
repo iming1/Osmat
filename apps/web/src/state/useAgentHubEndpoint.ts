@@ -15,6 +15,7 @@ import {
 import { clearCachedRemoteSessionEvents } from './agentHubPreload';
 import { disconnectArchiveSync } from './archivedSessionsStore';
 import { clearAllQuestionDrafts } from './questionDraftStore';
+import { clearMessageTranslations } from './messageTranslationStore';
 import { setRemotePreferenceScope } from './remoteSessionPreferences';
 import { normalizeDraftEndpoint, resetDraftEndpointCapabilities, type DraftScopeIdentity } from './useSharedDraft';
 
@@ -188,4 +189,5 @@ export function resetRemoteConnectionCaches(options?: { preserveInsightsScope?: 
   clearApprovalCommandAttempts();
   clearQuestionCommandAttempts();
   clearAllQuestionDrafts();
+  clearMessageTranslations();
 }
