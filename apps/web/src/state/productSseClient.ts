@@ -118,6 +118,34 @@ export async function getStandaloneMemoryStore(seed?: { memoryRaw?: string; user
   return localMemoryStore;
 }
 
+export async function previewStandaloneMemoryMutation(
+  params: {
+    action: 'add' | 'patch' | 'remove'; target: MemoryTargetFile; content?: string; oldText?: string;
+  },
+): Promise<{
+  result: MemoryMutationResult;
+  previousState: DeclarativeMemoryState;
+  memoryMd: string;
+  userMd: string;
+  commit: () => void;
+}> {
+  const { DeclarativeMemoryStore: StoreCtor } = await loadHarness();
+  const store = await getStandaloneMemoryStore();
+  const previousState = store.getState();
+  const preview = new StoreCtor(previousState);
+  const result = preview.mutate(params);
+  return {
+    result,
+    previousState,
+    memoryMd: preview.serialize('MEMORY.md'),
+    userMd: preview.serialize('USER.md'),
+    commit: () => {
+      localMemoryStore = preview;
+      clearStandaloneMemoryStorage();
+    },
+  };
+}
+
 export async function mutateStandaloneMemory(
   params: {
     action: 'add' | 'patch' | 'remove'; target: MemoryTargetFile; content?: string; oldText?: string;
