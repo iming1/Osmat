@@ -46,7 +46,6 @@ export interface SidebarProductSlice {
   setSessionFilter: (filter: SessionFilterKind) => void;
   selectSession: (id: string) => void;
   setDrawerOpen: (open: boolean) => void;
-  openSettings?: () => void;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
   assignSessionGroup: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
@@ -110,10 +109,6 @@ export function extractSidebarProductSlice(store: OsmatProductStore): SidebarPro
     setSessionFilter: store.setSessionFilter ?? NOOP,
     selectSession: store.selectSession ?? NOOP,
     setDrawerOpen: store.setDrawerOpen ?? NOOP,
-    openSettings: () => {
-      if (store.drawerOpen) store.setDrawerOpen?.(false);
-      store.setSettingsOpen?.(true);
-    },
     pushToast: store.pushToast ?? NOOP,
     archiveSession: store.archiveSession ?? ASYNC_FALSE,
     assignSessionGroup: store.assignSessionGroup ?? ASYNC_FALSE,
@@ -175,10 +170,6 @@ export function useSidebarStoreSlice(
       setSessionFilter: (filter: SessionFilterKind) => storeRef.current.setSessionFilter?.(filter),
       selectSession: (id: string) => storeRef.current.selectSession?.(id),
       setDrawerOpen: (open: boolean) => storeRef.current.setDrawerOpen?.(open),
-      openSettings: () => {
-        if (storeRef.current.drawerOpen) storeRef.current.setDrawerOpen?.(false);
-        storeRef.current.setSettingsOpen?.(true);
-      },
       pushToast: (message: string, actionLabel?: string, onAction?: () => void) =>
         storeRef.current.pushToast?.(message, actionLabel, onAction),
       archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) =>

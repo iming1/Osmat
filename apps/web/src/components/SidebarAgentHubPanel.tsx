@@ -100,6 +100,7 @@ export interface SidebarAgentHubPanelProps {
   onOpenLocalSession?: (sessionId: string) => void;
   onOpenLocalSessionEntry?: (sessionId: string, entryId?: string, query?: string) => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onOpenAuthSettings?: () => void;
   onForkSession?: (sessionId: string) => void;
 }
 
@@ -113,6 +114,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   onOpenLocalSession,
   onOpenLocalSessionEntry,
   onOpenRemoteSession,
+  onOpenAuthSettings,
   onForkSession,
 }: SidebarAgentHubPanelProps) {
   const { locale, t } = useI18n();
@@ -769,7 +771,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
         )}
         <SidebarStatusBanner
           error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn}
-          onSignIn={product.openSettings}
+          onSignIn={onOpenAuthSettings}
           onRetry={hub.refreshSnapshot ? () => void hub.refreshSnapshot!({ forceHello: true }) : undefined}
         />
       </nav>

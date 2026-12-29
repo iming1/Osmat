@@ -7,6 +7,15 @@
 import { useMemo } from 'react';
 import { formatAgentHubBannerError } from '../lib/agenthubWorkspaceFormat';
 import type { AgentHubGatewayPhase } from '../state/agentHubFsm';
+import type { ConnectionRuntimeMode } from '../types/product';
+
+export function resolveAuthSettingsTarget(
+  connectionMode: ConnectionRuntimeMode,
+): { category: 'connection'; subView?: 'agenthub' } {
+  return connectionMode === 'platform-gateway'
+    ? { category: 'connection' }
+    : { category: 'connection', subView: 'agenthub' };
+}
 
 export interface ResolvedSidebarStatusBanner {
   kind: 'error' | 'offline';

@@ -7,12 +7,18 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { OsmatRemoteSidebar, type OsmatRemoteSidebarProps } from '../src/components/OsmatRemoteSidebar';
-import { resolveSidebarStatusBanner, SidebarStatusBanner, type SidebarStatusBannerProps } from '../src/components/SidebarStatusBanner';
+import { SidebarAgentHubPanel } from '../src/components/SidebarAgentHubPanel';
+import {
+  resolveAuthSettingsTarget,
+  resolveSidebarStatusBanner,
+  SidebarStatusBanner,
+  type SidebarStatusBannerProps,
+} from '../src/components/SidebarStatusBanner';
 import { I18nProvider, MESSAGES, type OsmatLocale } from '../src/i18n/messages';
 import type { RemoteRunnerInfo } from '../src/lib/agenthubRemoteFold';
 import { formatAgentHubBannerError } from '../src/lib/agenthubWorkspaceFormat';
 import { deriveGatewayPhase, type AgentHubGatewayPhase } from '../src/state/agentHubFsm';
-import { extractSidebarAgentHubSlice, extractSidebarProductSlice } from '../src/state/sidebarStoreSlice';
+import { extractSidebarAgentHubSlice } from '../src/state/sidebarStoreSlice';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import type { ConnectionRuntimeMode, OsmatProductStore } from '../src/types/product';
 import { formatGatewayPhaseLabel } from '../src/utils/copyLabels';
@@ -538,7 +544,7 @@ describe('SidebarStatusBanner empty-error fallbacks and server-hub footer refres
     }
   });
 
-  it('keeps online error banner with Retry action and wires openSettings / refreshSnapshot in sidebarStoreSlice', async () => {
+  it('keeps online error banner with Retry action and wires onOpenAuthSettings / refreshSnapshot through sidebar', async () => {
     for (const rawError of ['', 'HTTP 503 Service Unavailable']) {
       const onRetry = vi.fn();
       const html = renderToStaticMarkup(
@@ -559,12 +565,45 @@ describe('SidebarStatusBanner empty-error fallbacks and server-hub footer refres
       expect(onRetry).toHaveBeenCalledTimes(1);
     }
 
-    const setDrawerOpen = vi.fn();
-    const setSettingsOpen = vi.fn();
-    const productSlice = extractSidebarProductSlice(makeStore({ drawerOpen: true, setDrawerOpen, setSettingsOpen }));
-    productSlice.openSettings?.();
-    expect(setDrawerOpen).toHaveBeenCalledWith(false);
-    expect(setSettingsOpen).toHaveBeenCalledWith(true);
+    expect(resolveAuthSettingsTarget('platform-gateway')).toEqual({ category: 'connection' });
+    expect(resolveAuthSettingsTarget('server-hub')).toEqual({ category: 'connection', subView: 'agenthub' });
+    expect(resolveAuthSettingsTarget('browser-local')).toEqual({ category: 'connection', subView: 'agenthub' });
+
+    const onOpenAuthSettings = vi.fn();
+    let sidebarTree: ReactNode = null;
+    function CaptureSidebar(props: OsmatRemoteSidebarProps) {
+      sidebarTree = (OsmatRemoteSidebar as unknown as { type: (p: OsmatRemoteSidebarProps) => ReactNode }).type(props);
+      return null;
+    }
+    renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en', setLocale: () => {}, children: null },
+        createElement(CaptureSidebar, {
+          store: makeStore({ connectionMode: 'server-hub' }),
+          agentHub: makeAgentHub({ gatewayPhase: 'auth_required', error: 'Failed to fetch' }),
+          onOpenAuthSettings,
+          isMobile: false,
+        }),
+      ),
+    );
+    const panelEl = (function findPanel(node: ReactNode): ReactElement<{ onOpenAuthSettings?: () => void }> | null {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findPanel(child);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (!isValidElement<{ children?: ReactNode; onOpenAuthSettings?: () => void }>(node)) return null;
+      if (node.type === SidebarAgentHubPanel) return node;
+      return findPanel(node.props.children);
+    })(sidebarTree);
+    expect(panelEl).not.toBeNull();
+    expect(typeof panelEl!.props.onOpenAuthSettings).toBe('function');
+    panelEl!.props.onOpenAuthSettings?.();
+    expect(onOpenAuthSettings).toHaveBeenCalledTimes(1);
 
     const refreshSnapshot = vi.fn(async () => {});
     const hubSlice = extractSidebarAgentHubSlice(makeAgentHub({ refreshSnapshot }));
