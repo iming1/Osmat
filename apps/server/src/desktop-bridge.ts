@@ -264,7 +264,7 @@ export class DesktopNativeBridge {
     const bin = this.resolveDriverBinaryPath();
     if (bin) {
       const { json, errorMessage } = await this.runDriverSubcommand(bin, 'doctor');
-      if (json) {
+      if (json && json.ok !== false && (!errorMessage || json.ok === true)) {
         return {
           ok: Boolean(json.ok ?? true),
           platform: optStr(json.platform) ?? process.platform,
@@ -282,6 +282,11 @@ export class DesktopNativeBridge {
           privateBytesMb: optNum(json.privateBytesMb),
         };
       }
+      const rawJsonError = optStr(json?.error);
+      const failError =
+        (rawJsonError && rawJsonError.trim().length > 0 ? rawJsonError : undefined) ??
+        errorMessage ??
+        (json ? 'Native osmat-win-driver doctor failed.' : 'Native osmat-win-driver returned malformed JSON.');
       return {
         ok: false,
         platform: process.platform,
@@ -294,7 +299,7 @@ export class DesktopNativeBridge {
         floorJobKernelVerified: false,
         antiFlashCloakSupported: false,
         snapLayoutsSupported: false,
-        error: errorMessage ?? 'Native osmat-win-driver returned malformed JSON.',
+        error: failError,
       };
     }
     const mem = process.memoryUsage();
@@ -449,6 +454,16 @@ export class DesktopNativeBridge {
     }
     const { json, errorMessage } = await this.runDriverSubcommand(bin, 'verify-floor-job');
     if (json) {
+      const rawDetail = optStr(json.detail);
+      const rawError = optStr(json.error);
+      const detail =
+        rawDetail && rawDetail.trim().length > 0
+          ? rawDetail
+          : json.ok !== true
+            ? (rawError && rawError.trim().length > 0 ? rawError : undefined) ??
+              errorMessage ??
+              'Native FloorJob verification failed.'
+            : 'Native FloorJob verification completed.';
       return {
         ok: Boolean(json.ok) && json.breakawayAllowed !== true,
         jobKillOnCloseArmed: Boolean(json.jobKillOnCloseArmed),
@@ -458,7 +473,7 @@ export class DesktopNativeBridge {
         spawnedGrandchildPid: optNum(json.spawnedGrandchildPid),
         survivingProcessesAfterClose: asNum(json.survivingProcessesAfterClose, 0),
         durationMs: asNum(json.durationMs, Math.round(performance.now() - startedAt)),
-        detail: optStr(json.detail) ?? 'Native FloorJob verification completed.',
+        detail,
       };
     }
     return {
@@ -549,7 +564,7 @@ export class DesktopNativeBridge {
       remoteDesktop: {
         openuu: {
           installed: Boolean(openuu.installed),
-          running: Boolean(openuu.running),
+          running: typeof openuu.running === 'boolean' ? openuu.running : null,
           serviceInstalled: Boolean(openuu.serviceInstalled),
           deviceCode: optStr(openuu.deviceCode) ?? null,
           coordUrl: normalizeHttpUrl(openuu.coordUrl),
