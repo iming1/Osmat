@@ -101,6 +101,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   session,
   codexGoal,
   nativeCommands, customCommands, promptSnippets = [],
+  onOpenLibrary,
   runnerLabel,
   modelOptions = [],
   isMobile,
@@ -484,6 +485,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       setCursorIndex(nextCursor);
     },
     onSendFilledText: (expandedText, alternateSend) => submit(alternateSend, expandedText),
+    onOpenLibrary,
     onWillOpenPicker: () => setOpenPopover(null),
     scopeKey: sessionScopeKey,
     disabled: !stageVisible,
