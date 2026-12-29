@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 修复 Android 内置 POSIX/Termux 执行器（`EmbeddedPosixShell.execute`）及 `termux_exec` / `POST /v1/android/termux/exec` 拼接 `cd '...' &&` 导致工作目录校验绕过与会话目录被覆盖的问题：为 `EmbeddedPosixShell.execute` 新增可选 `workdir` 参数，在拉起子进程前校验控制字符（`\r`/`\n`/`\u0000`）与目标目录存在性并以 `INVALID_WORKDIR`（退出码 `-2`，HTTP 400）快速失败，显式 `workdir` 通过 `ProcessBuilder.directory` 启动且不覆盖持久 `sessionCwds`；同步移除 `OnDeviceAgentHelpers.kt` 与 `LoopbackV2Routes.kt` 中的重复 `cd` 拼接，并新增隔离 JVM 回归单测。
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
