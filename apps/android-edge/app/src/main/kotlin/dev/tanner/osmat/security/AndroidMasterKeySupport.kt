@@ -208,13 +208,19 @@ internal object AndroidMasterKeySupport {
 
     fun commitPreferencesBatch(prefs: SharedPreferences, entries: Map<String, String?>) {
         if (entries.isEmpty()) return
-        val editor = prefs.edit()
-        for ((key, value) in entries) {
-            if (value == null) editor.remove(key) else editor.putString(key, value)
+        fun write(values: Map<String, String?>): Boolean {
+            val editor = prefs.edit()
+            for ((key, value) in values) {
+                if (value == null) editor.remove(key) else editor.putString(key, value)
+            }
+            return editor.commit()
         }
-        if (!editor.commit()) {
-            throw IOException("Failed to commit secure preferences batch (${entries.size} keys)")
+        val previous = entries.keys.associateWith { prefs.getString(it, null) }
+        if (write(entries)) return
+        if (!write(previous)) {
+            throw IOException("Secure preference write failed and rollback could not be confirmed")
         }
+        throw IOException("Failed to commit secure preferences batch (${entries.size} keys)")
     }
 
     fun clearPreferences(prefs: SharedPreferences) {

@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Android 凭据批次写入失败后修复进程内仍读到新配置的问题：按键恢复上次保存的密文，保留无关项；若恢复提交也失败，向调用方报告磁盘状态未确认。
 - 修复 Android 端多键凭据保存（`saveAgentHubConfig`、`saveMagpiePluginConfig`、`saveGatewayConfig` 及旧默认配置清理）逐键异步 `apply()` 与先删后写可能导致的凭据清空或半写入问题：`AndroidMasterKeySupport.SecretStorage` 新增内存暂存批量提交（`commitBatch`），所有加密与删除均在内存中完成并通过单次同步 `SharedPreferences.Editor.commit()` 原子落盘，`commit()` 返回 `false` 时抛出 `IOException` 且不污染内存缓存，Keystore 中途失败时保留既有凭据不变，并补充回归单元测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

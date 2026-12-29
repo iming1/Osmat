@@ -477,11 +477,12 @@ class SecureConfigStoreTransientKeystoreGuardsTest {
 
     @Test
     fun commitBatch_whenPersistenceCommitReturnsFalse_throwsIOExceptionAndLeavesCacheUnchanged() {
-        // Part 1: Verify AndroidMasterKeySupport.commitPreferencesBatch uses one Editor + commit() and throws on false.
         val editCalls = AtomicInteger(0)
         val commitCalls = AtomicInteger(0)
         val applyCalls = AtomicInteger(0)
         val recordedOps = ArrayList<String>()
+        val visible = mutableMapOf("agenthub_cookie" to "previous", "untouched" to "kept")
+        val pending = mutableMapOf<String, String?>()
         var commitResult = false
 
         val editor = Proxy.newProxyInstance(
@@ -491,13 +492,19 @@ class SecureConfigStoreTransientKeystoreGuardsTest {
             when (method.name) {
                 "putString" -> {
                     recordedOps.add("put:${args[0]}=${args[1]}")
+                    pending[args[0] as String] = args[1] as String
                     proxy
                 }
                 "remove" -> {
                     recordedOps.add("remove:${args[0]}")
+                    pending[args[0] as String] = null
                     proxy
                 }
                 "commit" -> {
+                    for ((keyName, value) in pending) {
+                        if (value == null) visible.remove(keyName) else visible[keyName] = value
+                    }
+                    pending.clear()
                     commitCalls.incrementAndGet()
                     commitResult
                 }
@@ -512,10 +519,12 @@ class SecureConfigStoreTransientKeystoreGuardsTest {
         val prefs = Proxy.newProxyInstance(
             SharedPreferences::class.java.classLoader,
             arrayOf(SharedPreferences::class.java),
-        ) { _, method, _ ->
+        ) { _, method, args ->
             if (method.name == "edit") {
                 editCalls.incrementAndGet()
                 editor
+            } else if (method.name == "getString") {
+                visible[args[0] as String]
             } else {
                 null
             }
@@ -527,17 +536,20 @@ class SecureConfigStoreTransientKeystoreGuardsTest {
                 linkedMapOf("agenthub_base_url" to "v1:url", "agenthub_cookie" to null),
             )
             fail("Expected IOException when SharedPreferences.Editor.commit() returns false")
-        } catch (_: IOException) {
+        } catch (failure: IOException) {
+            assertTrue(failure.message.orEmpty().contains("rollback could not be confirmed"))
         }
-        assertEquals(1, editCalls.get())
-        assertEquals(1, commitCalls.get())
+        assertEquals(mapOf("agenthub_cookie" to "previous", "untouched" to "kept"), visible)
+        assertEquals(2, editCalls.get())
+        assertEquals(2, commitCalls.get())
         assertEquals(0, applyCalls.get())
-        assertEquals(listOf("put:agenthub_base_url=v1:url", "remove:agenthub_cookie"), recordedOps)
+        assertEquals(listOf("put:agenthub_base_url=v1:url", "remove:agenthub_cookie",
+            "remove:agenthub_base_url", "put:agenthub_cookie=previous"), recordedOps)
 
         commitResult = true
         AndroidMasterKeySupport.commitPreferencesBatch(prefs, linkedMapOf("agenthub_token" to "v1:tok"))
-        assertEquals(2, editCalls.get())
-        assertEquals(2, commitCalls.get())
+        assertEquals(3, editCalls.get())
+        assertEquals(3, commitCalls.get())
         assertEquals(0, applyCalls.get())
 
         // Part 2: Verify SecretStorage / SecureConfigStore leaves cache and backing store unchanged when batchWriter throws IOException.
