@@ -16,7 +16,6 @@ import {
   partitionConversationsByTab,
   resolveCrossSessionSearchScope,
   resolveDeviceFilter,
-  resolveSelectedWorkspaceKey,
   sidebarEntryKey,
   type ClusterGroup,
   type Conversation,
@@ -458,8 +457,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     && searchScope.enabled;
   const searchScopeHint = useMemo(() => {
     if (!showCrossSessionSearch) return undefined;
-    const devicePool = device === 'all' ? tabPool : tabPool.filter((item) => item.runnerId === device);
-    const targetWorkspace = resolveSelectedWorkspaceKey(selectedWorkspaceKey, devicePool, hostPlatform);
+    const targetWorkspace = selectedWorkspaceKey && selectedWorkspaceKey !== 'all' ? selectedWorkspaceKey : 'all';
     const hasOutOfScopePeers = (device === 'all' && deviceCount > 1)
       || tabPool.some((item) => item.kind !== 'local'
         && (device === 'all' || item.runnerId === device)

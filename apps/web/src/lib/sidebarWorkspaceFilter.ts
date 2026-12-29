@@ -135,20 +135,6 @@ export function conversationWorkspaceKey(
   return canonicalWorkspaceKey(item.workspacePath, itemPlatform);
 }
 
-export function resolveSelectedWorkspaceKey(
-  selectedWorkspaceKey: string,
-  items: readonly WorkspacePathCarrier[],
-  hostPlatform?: string | null,
-): string {
-  if (selectedWorkspaceKey === 'all') return 'all';
-  for (const item of items) {
-    if (conversationWorkspaceKey(item, hostPlatform) === selectedWorkspaceKey) {
-      return selectedWorkspaceKey;
-    }
-  }
-  return canonicalWorkspaceKey(selectedWorkspaceKey, hostPlatform) || selectedWorkspaceKey;
-}
-
 export function buildWorkspaceFilterOptions(
   items: readonly WorkspacePathCarrier[],
   selectedWorkspaceKey: string,
@@ -175,15 +161,12 @@ export function buildWorkspaceFilterOptions(
     }
   }
 
-  const targetKey = selectedWorkspaceKey === 'all'
-    ? 'all'
-    : (groups.has(selectedWorkspaceKey)
-      ? selectedWorkspaceKey
-      : (canonicalWorkspaceKey(selectedWorkspaceKey, hostPlatform) || selectedWorkspaceKey));
+  const targetKey = selectedWorkspaceKey && selectedWorkspaceKey !== 'all'
+    ? selectedWorkspaceKey
+    : 'all';
 
   if (targetKey !== 'all' && !groups.has(targetKey)) {
-    const normalizedTarget = normalizeWorkspaceDisplayPath(selectedWorkspaceKey, hostPlatform) || selectedWorkspaceKey;
-    groups.set(targetKey, { displayPath: normalizedTarget, count: 0 });
+    groups.set(targetKey, { displayPath: targetKey, count: 0 });
   }
 
   const rawEntries = Array.from(groups.entries()).map(([id, entry]) => ({

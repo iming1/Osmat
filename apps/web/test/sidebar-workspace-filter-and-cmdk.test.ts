@@ -181,7 +181,8 @@ describe('dual-track filterConversations & resolveCrossSessionSearchScope', () =
     ]);
     expect(allResult.agentOptions.find((o) => o.id === 'all')?.count).toBe(6);
 
-    const osmatResult = filterConversations(combined, 'all', 'all', '', true, 'D:\\Workspace\\Osmat\\');
+    const osmatKey = canonicalWorkspaceKey('D:\\Workspace\\Osmat\\');
+    const osmatResult = filterConversations(combined, 'all', 'all', '', true, osmatKey);
     expect(osmatResult.items.map((item) => item.key).sort()).toEqual(['local:loc-osmat-1', 'rem-osmat-claude']);
     expect(osmatResult.agentOptions).toEqual([
       { id: 'all', label: 'All agents', count: 2 },
@@ -197,7 +198,7 @@ describe('dual-track filterConversations & resolveCrossSessionSearchScope', () =
     const osmatScope = resolveCrossSessionSearchScope({
       device: 'all',
       selectedAgentId: 'all',
-      selectedWorkspaceKey: 'D:\\Workspace\\Osmat',
+      selectedWorkspaceKey: canonicalWorkspaceKey('D:\\Workspace\\Osmat'),
       tabPool: combined,
     });
     expect(osmatScope.enabled).toBe(true);
@@ -257,6 +258,64 @@ describe('dual-track filterConversations & resolveCrossSessionSearchScope', () =
     });
     expect(localSearchScope.enabled).toBe(true);
     expect([...(localSearchScope.allowedSessionIds ?? [])]).toEqual(['loc-home-repo']);
+  });
+
+  it('preserves selected remote POSIX canonical key with count 0 instead of switching to local workspace when absent from tab pool', () => {
+    const localOnlyPool = combineConversations(
+      [
+        makeLocalSession({ sessionId: 'loc-home-repo', title: 'Win Local Repo', workspacePath: '~/Repo', workspaceLabel: 'Repo', pinned: true, agentId: 'osmat' }),
+        makeLocalSession({ sessionId: 'loc-slash-repo', title: 'Win Slash Repo', workspacePath: '/work/example/folder', workspaceLabel: 'folder', pinned: true, agentId: 'osmat' }),
+        makeLocalSession({ sessionId: 'loc-plain-repo', title: 'Win Plain Repo', workspacePath: '/work/repo', workspaceLabel: 'repo', pinned: true, agentId: 'osmat' }),
+      ],
+      [],
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+
+    // Remote POSIX '~/Repo' is temporarily absent (e.g. switched to Pinned/Archived tab): must stay 0-count '~/Repo', never match local '~/repo'
+    const homeAbsent = filterConversations(localOnlyPool, 'all', 'all', '', true, '~/Repo', 'win32');
+    expect(homeAbsent.items).toEqual([]);
+    expect(homeAbsent.workspaceOptions.find((opt) => opt.id === '~/Repo')).toMatchObject({
+      id: '~/Repo',
+      label: 'Repo',
+      count: 0,
+      displayPath: '~/Repo',
+      duplicateLabel: true,
+    });
+    expect(homeAbsent.workspaceOptions.find((opt) => opt.id === '~/repo')).toMatchObject({
+      id: '~/repo',
+      count: 1,
+    });
+    expect(shouldShowWorkspaceFilter(homeAbsent.workspaceOptions, '~/Repo')).toBe(true);
+    expect(resolveCrossSessionSearchScope({
+      device: 'all',
+      selectedAgentId: 'all',
+      selectedWorkspaceKey: '~/Repo',
+      hostPlatform: 'win32',
+      tabPool: localOnlyPool,
+    })).toEqual({ enabled: false, allowedSessionIds: null });
+
+    // POSIX remote keys with literal backslash or trailing space also stay intact on win32 hosts when absent
+    const backslashAbsent = filterConversations(localOnlyPool, 'all', 'all', '', true, '/work/example\\folder', 'win32');
+    expect(backslashAbsent.items).toEqual([]);
+    expect(backslashAbsent.workspaceOptions.find((opt) => opt.id === '/work/example\\folder')).toMatchObject({
+      id: '/work/example\\folder',
+      label: 'example\\folder',
+      count: 0,
+      displayPath: '/work/example\\folder',
+    });
+
+    const trailingSpaceAbsent = filterConversations(localOnlyPool, 'all', 'all', '', true, '/work/repo ', 'win32');
+    expect(trailingSpaceAbsent.items).toEqual([]);
+    expect(trailingSpaceAbsent.workspaceOptions.find((opt) => opt.id === '/work/repo ')).toMatchObject({
+      id: '/work/repo ',
+      label: 'repo ',
+      count: 0,
+      displayPath: '/work/repo ',
+      duplicateLabel: true,
+    });
   });
 });
 
