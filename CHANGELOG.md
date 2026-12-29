@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 修复切离工作站后远端回合计时漂移（`resolveAnchoredRemoteTurnStart`）：当 `prev.turnKey` 与当前 `turnKey` 并非同时非空相等且同机 `lastActivityAtMs` 跃升超过 `REMOTE_TURN_EMPTY_KEY_FLICKER_GRACE_MS` 时拒绝复用旧运行锚点（保留活动时间未变或短窗口内的同轮 key 水合），并在 `hasNewerActivityOnTurnSwitch` 中纳入 `prev.wasWaiting` 使等待态切新轮且活动时间严格更新时采信新轮 `lastActivityAtMs`（保留同轮等待暂停锚点），同步补充回归测试。
+- 修复切离工作站后远端回合计时漂移（`resolveAnchoredRemoteTurnStart` / `AgentHubMainStage`）：记录远端会话的观测中断状态（`setRemoteTurnAnchorObserved`），仅在真实发生观测中断且空 `turnKey` 场景下同机 `lastActivityAtMs` 跃升超过 `REMOTE_TURN_EMPTY_KEY_FLICKER_GRACE_MS` 时拒绝复用旧运行锚点（连续观测期间空 `turnKey` 活动刷新与延迟 ID 填充均保留原锚点），并在 `hasNewerActivityOnTurnSwitch` 中纳入 `prev.wasWaiting` 使等待态切新轮且活动时间严格更新时采信新轮 `lastActivityAtMs`（保留同轮等待暂停锚点），同步补充回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
