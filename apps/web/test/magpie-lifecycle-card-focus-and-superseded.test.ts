@@ -338,6 +338,73 @@ describe('MagpiePluginLifecycleCard cancel focus restoration', () => {
 
     unmountHarness(h);
   });
+
+  it('preserves pending trigger focus and avoids re-focusing Cancel across installed_enabled <-> installed_disabled updates', () => {
+    const raf = installRafWindowStub();
+    const h = createHarness();
+    const triggerFocus = vi.fn();
+    const cancelFocus = vi.fn();
+    let store: MagpiePluginStore = {
+      ...createDormantMagpiePluginStore('server-hub', () => {}),
+      lifecycle: makeLifecycle({ state: 'installed_enabled' }),
+      lifecycleBusy: false,
+    };
+
+    const renderAndCommit = () => {
+      const tree = renderWithHarness(h, () => MagpiePluginLifecycleCard({ magpiePlugin: store }));
+      syncMountedRefs(h, tree, triggerFocus, cancelFocus);
+      flushEffects(h);
+      return tree;
+    };
+
+    // 1) Open confirmation -> Cancel receives initial focus once; installed state update must not re-focus Cancel
+    let tree = renderAndCommit();
+    const triggerBtn = collectElements(tree).find((b) => b.type === 'button' && textOf(b).includes('卸载插件'));
+    (triggerBtn!.props.onClick as () => void)();
+    tree = renderAndCommit();
+    raf.flushAll();
+    expect(cancelFocus).toHaveBeenCalledTimes(1);
+
+    const rafCallsAfterOpen = raf.requestAnimationFrame.mock.calls.length;
+    store = {
+      ...store,
+      lifecycle: makeLifecycle({ state: 'installed_disabled' }),
+    };
+    tree = renderAndCommit();
+    raf.flushAll();
+    expect(cancelFocus).toHaveBeenCalledTimes(1);
+    expect(raf.requestAnimationFrame).toHaveBeenCalledTimes(rafCallsAfterOpen);
+
+    // 2) Cancel confirmation, then transition installed_disabled -> installed_enabled BEFORE rAF fires
+    const cancelBtn = collectElements(tree).find((b) => b.type === 'button' && textOf(b).includes('取消'));
+    (cancelBtn!.props.onClick as () => void)();
+    tree = renderAndCommit();
+    expect(raf.queue.size).toBe(1);
+    expect(triggerFocus).not.toHaveBeenCalled();
+
+    store = {
+      ...store,
+      lifecycle: makeLifecycle({ state: 'installed_enabled' }),
+    };
+    tree = renderAndCommit();
+    expect(raf.cancelAnimationFrame).toHaveBeenCalled();
+    expect(raf.queue.size).toBe(1);
+    expect(triggerFocus).not.toHaveBeenCalled();
+
+    raf.flushAll();
+    expect(triggerFocus).toHaveBeenCalledTimes(1);
+
+    // 3) Subsequent installed_enabled -> installed_disabled update must not re-focus trigger once consumed
+    store = {
+      ...store,
+      lifecycle: makeLifecycle({ state: 'installed_disabled' }),
+    };
+    renderAndCommit();
+    raf.flushAll();
+    expect(triggerFocus).toHaveBeenCalledTimes(1);
+
+    unmountHarness(h);
+  });
 });
 
 describe('MagpiePluginLifecycleCard SUPERSEDED outcome filtering', () => {

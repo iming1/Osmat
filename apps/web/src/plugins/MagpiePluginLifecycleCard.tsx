@@ -41,20 +41,23 @@ export function MagpiePluginLifecycleCard({
   }, [lifecycle?.state]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (confirmingUninstall) {
-      restoreTriggerFocusRef.current = false;
-      const raf = window.requestAnimationFrame(() => {
-        confirmCancelRef.current?.focus();
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }
-    if (!restoreTriggerFocusRef.current || lifecycle?.state === 'not_installed') {
+    if (!confirmingUninstall || typeof window === 'undefined') return;
+    restoreTriggerFocusRef.current = false;
+    const raf = window.requestAnimationFrame(() => {
+      confirmCancelRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [confirmingUninstall]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || confirmingUninstall) return;
+    if (!restoreTriggerFocusRef.current || !lifecycle?.state || lifecycle.state === 'not_installed') {
       restoreTriggerFocusRef.current = false;
       return;
     }
-    restoreTriggerFocusRef.current = false;
     const raf = window.requestAnimationFrame(() => {
+      if (!restoreTriggerFocusRef.current) return;
+      restoreTriggerFocusRef.current = false;
       uninstallTriggerRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(raf);
