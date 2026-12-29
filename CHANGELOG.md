@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `AcpSessionStore` 中 `createSession` 级联清空子表与 `listSessions` 前缀通配误匹配问题：将 `stmtInsertSession` 由 `INSERT OR REPLACE` 改为 `ON CONFLICT(session_id) DO UPDATE`（保留 `created_at`、按 `MAX` 维持 `history_count` 并避免触发 `ON DELETE CASCADE`），将 `stmtListSessions` 改为精确字节区间 ``session_id >= 'osmat_' AND session_id < 'osmat`'`` 以对齐大小写敏感的 `startsWith('osmat_')` 过滤，并补充回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
