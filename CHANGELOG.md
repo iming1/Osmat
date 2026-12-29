@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复默认 `pi-sovereign`（`full` 策略）及无交互审批回调路径下灾难性 Shell 命令（`CATASTROPHIC_SHELL_COMMAND`）绕过审批直接放行的问题：`enforcePreToolApprovalGate` 改为先执行 `evaluateToolApprovalRequirement`（仅 `plan` 模式提前返回），缺少 `awaitToolApproval` 时对 `CATASTROPHIC_SHELL_COMMAND` 执行 fail-closed 拦截并记录 `blocked` 状态 `approval_gate`（保留非灾难命令既有行为）；`resolveRuntimePermissionConfig` 在未显式 `disableApprovals` 时为 `pi-sovereign` 挂载实时审批等待器，普通命令保持免弹窗自动执行，灾难性命令触发实时人工确认并在拒绝/中止时清理待审卡片。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
