@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 Windows 锁屏或断开 RDP 后 5 分钟内误静默手机推送的问题：`osmat-win-driver` 的 `sample_activity` 接入 `DesktopSession::current()` 判定并通过无 FFI 纯函数 `resolve_activity_for_session`（`system_telemetry_helpers.rs`）在 `Locked` / `Disconnected` 会话下立即上报 `activityState: "idle"`（保留真实 `idle_seconds` 或失败时返回 `None`，不伪造空闲时长），`Ready` / `Unknown` 会话保持原有 `GetLastInputInfo` 300 秒阈值、32 位溢出与时钟前偏逻辑，并补充 Rust 单元测试及服务端 FCM 回归测试。
+
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
