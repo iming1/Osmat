@@ -14,6 +14,7 @@ import {
   IconPrinter, IconSearch, IconSliders, IconSpark, IconSun, IconSwarm, IconTopology,
 } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
+import '../styles/sidechat.css';
 
 type SubmenuKey = 'remote' | 'formats';
 
@@ -147,7 +148,8 @@ export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExpor
           {item(IconSearch, isEn ? 'Find in chat' : '在会话中查找', onFind)}
           {item(IconDownload, t.exportShort, () => setPage('formats'), { submenuKey: 'formats' })}
         </>}
-        {isMobile && <hr />}
+        {agentHub?.activeSession && item(IconSwarm, isEn ? 'Subagents' : '子代理', () => store.openContextSidebar('subagents'))}
+        {(isMobile || agentHub?.activeSession) && <hr />}
         {(!gateway || agentHub?.activeSession) && item(IconFileText, t.tabFiles, () => store.openContextSidebar('files'))}
         {item(IconLayers, t.tabReview, () => store.openContextSidebar('review'))}
         {!gateway && item(IconSpark, t.tabPrompts, () => store.openContextSidebar('prompts'))}
