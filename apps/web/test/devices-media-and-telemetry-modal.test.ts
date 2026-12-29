@@ -8,7 +8,7 @@
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginTapTrace, compileTapTrace, confirmedTap, readTapSurface, resolveReplayTap } from '../src/lib/mobileTapTrace';
+import { beginTapTrace, compileTapTrace, confirmedTap, importNavigationSkill, readTapSurface, resolveReplayTap } from '../src/lib/mobileTapTrace';
 
 describe('authorized navigation traces', () => {
   const packageName = 'org.example.reader';
@@ -30,12 +30,24 @@ describe('authorized navigation traces', () => {
     trace.events.push(confirmedTap(surface, node, { ...payload, steps: [receipt] })!);
     const skill = compileTapTrace(trace);
     expect(JSON.stringify(skill)).not.toMatch(/not-recorded|Private contact|发送/);
-    expect(skill.steps.map(step => step.op)).toEqual(['assert_app_state', 'tap_norm_anchor']);
+    expect(Object.keys(skill).sort()).toEqual(['anchors', 'format', 'landscape', 'targetPackage']);
     const scaled = { ...surface, width: 1440, height: 2560, nodes: [{ ...node, id: 8, x: 140, y: 140 }] };
+    expect(importNavigationSkill(JSON.stringify(skill), scaled)).toEqual(skill);
     expect(resolveReplayTap(skill, 0, scaled)?.id).toBe(8);
     expect(resolveReplayTap(skill, 0, { ...surface, packageName: 'org.example.other' })).toBeNull();
     expect(resolveReplayTap(skill, 0, { ...surface, nodes: [node, node] })).toBeNull();
     expect(resolveReplayTap(skill, 0, { ...surface, nodes: [{ ...node, x: 300 }] })).toBeNull();
+    expect(resolveReplayTap(skill, 0, { ...surface, width: 1280, height: 720 })).toBeNull();
+    expect(confirmedTap(surface, node, { ...payload, screen: { ...screen, width: 1280, height: 720 }, steps: [receipt] })).toBeNull();
+    expect(importNavigationSkill('not JSON', surface)).toBeNull();
+    expect(importNavigationSkill(' '.repeat(4097) + JSON.stringify(skill), surface)).toBeNull();
+    for (const patch of [
+      { targetPackage: 'org.example.other' }, { format: 'other' }, { landscape: true }, { steps: ['tap #1'] },
+      { anchors: [] }, { anchors: Array(25).fill(skill.anchors[0]) }, { anchors: [null] },
+      { anchors: [{ ...skill.anchors[0], xNorm: 0.9 }] }, { anchors: [...skill.anchors, { ...skill.anchors[0], yNorm: -1 }] },
+      { anchors: [...skill.anchors, { ...skill.anchors[0], label: '发送' }] }, { anchors: [{ ...skill.anchors[0], value: 'private' }] },
+    ]) expect(importNavigationSkill(JSON.stringify({ ...skill, ...patch }), surface)).toBeNull();
+    expect(() => compileTapTrace({ ...trace, events: [{ ...trace.events[0]!, uiLabel: '发送' }] })).toThrow();
   });
 
   it('rejects disarmed, redacted and unverified screens', () => {

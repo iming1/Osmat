@@ -6,8 +6,12 @@
  * Author: Tanner
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { InducedMobileSkill, MobileScenarioId } from '@osmat/protocol';
-import { beginTapTrace, compileTapTrace, confirmedTap, readTapSurface, resolveReplayTap, type TapTrace } from '../lib/mobileTapTrace';
+import type { MobileScenarioId } from '@osmat/protocol';
+import {
+  beginTapTrace, compileTapTrace, confirmedTap, importNavigationSkill, readTapSurface, resolveReplayTap,
+  type NavigationSkill, type TapTrace,
+} from '../lib/mobileTapTrace';
+import { copyTextUniversal } from '../utils/clipboardCopy';
 import { resolveShizukuViewState } from '../state/androidShizukuControl';
 import '../i18n/registerDevicesTerminalMessages';
 import { useI18n } from '../i18n/messages';
@@ -170,13 +174,15 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
   const [rawObserve, setRawObserve] = useState<Record<string, unknown> | null>(null);
   const [scenario, setScenario] = useState<MobileScenarioId>('music_switch');
   const [trace, setTrace] = useState<TapTrace | null>(null);
-  const [replay, setReplay] = useState<{ skill: InducedMobileSkill; index: number } | null>(null);
+  const [replay, setReplay] = useState<{ skill: NavigationSkill; index: number } | null>(null);
+  const [importText, setImportText] = useState<string | null>(null);
   const surface = useMemo(() => readTapSurface(rawObserve), [rawObserve]);
   const replayNode = replay && resolveReplayTap(replay.skill, replay.index, surface);
   useEffect(() => {
     if (showAndroidScreenSection) return;
     setTrace(null);
     setReplay(null);
+    setImportText(null);
     setRawObserve(null);
   }, [showAndroidScreenSection]);
   const [winDisclosureOpen, setWinDisclosureOpen] = useState<boolean>(isWindowsDesktop);
@@ -397,7 +403,7 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
         {(surface || trace || replay) && <div className="stat-tile" style={{ gap: 10 }}>
           <strong>{isEn ? 'Phone · navigation skill' : '手机导航技能'}</strong>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-            {!trace && !replay && surface && <>
+            {!trace && !replay && surface && importText === null && <>
               <select aria-label={isEn ? 'Scenario' : '场景'} value={scenario}
                 onChange={event => setScenario(event.target.value as MobileScenarioId)}>
                 <option value="music_switch">{isEn ? 'Music' : '音乐'}</option>
@@ -406,9 +412,31 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
               </select>
               <button className="btn" type="button" disabled={!!screenBusyAction || !surface.nodes.length}
                 onClick={() => setTrace(beginTapTrace(surface, scenario))}>{isEn ? 'Record taps' : '录制导航点击'}</button>
+              <button type="button" className="btn btn-subtle" disabled={!!screenBusyAction || !surface.nodes.length}
+                onClick={() => setImportText('')}>{isEn ? 'Import skill' : '导入技能'}</button>
+            </>}
+            {importText !== null && <>
+              <textarea rows={2} maxLength={4096} value={importText} spellCheck={false}
+                aria-label={isEn ? 'Navigation skill' : '导航技能内容'}
+                placeholder={isEn ? 'Paste a navigation skill' : '粘贴导航技能'}
+                onChange={event => setImportText(event.target.value)} />
+              <button type="button" className="btn" disabled={!surface || !importText.trim() || !!screenBusyAction}
+                onClick={() => {
+                  const skill = surface && importNavigationSkill(importText, surface);
+                  if (!skill) return store.pushToast(isEn ? 'Invalid skill or screen mismatch' : '技能格式无效或当前界面不匹配');
+                  setReplay({ skill, index: 0 });
+                  setImportText(null);
+                }}>{isEn ? 'Check starting screen' : '核对起始界面'}</button>
             </>}
             {trace && <button className="btn" type="button" disabled={!!screenBusyAction || !trace.events.length}
-              onClick={() => { setReplay({ skill: compileTapTrace(trace), index: 0 }); setTrace(null); }}>
+              onClick={() => {
+                try {
+                  setReplay({ skill: compileTapTrace(trace), index: 0 });
+                } catch {
+                  store.pushToast(isEn ? 'Unsupported navigation steps' : '包含不支持的导航步骤');
+                }
+                setTrace(null);
+              }}>
               {isEn ? 'Create skill' : '生成技能'} · {trace.events.length}/24
             </button>}
             {replay && (replay.index < replay.skill.anchors.length
@@ -418,10 +446,15 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
                     ? `${isEn ? 'Tap' : '点击'} ${replayNode.label}` : isEn ? 'Return to matching screen' : '请回到录制界面并读屏'}
                 </button>
               : <span role="status">{isEn ? 'Replay complete' : '回放完成'}</span>)}
-            {(trace || replay) && <button type="button" className="btn btn-subtle" disabled={!!screenBusyAction}
-              onClick={() => { setTrace(null); setReplay(null); }}>{isEn ? 'Discard' : '清除'}</button>}
+            {replay && <button type="button" className="btn btn-subtle" disabled={!!screenBusyAction}
+              onClick={async () => {
+                const copied = await copyTextUniversal(JSON.stringify(replay.skill));
+                store.pushToast(copied ? (isEn ? 'Skill copied' : '技能已复制') : (isEn ? 'Copy failed' : '复制失败'));
+              }}>{isEn ? 'Copy skill' : '复制技能'}</button>}
+            {(trace || replay || importText !== null) && <button type="button" className="btn btn-subtle" disabled={!!screenBusyAction}
+              onClick={() => { setTrace(null); setReplay(null); setImportText(null); }}>{isEn ? 'Discard' : '清除'}</button>}
           </div>
-          <span className="muted-text">{isEn ? 'This page only. No screenshots or typed text in the skill.' : '仅本页保留，技能不含截图和输入内容。'}</span>
+          <span className="muted-text">{isEn ? 'Only the app ID, orientation and navigation targets are copied. Confirm each tap.' : '仅复制包名、屏幕方向与导航位置。每步点击均需确认。'}</span>
         </div>}
 
         {/* MediaSession Transport Bar */}

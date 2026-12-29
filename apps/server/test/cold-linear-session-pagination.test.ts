@@ -177,7 +177,16 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
     expect(olderPage?.session.entries).toHaveLength(100);
     expect(olderPage?.session.entries[0]?.id).toBe('e-100');
     expect(olderPage?.session.entries[99]?.id).toBe('e-199');
+    const choice = store.updateSession('s_big', { modelId: 'adjustable', effort: 'high' }, { summary: true });
+    expect(choice).toMatchObject({ entryCount: 300, entries: [], effort: 'high', modelId: 'adjustable' });
+    await store.flush();
     expect(getHotSessionIds(store)).toEqual([]);
+    store.close();
+    const reopened = new ProductStore({ dataDir });
+    cleanups.push(async () => { reopened.close(); });
+    const restored = reopened.getSessionPage('s_big', { activeBranchOnly: true, tail: true, limit: 1 });
+    expect(restored?.session).toMatchObject({ modelId: 'adjustable', effort: 'high', entries: [{ id: 'e-299' }] });
+    expect(getHotSessionIds(reopened)).toEqual([]);
   });
 
   it('pages a non-contiguous fork with off-page todos without caching other branches', async () => {

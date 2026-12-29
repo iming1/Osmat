@@ -364,13 +364,34 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       const card = button.closest('form').getBoundingClientRect();
       const ideal = innerWidth <= 700 ? card.left + (card.width - bounds.width) / 2 : trigger.left;
       const left = Math.max(12, Math.min(ideal, innerWidth - 12 - bounds.width));
-      const picker = menu.querySelector('.ah-effort-model');
-      if (picker) {
-        picker.click();
-        await new Promise(requestAnimationFrame);
-        if (!menu.querySelector('.ah-model-list')) return 'missing model list';
-      }
+      const frame = () => new Promise(requestAnimationFrame);
+      const row = index => document.querySelector('.ah-model-list .composer-model-scroll button:nth-child(' + index + ')');
+      const slider = () => document.querySelector('.ah-effort-strip input');
+      if (!row(2) || !slider()) return 'missing model list or effort';
+      if (innerWidth <= 700 && document.activeElement.matches('textarea, input[type=search]')) return 'automatic keyboard';
+      const sliderBottom = slider().getBoundingClientRect().bottom;
+      row(1).click();
+      await frame();
+      if (row(1) || !slider() || Math.abs(sliderBottom - slider().getBoundingClientRect().bottom) > 1) return 'effort moved';
+      document.querySelector('.ah-effort-model').click();
+      await frame();
+      row(2).click();
+      await frame();
+      if (document.querySelector('.ah-effort-bar, .is-model-wrap .is-effort')) return 'fixed model left a stale effort';
       button.click();
+      await frame();
+      row(1).click();
+      await frame();
+      if (!slider() || row(1)) return 'fixed to adjustable did not reveal the slider';
+      const effortButton = document.querySelector('.is-model-wrap .is-effort');
+      effortButton.click();
+      await frame();
+      if (slider()) return 'effort did not close';
+      effortButton.click();
+      await frame();
+      if (!slider() || row(1)) return 'effort did not open directly';
+      effortButton.click();
+      await frame();
       return bounds.right <= innerWidth - 11 && Math.abs(bounds.left - left) < 1.5 &&
         button.innerText.trim() ? null : { left, actual: bounds.left, width: bounds.width };
     })()`);
@@ -567,8 +588,12 @@ async function main() {
     workspaceDir,
     autoStartRunner: false,
     skipAdbProbe: true,
+    fetchImpl: async request => String(request).endsWith('/models')
+      ? Response.json({ data: [{ id: 'adjustable', supportedEfforts: ['low', 'high'] }, { id: 'fixed', supportedEfforts: [] }] })
+      : new Response(null, { status: 404 }),
   });
 
+  server.productStore.updateSettings({ upstreamBaseUrl: 'https://viewport.invalid/v1', defaultModelId: 'adjustable' });
   const { url } = await server.start(0, '127.0.0.1');
   const seeded = server.productStore.createSession({ title: '真视口冒烟会话' });
   const now = new Date().toISOString();

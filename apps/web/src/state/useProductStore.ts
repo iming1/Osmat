@@ -42,7 +42,7 @@ import { useTurnRestoreActions } from './turnRestoreApi';
 import {
   applyBootstrapModelReconciliation, applySelectedAgentChange, localComposerDefaults, readLocalMode,
   readLocalPermissionPolicy, rememberLocalMode, rememberLocalModel, rememberLocalPermissionPolicy, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
-  resolveRestoredSessionModelAndEffort, resolveSelectedModelEffort,
+  createModelEffortMemory, resolveRestoredSessionModelAndEffort,
 } from './composerPreferences';
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
 import {
@@ -230,7 +230,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const token = sessionPatchSeqRef.current.next(sid);
     setSessions((prev) => prev.map((s) => (s.sessionId === sid ? { ...s, ...patch, generationParams: 'generationParams' in patch ? (patch.generationParams ?? undefined) : s.generationParams } : s)));
-    void updateProductSession(sid, patch)
+    void updateProductSession(sid, patch, { summary: true })
       .then((updated) => {
         if (!updated || !scopeGuard.isCurrent() || !sessionPatchSeqRef.current.isCurrent(sid, token)) return;
         setSessions((prev) => applyConfirmedSessionPatch(prev, sid, updated));
@@ -494,15 +494,18 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     if (!activeSessionIdRef.current) setDraftGenerationParams(next);
     else syncActiveSessionConfig({ generationParams: next ?? null });
   }, [syncActiveSessionConfig]);
+  const [effortForModel] = useState(() => createModelEffortMemory<ProductEffortLevel>());
   const setEffortLevel = useCallback((effort: ProductEffortLevel) => {
     composerRef.current.effort = effort;
     setEffortLevelState(effort);
     rememberLocalModel(composerRef.current.agentId, composerRef.current.modelId, effort);
-    syncActiveSessionConfig({ effort });
+    syncActiveSessionConfig({ modelId: composerRef.current.modelId, effort });
   }, [syncActiveSessionConfig]);
   const setSelectedModelId = useCallback((modelId: string) => {
     const { modelId: prevModelId, effort: prevEffort, models: curModels, agentId } = composerRef.current;
-    const effort = resolveSelectedModelEffort(curModels, modelId, prevEffort);
+    const scope = JSON.stringify([gatewayScopeSeqRef.current, activeSessionIdRef.current, agentId,
+      settingsRef.current.activeModelProfileId, catalogSourceBaseUrlRef.current]);
+    const effort = effortForModel(scope, prevModelId, prevEffort, modelId, curModels.find(model => model.id === modelId)?.supportedEfforts);
     if (modelId !== prevModelId && activeSessionIdRef.current) {
       clearSessionRunUsage(activeSessionIdRef.current);
     }
@@ -511,7 +514,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setEffortLevelState(effort);
     setSelectedModelIdState(modelId);
     syncActiveSessionConfig({ modelId, effort });
-  }, [syncActiveSessionConfig]);
+  }, [effortForModel, syncActiveSessionConfig]);
   const setSelectedAgentId = useCallback((agentId: string) => {
     const next = applySelectedAgentChange({
       catalog: { agents, models, workspaces, hostCapabilities, settings },

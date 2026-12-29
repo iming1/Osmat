@@ -1,8 +1,8 @@
 import { peekRemoteSession } from '../state/agentHubPreload';
-import { readRemoteHistory } from '../state/agentHubHistory';
+import { hasLoadedHistory, readRemoteHistory } from '../state/agentHubHistory';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { PaletteEntry } from '../components/commandPaletteItems';
-import { buildAgentHubSidebarModel, getAgentBrandMeta } from './agenthubSessionTree';
+import { buildAgentHubSidebarModel, getAgentBrandMeta, sameProviderSessionId } from './agenthubSessionTree';
 import type { RemoteDiscoveryCandidate, RemoteRunnerInfo } from './agenthubRemoteFold';
 import { foldRemoteEvents, splitThinkingContent, type RemoteSessionInfo, type RemoteTranscriptItem } from './agenthubRemoteFold';
 
@@ -34,6 +34,16 @@ export function discoverySearchEntries(
 
 type MessageHit = { session: RemoteSessionInfo; snippet: string };
 
+function currentHistory(session: RemoteSessionInfo) {
+  const cached = peekRemoteSession(session);
+  const binding = cached?.bindingSnapshot?.binding;
+  const generation = binding?.host_generation || cached?.preloadedFor?.hostGeneration;
+  const nativeId = binding?.provider_session_id || cached?.preloadedFor?.providerSessionId;
+  if ((generation && generation !== session.hostGeneration) ||
+      (nativeId && !sameProviderSessionId(nativeId, session.providerSessionId))) return;
+  return cached;
+}
+
 function messageMatcher(query: string, signal: AbortSignal) {
   const needle = query.toLowerCase();
   let deadline = performance.now() + 6;
@@ -58,7 +68,7 @@ export async function searchSyncedMessages(hub: AgentHubGlobalStore, query: stri
   for (const session of hub.sessions) {
     if (signal.aborted) return [];
     const active = hub.activeSession?.runnerId === session.runnerId && hub.activeSession.hubSessionId === session.hubSessionId;
-    const cached = active ? undefined : peekRemoteSession(session);
+    const cached = active ? undefined : currentHistory(session);
     const items = active ? hub.activeItems : cached?.prepared?.transcript.items ??
       (cached && foldRemoteEvents(cached.events, session.hubSessionId, cached.commands).items);
     if (!items) continue;
@@ -71,29 +81,43 @@ export async function searchSyncedMessages(hub: AgentHubGlobalStore, query: stri
 export function unreadHistoryTargets(hub: AgentHubGlobalStore) {
   if (hub.fromCache || !hub.browserOnline || !hub.lastSyncedAt) return [];
   const online = new Set(hub.runners.filter(runner => runner.online).map(runner => runner.id));
-  return hub.sessions.filter(session => online.has(session.runnerId) && session.hubSessionId &&
-    !(hub.activeSession?.runnerId === session.runnerId && hub.activeSession.hubSessionId === session.hubSessionId) &&
-    !peekRemoteSession(session)?.fetchedAt);
+  return hub.sessions.filter(session => {
+    if (!online.has(session.runnerId) || !session.hubSessionId ||
+        (hub.activeSession?.runnerId === session.runnerId && hub.activeSession.hubSessionId === session.hubSessionId)) return false;
+    const cached = currentHistory(session);
+    return !cached?.fetchedAt || !hasLoadedHistory(cached.events) || (session.lastActivityAtMs ?? 0) > cached.fetchedAt;
+  });
 }
 
 export async function searchWorkstationBatch(
   hub: AgentHubGlobalStore, targets: readonly RemoteSessionInfo[], query: string, signal: AbortSignal,
+  latest: () => AgentHubGlobalStore | undefined = () => hub,
 ) {
   const hits: MessageHit[] = [];
   const match = messageMatcher(query, signal);
+  const current = (target: RemoteSessionInfo) => {
+    const live = latest();
+    if (!live || live.fromCache || !live.browserOnline || live.endpointKey !== hub.endpointKey ||
+        live.draftScope?.account !== hub.draftScope?.account || !live.runners.some(runner =>
+          runner.id === target.runnerId && runner.online && (!runner.hostGeneration || runner.hostGeneration === target.hostGeneration))) return;
+    return live.sessions.find(item => item.runnerId === target.runnerId && item.hubSessionId === target.hubSessionId &&
+      item.hostGeneration === target.hostGeneration && sameProviderSessionId(item.providerSessionId, target.providerSessionId));
+  };
   const source = () => ({ sessions: hub.sessions, runners: hub.runners, alreadyPreviewed: new Set<string>() });
   let checked = 0;
   for (const target of targets.slice(0, 5)) {
     if (signal.aborted || hub.fromCache || !hub.browserOnline) break;
-    const session = hub.sessions.find(item => item.runnerId === target.runnerId &&
-      item.hubSessionId === target.hubSessionId && item.hostGeneration === target.hostGeneration);
+    const session = current(target);
     if (!session) { checked++; continue; }
-    const result = await readRemoteHistory(session, null, signal, source, undefined, false, true);
+    const result = await readRemoteHistory(session, currentHistory(session) ?? null, signal, source, undefined, false, true, true);
     if (!result || signal.aborted) break;
+    const binding = result.detail?.binding;
+    if ((binding?.host_generation && binding.host_generation !== session.hostGeneration) ||
+        (binding?.provider_session_id && session.providerSessionId && !sameProviderSessionId(binding.provider_session_id, session.providerSessionId))) break;
     const snippet = await match(foldRemoteEvents(result.events, session.hubSessionId, result.commands).items);
     if (signal.aborted) break;
     if (snippet) hits.push({ session, snippet });
     checked++;
   }
-  return { hits, checked };
+  return { hits: hits.filter(hit => current(hit.session)), checked };
 }

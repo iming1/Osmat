@@ -125,7 +125,7 @@ vi.mock('../src/lib/agenthubRemoteClient', async () => {
 
 import type { RemoteEventEnvelope, RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import {
-  clearCachedRemoteSessionEvents, createRemotePreloader, peekRemoteSession,
+  clearCachedRemoteSessionEvents, createRemotePreloader, peekRemoteSession, setCachedRemoteSessionEvents,
 } from '../src/state/agentHubPreload';
 import { useAgentHubStore } from '../src/state/useAgentHubStore';
 import { searchWorkstationBatch, unreadHistoryTargets } from '../src/lib/searchSyncedMessages';
@@ -299,6 +299,31 @@ describe('Partial-page cache state and multi-page history retry', () => {
     fetcher.mockResolvedValue(Response.json({ error: 'forbidden' }, { status: 403 }));
     expect(await searchWorkstationBatch(hub, [session, session], 'needle', signal)).toEqual({ checked: 0, hits: [] });
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('refreshes stale search misses incrementally without moving the chat cursor or exposing a replaced binding', async () => {
+    const stale = { ...session, lastActivityAtMs: Date.now() + 1_000 };
+    const hub = {
+      sessions: [stale], runners: [runner], browserOnline: true, lastSyncedAt: 1, fromCache: false,
+    } as ReturnType<typeof useAgentHubStore>;
+    setCachedRemoteSessionEvents(RUNNER_ID, HUB_ID, [makeMessageEvent(10, 'old', 'earlier', 't1')], 10, {
+      cursorMeta: { cursor: 10, lastPolledGlobalCursor: 10, replayEpoch: 'epoch-1' },
+    });
+    expect(unreadHistoryTargets(hub)).toEqual([stale]);
+    let connected = hub;
+    let calls = 0;
+    vi.stubGlobal('fetch', async (input: string | URL) => {
+      const url = new URL(String(input), 'https://osmat.test');
+      if (url.pathname.endsWith(`/${HUB_ID}`)) return Response.json(makeDetailResponse(11));
+      expect(url.searchParams.get('after')).toBe('10');
+      if (++calls === 2) connected = { ...hub, sessions: [{ ...stale, providerSessionId: 'replacement' }] };
+      return Response.json({ cursor: 11, has_more: false, events: [makeMessageEvent(11, 'new', 'needle', 't2')] });
+    });
+    const run = () => searchWorkstationBatch(hub, [stale], 'needle', new AbortController().signal, () => connected);
+    expect((await run()).hits).toEqual([{ session: stale, snippet: 'needle' }]);
+    expect((await run()).hits).toEqual([]);
+    expect(calls).toBe(2);
+    expect(peekRemoteSession(stale)?.cursorMeta.cursor).toBe(10);
   });
 
   it('shares one opening deadline across the detail and events reads', async () => {

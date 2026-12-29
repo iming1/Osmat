@@ -1,5 +1,5 @@
 import { induceSkillFromTrace, scrubSkillForSharing, type RawTraceEvent } from '@osmat/mobile-bridge';
-import type { InducedMobileSkill, MobileScenarioId } from '@osmat/protocol';
+import type { MobileScenarioId, MobileScreenAnchor } from '@osmat/protocol';
 
 interface TapNode {
   id: number;
@@ -23,6 +23,13 @@ export interface TapTrace {
   height: number;
   scenario: MobileScenarioId;
   events: RawTraceEvent[];
+}
+
+export interface NavigationSkill {
+  format: 'osmat-navigation-v1';
+  targetPackage: string;
+  landscape: boolean;
+  anchors: Pick<MobileScreenAnchor, 'label' | 'xNorm' | 'yNorm'>[];
 }
 
 const navigation = new Set(['搜索', '搜索栏', '搜索框', '购物车', '播放', '下一节', '返回', '首页', '课程', '比价']);
@@ -63,21 +70,49 @@ export function confirmedTap(
   const after = readTapSurface(result);
   const receipt = Array.isArray(result.steps) && result.steps.length === 1 ? result.steps[0] : null;
   if (!after || after.packageName !== surface.packageName || after.displayId !== surface.displayId ||
+      after.width !== surface.width || after.height !== surface.height ||
       receipt?.ok !== true || receipt.action !== `tap #${node.id}` || receipt.x !== node.x || receipt.y !== node.y) return null;
   return { kind: 'tap', x: node.x, y: node.y, timestampMs: Date.now(), uiLabel: node.label, isSoftKeyboard: false };
 }
 
-export function compileTapTrace(trace: TapTrace): InducedMobileSkill {
-  if (!trace.events.length) throw new Error('Empty tap trace');
-  return induceSkillFromTrace({
+export function compileTapTrace(trace: TapTrace): NavigationSkill {
+  if (!trace.events.length || trace.events.length > 24) throw new Error('Invalid navigation trace length');
+  const skill = induceSkillFromTrace({
     name: 'Navigation', scenarioId: trace.scenario, targetPackage: trace.packageName,
     recordedWidth: trace.width, recordedHeight: trace.height, rawEvents: trace.events,
   });
+  if (skill.anchors.length !== trace.events.length || skill.steps.length !== skill.anchors.length + 1 ||
+      skill.anchors.some((anchor, index) => !navigation.has(anchor.label) || skill.steps[index + 1]?.op !== 'tap_norm_anchor')) {
+    throw new Error('Only verified navigation taps can be transferred');
+  }
+  return {
+    format: 'osmat-navigation-v1', targetPackage: skill.targetPackage, landscape: trace.width > trace.height,
+    anchors: skill.anchors.map(({ label, xNorm, yNorm }) => ({ label, xNorm, yNorm })),
+  };
 }
 
-export function resolveReplayTap(skill: InducedMobileSkill, index: number, surface: TapSurface | null) {
+export function importNavigationSkill(text: string, surface: TapSurface): NavigationSkill | null {
+  if (text.length > 4096) return null;
+  let skill: NavigationSkill;
+  try {
+    skill = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (skill?.format !== 'osmat-navigation-v1' || Object.keys(skill).length !== 4 ||
+      skill.targetPackage !== surface.packageName || skill.landscape !== (surface.width > surface.height) ||
+      !Array.isArray(skill.anchors) || !skill.anchors.length || skill.anchors.length > 24) return null;
+  for (const anchor of skill.anchors) {
+    if (!anchor || Object.keys(anchor).length !== 3 || !navigation.has(anchor.label) ||
+        ![anchor.xNorm, anchor.yNorm].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) return null;
+  }
+  return resolveReplayTap(skill, 0, surface) ? skill : null;
+}
+
+export function resolveReplayTap(skill: NavigationSkill, index: number, surface: TapSurface | null) {
   const anchor = skill.anchors[index];
-  if (!surface || skill.targetPackage !== surface.packageName || !anchor || skill.steps[index + 1]?.op !== 'tap_norm_anchor') return null;
+  if (!surface || skill.targetPackage !== surface.packageName || skill.landscape !== (surface.width > surface.height) ||
+      !anchor || !navigation.has(anchor.label)) return null;
   const matches = surface.nodes.filter(node => node.label === anchor.label);
   const node = matches[0];
   if (!node || matches.length !== 1 || Math.abs(node.x / surface.width - anchor.xNorm) > 0.04 ||

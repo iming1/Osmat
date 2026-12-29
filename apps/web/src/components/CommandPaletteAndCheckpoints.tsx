@@ -185,7 +185,7 @@ export function CommandPaletteModal({
     setWorkSearch('loading');
     try {
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
-      const result = await searchWorkstationBatch(hub, workTargets, cleanQuery, signal);
+      const result = await searchWorkstationBatch(hub, workTargets, cleanQuery, signal, () => hubRef.current);
       if (request.signal.aborted) return;
       setRemoteHits(previous => [...previous, ...result.hits]);
       setWorkTargets(workTargets.slice(result.checked));
