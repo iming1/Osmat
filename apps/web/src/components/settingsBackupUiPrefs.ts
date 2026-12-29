@@ -28,6 +28,7 @@ import {
 import { ACCENT_PALETTES, isValidExternalMediaUrl } from '../state/uiPrefsAppearance';
 import {
   emitUiPrefSanitizeWarning,
+  isLegacyDefaultGlassAppearance,
   normalizeMediaRevision,
   sanitizeBackgroundPrefs,
   sanitizeChatUiPrefs,
@@ -116,6 +117,18 @@ export function mergeRestoredUiPrefs(
   const rawBg = isPlainRecord(incoming.background) ? incoming.background : {};
   const rawNotif = isPlainRecord(incoming.notifications) ? incoming.notifications : {};
 
+  let surfaceStyle: SurfaceMaterialStyle = base.surfaceStyle;
+  if (typeof incoming.surfaceStyle === 'string' && VALID_SURFACE_STYLES.has(incoming.surfaceStyle as SurfaceMaterialStyle)) {
+    surfaceStyle = incoming.surfaceStyle as SurfaceMaterialStyle;
+  } else if (incoming.surfaceStyle !== undefined) {
+    onInvalid('surfaceStyle');
+  }
+  const fallbackGlassSchemaVer = base.background.glassSchemaVer ?? CURRENT_GLASS_SCHEMA_VER;
+  const oldDefault = isLegacyDefaultGlassAppearance(rawBg, surfaceStyle, base.background, fallbackGlassSchemaVer);
+  if (oldDefault) {
+    surfaceStyle = 'solid';
+  }
+
   // Background external URL & local IndexedDB blob preservation
   const hasLocalBlob =
     mode === 'merge' &&
@@ -151,6 +164,11 @@ export function mergeRestoredUiPrefs(
     : incoming.background;
   const sanitizedBg = sanitizeBackgroundPrefs(bgInput, base.background, {
     currentSchemaVer: CURRENT_GLASS_SCHEMA_VER,
+    fallbackSchemaVer: fallbackGlassSchemaVer,
+    applySchemaMigrations: true,
+    forceModeNone: oldDefault,
+    surfaceStyle,
+    migrationDefaults: DEFAULT_UI_PREFS.background,
     onInvalid,
   });
   const safeBgMode: BackgroundMode =
@@ -258,11 +276,22 @@ export function mergeRestoredUiPrefs(
     }
   }
 
+  const explicitPaletteVer =
+    typeof incoming.paletteVer === 'number' && Number.isFinite(incoming.paletteVer)
+      ? incoming.paletteVer
+      : undefined;
   let accent: AccentPresetId = base.accent;
   if (typeof incoming.accent === 'string' && Object.prototype.hasOwnProperty.call(ACCENT_PALETTES, incoming.accent)) {
     accent = incoming.accent as AccentPresetId;
   } else if (incoming.accent !== undefined) {
     onInvalid('accent');
+  }
+  const accentSchemaVer =
+    incoming.accent !== undefined
+      ? (explicitPaletteVer ?? (base.paletteVer ?? CURRENT_PALETTE_VER))
+      : (base.paletteVer ?? CURRENT_PALETTE_VER);
+  if (accentSchemaVer < CURRENT_PALETTE_VER && accent === 'forest') {
+    accent = 'osmanthus';
   }
 
   let pureBlack = base.pureBlack;
@@ -270,13 +299,6 @@ export function mergeRestoredUiPrefs(
     pureBlack = incoming.pureBlack;
   } else if (incoming.pureBlack !== undefined) {
     onInvalid('pureBlack');
-  }
-
-  let surfaceStyle: SurfaceMaterialStyle = base.surfaceStyle;
-  if (typeof incoming.surfaceStyle === 'string' && VALID_SURFACE_STYLES.has(incoming.surfaceStyle as SurfaceMaterialStyle)) {
-    surfaceStyle = incoming.surfaceStyle as SurfaceMaterialStyle;
-  } else if (incoming.surfaceStyle !== undefined) {
-    onInvalid('surfaceStyle');
   }
 
   let textSize: TextScaleStop = base.textSize;

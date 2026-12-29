@@ -145,10 +145,30 @@ function pickSchemaVersion(value: unknown, fallback = 0): number {
 
 export interface SanitizeBackgroundOptions {
   currentSchemaVer?: number;
+  fallbackSchemaVer?: number;
   applySchemaMigrations?: boolean;
   forceModeNone?: boolean;
   surfaceStyle?: SurfaceMaterialStyle;
+  migrationDefaults?: Pick<OsmatBackgroundPrefs, 'glassAlpha' | 'acrylicBlurPx'>;
   onInvalid?: UiPrefInvalidLeafReporter;
+}
+
+export function isLegacyDefaultGlassAppearance(
+  rawBg: Record<string, unknown>,
+  surfaceStyle: SurfaceMaterialStyle,
+  defaults: Pick<OsmatBackgroundPrefs, 'mode' | 'glassAlpha' | 'acrylicBlurPx' | 'veilPct' | 'specularPct'>,
+  fallbackSchemaVer = 0,
+): boolean {
+  const schemaVer = pickSchemaVersion(rawBg.glassSchemaVer, fallbackSchemaVer);
+  return (
+    schemaVer < 7 &&
+    (rawBg.mode ?? defaults.mode) === 'default' &&
+    surfaceStyle === 'acrylic' &&
+    (rawBg.glassAlpha ?? defaults.glassAlpha) === 0.72 &&
+    (rawBg.acrylicBlurPx ?? defaults.acrylicBlurPx) === 22 &&
+    (rawBg.veilPct ?? defaults.veilPct) === 14 &&
+    (rawBg.specularPct ?? defaults.specularPct) === 64
+  );
 }
 
 export function sanitizeBackgroundPrefs(
@@ -159,11 +179,12 @@ export function sanitizeBackgroundPrefs(
   const { report, flush } = createScopedReporter(options.onInvalid);
   const currentSchemaVer = options.currentSchemaVer ?? 7;
   const surfaceStyle = options.surfaceStyle ?? 'solid';
+  const migrationDefaults = options.migrationDefaults ?? defaults;
   const isObj = isPlainObject(raw);
   if (raw !== undefined && !isObj) report('background');
   const src: Record<string, unknown> = isObj ? raw : {};
 
-  const schemaVer = pickSchemaVersion(src.glassSchemaVer, 0);
+  const schemaVer = pickSchemaVersion(src.glassSchemaVer, options.fallbackSchemaVer ?? 0);
   const mode: BackgroundMode = options.forceModeNone
     ? 'none'
     : pickEnum(src.mode, VALID_BG_MODES, defaults.mode, 'background.mode', report);
@@ -179,7 +200,7 @@ export function sanitizeBackgroundPrefs(
   const glassAlpha =
     options.applySchemaMigrations &&
     (schemaVer < 2 || (schemaVer < 6 && surfaceStyle !== 'solid' && clampedAlpha < 0.56))
-      ? defaults.glassAlpha
+      ? migrationDefaults.glassAlpha
       : clampedAlpha;
 
   const clampedBlur = clampFiniteNumber(
@@ -195,7 +216,7 @@ export function sanitizeBackgroundPrefs(
     schemaVer < 6 &&
     surfaceStyle !== 'solid' &&
     (typeof src.acrylicBlurPx !== 'number' || !Number.isFinite(src.acrylicBlurPx) || src.acrylicBlurPx < 18)
-      ? (surfaceStyle === 'liquid' ? 20 : defaults.acrylicBlurPx)
+      ? (surfaceStyle === 'liquid' ? 20 : migrationDefaults.acrylicBlurPx)
       : clampedBlur;
 
   const specularPct = clampFiniteNumber(

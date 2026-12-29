@@ -25,6 +25,7 @@ import {
 } from './uiPrefsAppearance';
 import {
   emitUiPrefSanitizeWarning,
+  isLegacyDefaultGlassAppearance,
   normalizeMediaRevision,
   sanitizeBackgroundPrefs,
   sanitizeChatUiPrefs,
@@ -343,15 +344,13 @@ export function readStoredUiPrefs(options?: { includeQuery?: boolean }): OsmatUi
   const onInvalid = (path: string) => {
     invalidPaths.push(path);
   };
-  const rawBg: Partial<OsmatBackgroundPrefs> = isPlainObject(parsed.background) ? parsed.background : {};
-  const schemaVer = typeof rawBg.glassSchemaVer === 'number' && Number.isFinite(rawBg.glassSchemaVer) ? rawBg.glassSchemaVer : 0;
-  const oldDefault = schemaVer < 7 && rawBg.mode === 'default' && parsed.surfaceStyle === 'acrylic'
-    && (rawBg.glassAlpha ?? 0.72) === 0.72 && (rawBg.acrylicBlurPx ?? 22) === 22
-    && (rawBg.veilPct ?? 14) === 14 && (rawBg.specularPct ?? 64) === 64;
-  const surfaceStyle: SurfaceMaterialStyle =
-    !oldDefault && (parsed.surfaceStyle === 'liquid' || parsed.surfaceStyle === 'acrylic')
+  const rawBg: Record<string, unknown> = isPlainObject(parsed.background) ? parsed.background : {};
+  const rawSurfaceStyle: SurfaceMaterialStyle =
+    parsed.surfaceStyle === 'liquid' || parsed.surfaceStyle === 'acrylic'
       ? parsed.surfaceStyle
       : 'solid';
+  const oldDefault = isLegacyDefaultGlassAppearance(rawBg, rawSurfaceStyle, DEFAULT_UI_PREFS.background, 0);
+  const surfaceStyle: SurfaceMaterialStyle = oldDefault ? 'solid' : rawSurfaceStyle;
   const background = sanitizeBackgroundPrefs(
     parsed.background,
     {

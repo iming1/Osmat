@@ -13,13 +13,16 @@ import {
   CURRENT_NOTIF_SCHEMA_VER,
   CURRENT_PALETTE_VER,
   DEFAULT_UI_PREFS,
+  readStoredUiPrefs,
   type OsmatUiPreferences,
 } from '../src/state/uiPreferences';
+import { UI_PREFS_STORAGE_KEY } from '../src/utils/useDocumentMetadata';
 import { REDACTED_SECRET_PLACEHOLDER } from '@osmat/protocol';
 import { mergeRestoredUiPrefs, sanitizeUiPrefsForBackup } from '../src/components/settingsBackupUiPrefs';
 
 describe('settingsBackupUiPrefs hardening', () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
   it('redacts URL credentials in ntfyServer and mediaExternalUrl on export and preserves raw URLs on opt-in', () => {
@@ -513,5 +516,144 @@ describe('settingsBackupUiPrefs hardening', () => {
     expect(warningMsg).toContain('background.diyColorC');
     expect(warningMsg).toContain('notifications.quietHoursStart');
     expect(warningMsg).toContain('crossDevice.allowRemoteDeviceControl');
+  });
+
+  it('runs legacy glassSchemaVer/oldDefault/paletteVer migrations on restore before stamping current schema and stays consistent on hydration', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => { store.set(key, String(value)); },
+        removeItem: (key: string) => { store.delete(key); },
+      },
+      location: { search: '' },
+      addEventListener: vi.fn(),
+    });
+
+    // 1. Legacy v5 acrylic + diy with low alpha/blur migrates to readability baseline (0.72 / 22 / v7)
+    // even when local prev has custom low alpha/blur on v7, and survives round-trip hydration.
+    const prevCustomAcrylic: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      surfaceStyle: 'acrylic',
+      background: {
+        ...DEFAULT_UI_PREFS.background,
+        glassSchemaVer: CURRENT_GLASS_SCHEMA_VER,
+        glassAlpha: 0.32,
+        acrylicBlurPx: 10,
+      },
+    };
+    const restoredLegacyAcrylic = mergeRestoredUiPrefs(
+      prevCustomAcrylic,
+      {
+        surfaceStyle: 'acrylic',
+        paletteVer: 1,
+        accent: 'forest',
+        background: {
+          glassSchemaVer: 5,
+          mode: 'diy',
+          glassAlpha: 0.1,
+          acrylicBlurPx: 4,
+        },
+      },
+      'merge',
+    );
+    expect(restoredLegacyAcrylic.surfaceStyle).toBe('acrylic');
+    expect(restoredLegacyAcrylic.accent).toBe('osmanthus');
+    expect(restoredLegacyAcrylic.paletteVer).toBe(CURRENT_PALETTE_VER);
+    expect(restoredLegacyAcrylic.background.mode).toBe('diy');
+    expect(restoredLegacyAcrylic.background.glassAlpha).toBe(0.72);
+    expect(restoredLegacyAcrylic.background.acrylicBlurPx).toBe(22);
+    expect(restoredLegacyAcrylic.background.glassSchemaVer).toBe(CURRENT_GLASS_SCHEMA_VER);
+
+    store.set(UI_PREFS_STORAGE_KEY, JSON.stringify(restoredLegacyAcrylic));
+    const hydratedAcrylic = readStoredUiPrefs();
+    expect(hydratedAcrylic.surfaceStyle).toBe('acrylic');
+    expect(hydratedAcrylic.accent).toBe('osmanthus');
+    expect(hydratedAcrylic.background.mode).toBe('diy');
+    expect(hydratedAcrylic.background.glassAlpha).toBe(0.72);
+    expect(hydratedAcrylic.background.acrylicBlurPx).toBe(22);
+    expect(hydratedAcrylic.background.glassSchemaVer).toBe(CURRENT_GLASS_SCHEMA_VER);
+
+    // 2. Legacy v5 liquid + diy migrates blur to 20 and alpha to 0.72
+    const restoredLegacyLiquid = mergeRestoredUiPrefs(
+      DEFAULT_UI_PREFS,
+      {
+        surfaceStyle: 'liquid',
+        background: {
+          glassSchemaVer: 5,
+          mode: 'diy',
+          glassAlpha: 0.1,
+          acrylicBlurPx: 4,
+        },
+      },
+      'replace',
+    );
+    expect(restoredLegacyLiquid.surfaceStyle).toBe('liquid');
+    expect(restoredLegacyLiquid.background.glassAlpha).toBe(0.72);
+    expect(restoredLegacyLiquid.background.acrylicBlurPx).toBe(20);
+    expect(restoredLegacyLiquid.background.glassSchemaVer).toBe(CURRENT_GLASS_SCHEMA_VER);
+
+    // 3. Legacy v6 default appearance (acrylic + mode 'default' + old default knobs) migrates to solid + none
+    const restoredLegacyDefault = mergeRestoredUiPrefs(
+      DEFAULT_UI_PREFS,
+      {
+        surfaceStyle: 'acrylic',
+        background: {
+          glassSchemaVer: 6,
+          mode: 'default',
+          glassAlpha: 0.72,
+          acrylicBlurPx: 22,
+          veilPct: 14,
+          specularPct: 64,
+        },
+      },
+      'replace',
+    );
+    expect(restoredLegacyDefault.surfaceStyle).toBe('solid');
+    expect(restoredLegacyDefault.background.mode).toBe('none');
+    expect(restoredLegacyDefault.background.glassSchemaVer).toBe(CURRENT_GLASS_SCHEMA_VER);
+
+    store.set(UI_PREFS_STORAGE_KEY, JSON.stringify(restoredLegacyDefault));
+    const hydratedDefault = readStoredUiPrefs();
+    expect(hydratedDefault.surfaceStyle).toBe('solid');
+    expect(hydratedDefault.background.mode).toBe('none');
+    expect(hydratedDefault.background.glassSchemaVer).toBe(CURRENT_GLASS_SCHEMA_VER);
+
+    // 4. Partial merge omitting glassSchemaVer/paletteVer does NOT mis-migrate modern preferences
+    const modernPartialMerge = mergeRestoredUiPrefs(
+      prevCustomAcrylic,
+      {
+        accent: 'forest',
+        background: {
+          glassAlpha: 0.28,
+          acrylicBlurPx: 8,
+        },
+      },
+      'merge',
+    );
+    expect(modernPartialMerge.surfaceStyle).toBe('acrylic');
+    expect(modernPartialMerge.accent).toBe('forest');
+    expect(modernPartialMerge.background.glassAlpha).toBe(0.28);
+    expect(modernPartialMerge.background.acrylicBlurPx).toBe(8);
+    expect(modernPartialMerge.background.glassSchemaVer).toBe(CURRENT_GLASS_SCHEMA_VER);
+
+    // 5. Modern v7 acrylic + default wallpaper preserved on partial merge without glassSchemaVer
+    const modernDefaultAcrylic: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      surfaceStyle: 'acrylic',
+      background: {
+        ...DEFAULT_UI_PREFS.background,
+        mode: 'default',
+        glassSchemaVer: CURRENT_GLASS_SCHEMA_VER,
+      },
+    };
+    const modernDefaultMerged = mergeRestoredUiPrefs(
+      modernDefaultAcrylic,
+      { accent: 'teal' },
+      'merge',
+    );
+    expect(modernDefaultMerged.surfaceStyle).toBe('acrylic');
+    expect(modernDefaultMerged.background.mode).toBe('default');
+    expect(modernDefaultMerged.accent).toBe('teal');
   });
 });
