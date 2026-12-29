@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 修复上下文压缩将实时插话跳过的命令记为验证通过、将跳过的子代理记为执行成功的问题（#1638）。检查点保留拦截状态和原因。
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
@@ -54,6 +54,7 @@
 - 服务端与 Web 共用同级会话分支索引和比较规则；移除未使用的 Web 注册表上下文、辅助导出及旧 Magpie 模型目录包装函数。备份回滚测试在大小写不敏感的文件系统上也会先建立原始命令。
 - Android 直连请求取消后不再为恢复 HTTP 状态码重新读取已断开的连接；外链移交额外排除 `*.localhost` 和 `127.*` 数字回环地址。容器检查在 Nginx 模板变量残留时明确失败。
 - CI 新增按路径触发的 `docker-checks` 门禁并接入 `ci-gate`（`.github/workflows/ci.yml`、`AGENTS.md`）：在 `nginx:1.29-alpine` 内校验 `deploy/nginx/osmat-platform-web.conf.template` 的 `envsubst` 渲染与 `nginx -t`，通过 Buildx 缓存构建 `deploy/hub.Dockerfile` 与 `deploy/platform-web.Dockerfile`，并启动容器实测 `/v1/health` 与 `/manifest.webmanifest` HTTP 200 冒烟探活，同时在 `AGENTS.md` 补充本地复现命令。
+- 修复上下文压缩将实时插话跳过的命令记为验证通过、将跳过的子代理记为执行成功的问题（#1638）。检查点保留拦截状态和原因。
 - 修复 `@osmat/harness` 中 OMO-DAG 与子代理附件透传及模型归属不一致问题：`runIsolatedDelegatedSubagent` 支持显式传入 `images` 并固定将 `documents` 置为 `undefined`，防止父轮次 PDF 附件泄漏到所有委派子代理；`executeLiveOmoDagPrelude` 仅在 `dag-explore` 节点为 `multimodal-looker` 且目标模型支持图像输入时透传 `options.images`（继续受子循环 `multimodal-context-firewall` 守卫约束）；`planFrontierDag` 按 `exploreCategory` 解析 `dag-explore.assignedModel`，避免首帧 `dag_update` 误报纯文本快模型，并补充回归测试。
 - 修复本机 Runner 迁移后解绑回弹与状态守卫：在 `~/.Osmat/runner/legacy-migration.json` 原子持久化迁移标记，解绑删除 `binding.json` 后不再回退或重拷 `~/.agenthub/binding.json`（保留现有 `binding.json` / `device.json` 的同设备 mtime 增量刷新与无损回滚）；`hasConfirmedBindingFor` 要求 `binding.registered === true` 以对齐上游 Runner；`stop()` 在外部 Runner 处于 `daemon_starting`（`runnerStarting`）时返回 `409 EXTERNAL_RUNNER_PROTECTED`，并将元数据与绑定校验辅助函数下沉至 `osmat-runner-migration.ts`。
 - 将配置备份的 URL 凭据脱敏与合并模式还原助手（`SENSITIVE_KEY_RE`、`SENSITIVE_VALUE_RE`、`hasRedactedPlaceholder`、`redactUrlSecrets`、`resolveRedactedUrl`）抽离至零依赖共享模块 `packages/protocol/src/config-backup-url-redaction.ts` 并由 `@osmat/protocol` 统一导出，移除 `apps/server/src/config-backup-validation.ts` 与 `apps/web/src/components/settingsBackupUiPrefs.ts` 中的重复实现并保留既有再导出，补充协议层单元测试。
