@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复 Codex 接管控制条（`AgentHubControlStrip` / `.ah-context-strip.is-unified`）在玻璃材质与自定义壁纸下的对比度与无障碍问题：在 `mchose-glass.css` 玻璃按钮规则中排除 `.ah-strip-action-btn` 以保留无边框 `--cds-clay-ink` 对比度，在 `ux-v269.css` 中为 `data-has-backdrop="true"` 增补浅/深色（含浅色默认壁纸超玻璃）半透明底衬（最差纯黑/纯白壁纸下全量文本与警告标签 >= 4.5:1）并将粗指针热区提升至 `var(--osmat-target-coarse, 44px)`，同时常驻挂载 `.visually-hidden` 的 `role="status"` / `role="alert"` 实时播报区并为装饰性 `.remote-status-dot` 补齐 `aria-hidden="true"`。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
