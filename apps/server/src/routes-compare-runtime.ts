@@ -377,7 +377,7 @@ export async function handleCompareRuntimeRoute(
 
   const [hostCapabilities, scopedSkills, mentionRes] = await Promise.all([
     probeHostCapabilities(options, effectiveWsRoot),
-    resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot),
+    resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot, { invalidatePromptCache: false }),
     resolvePromptMentions({
       prompt: effectivePrompt,
       workspaceRoot: effectiveWsRoot,
