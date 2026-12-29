@@ -322,6 +322,7 @@ class OnDeviceAgentRunner(
             dovetClient = dovetClient,
             crossDeviceBridge = crossDeviceBridge,
             enabledMagpieMcpServersOverride = enabledMcpServers,
+            permissionPolicy = params.permissionPolicy,
         )
         val contextTools = OnDeviceToolCatalog.buildContextTools(
             registeredTools = registeredTools,
@@ -329,6 +330,7 @@ class OnDeviceAgentRunner(
             keepRecentTurns = params.keepRecentTurns,
             sessionMessages = existingSession?.messages.orEmpty(),
             activeAccount = activeAgentHubAccount(),
+            permissionPolicy = params.permissionPolicy,
         )
         fun estimateTokens() = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, conversation, resolvedProtocol) +
             contextTools.active.sumOf { it.description.length + it.inputSchema.toString().length } / 4
@@ -703,6 +705,9 @@ class OnDeviceAgentRunner(
         onShellDelta: (String, String) -> Unit,
         checkCancelled: suspend () -> Unit,
     ): Triple<String, Boolean, String> {
+        if (OnDeviceToolCatalog.isPlanMode(params.permissionPolicy) && !OnDeviceToolCatalog.isPlanModeReadonlyToolCall(call.name, call.arguments)) {
+            return OnDeviceToolCatalog.buildPlanModeBlockedResult(call.name)
+        }
         val approvalReq = if (params.enableApprovals && runControl?.awaitApproval != null) {
             OnDeviceAgentHelpers.evaluateToolApproval(call.name, call.arguments, params.permissionPolicy, sessionAllowedTools)
         } else null
