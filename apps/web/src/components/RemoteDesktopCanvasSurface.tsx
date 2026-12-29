@@ -550,6 +550,15 @@ export function RemoteDesktopCanvasSurface({
           onSendInput({ kind: 'mouseup', x: pt.x, y: pt.y, button: btn });
         }}
         onPointerCancel={releaseAllInputs}
+        onLostPointerCapture={(e) => {
+          if (e.pointerType === 'touch') return;
+          if (activePointerIdRef.current !== e.pointerId) return;
+          if (pressedButtonsRef.current.size > 0) {
+            releaseAllInputs();
+            return;
+          }
+          activePointerIdRef.current = null;
+        }}
         onWheel={(e) => {
           const pt = mapClientToNorm(e.clientX, e.clientY);
           if (!pt) return;
