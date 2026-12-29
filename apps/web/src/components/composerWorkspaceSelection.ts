@@ -25,19 +25,11 @@ function looksLikeWindowsPath(rawPath: string): boolean {
 }
 
 function normalizeForPlatform(rawPath: string, useWindows: boolean): string {
-  if (useWindows) {
-    const slashes = rawPath.replace(/\\/g, '/');
-    if (/^\/+$/.test(slashes)) return '/';
-    const collapsed = /^\/\/[^/]/.test(slashes)
-      ? `//${slashes.slice(2).replace(/\/+/g, '/')}`
-      : slashes.replace(/\/+/g, '/');
-    const lowered = collapsed.toLowerCase();
-    if (lowered === '/' || /^[a-z]:\/$/.test(lowered)) return lowered;
-    return lowered.replace(/\/+$/, '');
-  }
-  if (/^\/+$/.test(rawPath)) return '/';
-  const collapsed = rawPath.replace(/\/+/g, '/');
-  if (collapsed === '/') return '/';
+  const slashes = useWindows ? rawPath.replace(/\\/g, '/').toLowerCase() : rawPath;
+  const collapsed = /^\/\/[^/]/.test(slashes)
+    ? `//${slashes.slice(2).replace(/\/+/g, '/')}`
+    : slashes.replace(/\/+/g, '/');
+  if (collapsed === '/' || (useWindows && /^[a-z]:\/$/.test(collapsed))) return collapsed;
   return collapsed.replace(/\/+$/, '');
 }
 

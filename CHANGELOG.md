@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 输入栏 Git 徽标与菜单按当前会话路径选取工作区，不再混入上次选择的目录。Windows 路径忽略大小写，POSIX 路径保留大小写、尾空格和双斜杠前缀；非 Git 目录不回退到宿主分支。
 - 修复工作区菜单（`ComposerWorkspaceMenu` / `ComposerWorkspaceGitCard`）跨工作区泄漏宿主 Git 状态与清空搜索失焦问题：新增按平台区分的路径比对辅助（Windows 全路径忽略大小写并兼容分隔符/尾部斜杠，POSIX 保留字面反斜杠、大小写与空格），仅当当前工作区匹配 `hostCapabilities.workspaceRoot` 且 `isGitRepo !== false` 时回退宿主 Git 信息，对非 Git 目录与缺失状态显式展示占位文案；为 `fetchProductWorkspaceGit` 与 `refreshWorkspaceGit` 补充 `AbortSignal`、网关作用域守卫、按工作区序列号防旧回执覆写及结构化错误返回，在 Git 卡片行内 `role="alert"` 展示失败提示与重试按钮（卸载或切换工作区/模式时自动中止且不误报）；点击清空工作区搜索按钮后立即将焦点恢复到搜索输入框。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。

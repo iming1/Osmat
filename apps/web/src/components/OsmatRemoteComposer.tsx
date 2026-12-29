@@ -199,10 +199,10 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const agentLabel = activeRemoteAgentLabel || (currentAgent?.id === 'osmat' ? 'Osmat' : currentAgent?.label || store.selectedAgentId);
   const { activeWorkspaceEntry, activeGitBranch, activeGitDirty, activeGitAhead, activeGitBehind } = useMemo(
     () => resolveComposerGitBadgeState({
-      workspaces: store.workspaces, selectedWorkspacePath: store.selectedWorkspacePath,
+      workspaces: store.workspaces,
       currentWsPath, hostCapabilities: store.hostCapabilities,
     }),
-    [currentWsPath, store.hostCapabilities, store.selectedWorkspacePath, store.workspaces],
+    [currentWsPath, store.hostCapabilities, store.workspaces],
   );
 
   const triggerLabel = useMemo(() => {

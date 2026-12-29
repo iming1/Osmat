@@ -141,6 +141,7 @@ import {
 } from '../src/components/composerWorkspaceSelection';
 import { ComposerWorkspaceGitCard } from '../src/components/ComposerWorkspaceGitCard';
 import { ComposerWorkspaceMenu } from '../src/components/ComposerWorkspaceMenu';
+import { resolveComposerGitBadgeState, resolveComposerWorkspaceInfo } from '../src/lib/composerSubmitPreflight';
 import { fetchProductBootstrap, fetchProductWorkspaceGit } from '../src/state/productApiClient';
 import { useProductStoreAux } from '../src/state/useProductStoreAux';
 import type { OsmatProductStore, WorkspaceGitRefreshResult } from '../src/types/product';
@@ -248,6 +249,24 @@ describe('1. Normalized workspace path comparison', () => {
 });
 
 describe('2. Host Git fallback isolation and non-Git/unavailable card rendering', () => {
+  it('resolves the badge from the current path before passing the entry to the menu', () => {
+    const { hostCapabilities } = makeStore();
+    const host = { id: 'host', path: hostCapabilities.workspaceRoot, label: 'host', exists: true, gitBranch: 'main' };
+    const other = { id: 'other', path: '/Users/dev/osmat', label: 'other', exists: true, gitBranch: 'other' };
+    const params = { workspaces: [host, other], selectedWorkspacePath: host.path, currentWsPath: other.path, hostCapabilities };
+    expect(resolveComposerGitBadgeState(params).activeGitBranch).toBe('other');
+    expect(resolveComposerGitBadgeState({ ...params, currentWsPath: '' }).activeWorkspaceEntry).toBeNull();
+    const nonGit = { ...host, gitBranch: undefined, isGitRepo: false };
+    expect(resolveComposerGitBadgeState({ ...params, workspaces: [nonGit], currentWsPath: host.path }))
+      .toMatchObject({ activeGitBranch: undefined, activeGitDirty: 0 });
+  });
+
+  it('preserves trailing spaces and double-slash roots before looking up Git metadata', () => {
+    expect(resolveComposerWorkspaceInfo(null, '/work/repo ').currentWsPath).toBe('/work/repo ');
+    expect(isSameWorkspacePath('//server/share', '/server/share', 'linux')).toBe(false);
+    expect(isSameWorkspacePath('//server/share', '//server//share/', 'linux')).toBe(true);
+  });
+
   it('does not leak hostCapabilities branch or dirtyCount into a non-Git workspace', () => {
     const notesWs: WorkspaceDirectoryEntry = {
       id: 'ws-notes',

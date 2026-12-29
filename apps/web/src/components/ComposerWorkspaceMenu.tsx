@@ -267,11 +267,7 @@ export function ComposerWorkspaceMenu({
   const hostPlatform = store.hostCapabilities.platform;
   const resolvedActiveWs =
     activeWorkspace ??
-    store.workspaces.find(
-      (w) =>
-        isSameWorkspacePath(w.path, store.selectedWorkspacePath, hostPlatform) ||
-        isSameWorkspacePath(w.path, currentWsPath, hostPlatform),
-    ) ??
+    store.workspaces.find((entry) => isSameWorkspacePath(entry.path, currentWsPath, hostPlatform)) ??
     null;
 
   const activeWsPath = resolvedActiveWs?.path || currentWsPath || '';
@@ -610,7 +606,7 @@ export function ComposerWorkspaceMenu({
                   </div>
                 ) : (
                   filteredWorkspaces.map((ws, idx) => {
-                    const selected = !remoteLaunchTarget && (ws.path === store.selectedWorkspacePath || ws.path === currentWsPath);
+                    const selected = !remoteLaunchTarget && isSameWorkspacePath(ws.path, currentWsPath, hostPlatform);
                     const dirty = ws.gitDirtyCount ?? 0;
                     return (
                       <button
