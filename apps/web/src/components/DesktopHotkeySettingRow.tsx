@@ -4,7 +4,7 @@
  * `eventToShortcutCombo` from `shortcutKeybindings.ts` for key recording.
  * Author: Tanner
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   eventToShortcutCombo,
   isLoneModifierEvent,
@@ -79,6 +79,7 @@ export function DesktopHotkeySettingRow({
   const [inlineError, setInlineError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const recordingHintId = useId();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -167,7 +168,14 @@ export function DesktopHotkeySettingRow({
   const detail = isEn
     ? 'Summon Osmat from anywhere (including headless tray mode), or press again while focused to hide back to tray.'
     : '在任意 Windows 应用中一键唤起 Osmat（含托盘常驻模式），窗口聚焦时再按一次即可收起回托盘。';
-  const keyTokens = (status.accelerator || DEFAULT_ACCELERATOR)
+  const currentAccelerator = status.accelerator || DEFAULT_ACCELERATOR;
+  const recordButtonLabel = isEn
+    ? `Change global summon hotkey (${currentAccelerator})`
+    : `修改全局唤起快捷键（当前 ${currentAccelerator}）`;
+  const recordingHint = isEn
+    ? 'Press shortcut combination, Escape to cancel'
+    : '请按下组合键，按 Esc 取消';
+  const keyTokens = currentAccelerator
     .split('+')
     .map((part) => part.trim())
     .filter(Boolean);
@@ -188,20 +196,15 @@ export function DesktopHotkeySettingRow({
             className={`shortcuts-record-btn${recording ? ' is-recording' : ''}`}
             disabled={pending}
             aria-pressed={recording}
-            aria-label={
-              recording
-                ? (isEn ? 'Press shortcut combination, Escape to cancel' : '请按下组合键，按 Esc 取消')
-                : (isEn
-                    ? `Change global summon hotkey (${status.accelerator})`
-                    : `修改全局唤起快捷键（当前 ${status.accelerator}）`)
-            }
+            aria-label={recordButtonLabel}
+            aria-describedby={recording ? recordingHintId : undefined}
             onClick={() => {
               setInlineError(null);
               setRecording((prev) => !prev);
             }}
           >
             {recording ? (
-              <span className="shortcuts-recording-prompt">
+              <span className="shortcuts-recording-prompt" aria-hidden="true">
                 {isEn ? 'Press keys… (Esc)' : '请按组合键… (Esc)'}
               </span>
             ) : (
@@ -217,6 +220,15 @@ export function DesktopHotkeySettingRow({
               </span>
             )}
           </button>
+          <span
+            id={recordingHintId}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="visually-hidden"
+          >
+            {recording ? recordingHint : ''}
+          </span>
           <ModernSwitch
             checked={status.enabled}
             disabled={pending}

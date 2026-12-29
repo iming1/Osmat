@@ -1,3 +1,4 @@
+import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getDesktopGlobalHotkey,
@@ -128,4 +129,137 @@ describe('desktop global hotkey bridge & accelerator conversion', () => {
       }),
     ).toBeNull();
   });
+});
+
+function collectElements(
+  node: ReactNode,
+  out: ReactElement<Record<string, unknown>>[] = [],
+): ReactElement<Record<string, unknown>>[] {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, out);
+    return out;
+  }
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (el.props) {
+    out.push(el);
+    collectElements(el.props.children as ReactNode, out);
+  }
+  return out;
+}
+
+async function mountDesktopHotkeyRow(isEn: boolean) {
+  vi.resetModules();
+  const refs: Array<{ current: unknown }> = [];
+  const states: Array<{ value: unknown }> = [];
+  const ids: string[] = [];
+  let refIdx = 0;
+  let stateIdx = 0;
+  let idIdx = 0;
+  const onToast = vi.fn();
+
+  vi.doMock('react', async () => {
+    const actual = await vi.importActual<typeof import('react')>('react');
+    return {
+      ...actual,
+      useId: () => {
+        const idx = idIdx++;
+        if (!ids[idx]) ids[idx] = `:hotkey-test-${idx}:`;
+        return ids[idx]!;
+      },
+      useRef: <T,>(init: T) => {
+        const idx = refIdx++;
+        if (!refs[idx]) refs[idx] = { current: init };
+        return refs[idx];
+      },
+      useState: <T,>(init: T | (() => T)) => {
+        const idx = stateIdx++;
+        if (!states[idx]) {
+          states[idx] = { value: typeof init === 'function' ? (init as () => T)() : init };
+        }
+        return [
+          states[idx]!.value as T,
+          (next: T | ((prev: T) => T)) => {
+            states[idx]!.value =
+              typeof next === 'function' ? (next as (prev: T) => T)(states[idx]!.value as T) : next;
+          },
+        ] as const;
+      },
+      useEffect: () => {},
+    };
+  });
+
+  const { DesktopHotkeySettingRow } = await import('../src/components/DesktopHotkeySettingRow');
+  const render = () => {
+    refIdx = 0;
+    stateIdx = 0;
+    idIdx = 0;
+    const tree = DesktopHotkeySettingRow({ isEn, onToast });
+    const elements = collectElements(tree);
+    const recordButton = elements.find(
+      (el) => el.type === 'button' && String(el.props.className ?? '').includes('shortcuts-record-btn'),
+    );
+    const statusRegion = elements.find((el) => el.props.role === 'status');
+    return { recordButton, statusRegion };
+  };
+
+  return {
+    render,
+    cleanup: () => {
+      vi.doUnmock('react');
+      vi.resetModules();
+    },
+  };
+}
+
+describe('DesktopHotkeySettingRow toggle button accessibility (zh & en)', () => {
+  it.each([
+    {
+      locale: 'zh',
+      isEn: false,
+      expectedLabel: '修改全局唤起快捷键（当前 Alt+Space）',
+      expectedHint: '请按下组合键，按 Esc 取消',
+    },
+    {
+      locale: 'en',
+      isEn: true,
+      expectedLabel: 'Change global summon hotkey (Alt+Space)',
+      expectedHint: 'Press shortcut combination, Escape to cancel',
+    },
+  ])(
+    'keeps accessible name stable and exposes recording status via aria-describedby in $locale',
+    async ({ isEn, expectedLabel, expectedHint }) => {
+      const harness = await mountDesktopHotkeyRow(isEn);
+      try {
+        // Idle state: aria-pressed=false, stable aria-label, no aria-describedby, empty live status
+        const idle = harness.render();
+        expect(idle.recordButton).toBeDefined();
+        expect(idle.statusRegion).toBeDefined();
+        expect(idle.recordButton!.props['aria-pressed']).toBe(false);
+        expect(idle.recordButton!.props['aria-label']).toBe(expectedLabel);
+        expect(idle.recordButton!.props['aria-describedby']).toBeUndefined();
+        expect(idle.statusRegion!.props['aria-live']).toBe('polite');
+        expect(idle.statusRegion!.props['aria-atomic']).toBe('true');
+        expect(idle.statusRegion!.props.children).toBe('');
+
+        // Enter recording state: aria-pressed=true, same stable aria-label, aria-describedby points to live status
+        (idle.recordButton!.props.onClick as () => void)();
+        const recording = harness.render();
+        expect(recording.recordButton!.props['aria-pressed']).toBe(true);
+        expect(recording.recordButton!.props['aria-label']).toBe(expectedLabel);
+        expect(recording.recordButton!.props['aria-describedby']).toBe(recording.statusRegion!.props.id);
+        expect(recording.statusRegion!.props.children).toBe(expectedHint);
+
+        // Toggle back to idle: aria-pressed=false, aria-label still unchanged, aria-describedby cleared
+        (recording.recordButton!.props.onClick as () => void)();
+        const restored = harness.render();
+        expect(restored.recordButton!.props['aria-pressed']).toBe(false);
+        expect(restored.recordButton!.props['aria-label']).toBe(expectedLabel);
+        expect(restored.recordButton!.props['aria-describedby']).toBeUndefined();
+        expect(restored.statusRegion!.props.children).toBe('');
+      } finally {
+        harness.cleanup();
+      }
+    },
+  );
 });
