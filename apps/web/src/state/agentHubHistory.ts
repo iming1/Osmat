@@ -265,7 +265,7 @@ export async function readRemoteHistory(
   preferLocal = false,
   backgroundPreload = false,
   reconcileGap = false,
-  rateLimitOpts?: { localOnly?: boolean } & RemoteReadGuardCallbacks,
+  rateLimitOpts?: { localOnly?: boolean; onReadFailure?: (status: number) => void } & RemoteReadGuardCallbacks,
 ) {
   const { runnerId, hubSessionId } = target;
   const localOnly = Boolean(rateLimitOpts?.localOnly);
@@ -377,7 +377,10 @@ export async function readRemoteHistory(
     result = await readEvents();
     if (signal.aborted || applyRemoteReadGuard(result, guardCallbacks)) return null;
   }
-  if (!result.data || signal.aborted) return null;
+  if (!result.data || signal.aborted) {
+    if (!signal.aborted) rateLimitOpts?.onReadFailure?.(result.status);
+    return null;
+  }
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);
   if (plan && !missingSnapshot && detail?.binding && !hasLoadedHistory(result.data.events)) void preview(plan);
   const { cursor, serverCursor, truncatedReset } = result.data;
