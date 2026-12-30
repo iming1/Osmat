@@ -13,6 +13,7 @@ import {
   ensureOsmatHomeLayout,
   loadDiskSkillsFromOsmatHome,
   readOsmatMemoryFileSafe,
+  readOsmatMemoryFileSafeAsync,
   resolveDefaultOsmatHomeDir,
   syncCustomSkillsWithOsmatHome,
   type OsmatHomeLayout,
@@ -20,7 +21,14 @@ import {
 import { mergeSeedSkills } from './product-store-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
 import { resolveEnabledProjectRules } from './rules-sync.js';
-import { DiskSkillSynchronizer, resolveSafeProjectSkillsDir, sameRealPath } from './skill-sync.js';
+import { resolveEnabledProjectRulesAsync } from './rules-sync-async.js';
+import {
+  DiskSkillSynchronizer,
+  loadCachedProjectSkillsAsync,
+  resolveSafeProjectSkillsDir,
+  resolveSafeProjectSkillsDirAsync,
+  sameRealPath,
+} from './skill-sync.js';
 
 function cloneSkill(skill: SkillDocument): SkillDocument {
   return {
@@ -43,9 +51,12 @@ export interface ScopedAgentContext {
   agentsMdContent?: string;
   persistMemoryFiles: (target?: MemoryTargetFile) => void;
   reloadMemoryFromDisk: () => DeclarativeMemoryStore;
+  reloadMemoryFromDiskAsync: () => Promise<DeclarativeMemoryStore>;
   persistSkills: () => void;
   refreshDiskSkills: (workspaceDir?: string) => void;
+  refreshDiskSkillsAsync: (workspaceDir?: string) => Promise<void>;
   refreshWorkspaceContext: (workspaceDir?: string) => { agentsMdContent?: string };
+  refreshWorkspaceContextAsync: (workspaceDir?: string) => Promise<{ agentsMdContent?: string }>;
 }
 
 export function bootstrapScopedAgentContext(options: {
@@ -70,6 +81,25 @@ export function bootstrapScopedAgentContext(options: {
       ?? readOsmatMemoryFileSafe(legacyUserPath, layout.configDiagnostics, 'USER.md', layout.rootDir)
       ?? '';
     return new DeclarativeMemoryStore({ memoryRaw, userRaw });
+  };
+
+  const loadMemoryStoreFromDiskAsync = async (): Promise<DeclarativeMemoryStore> => {
+    const [memoryPrimary, userPrimary] = await Promise.all([
+      readOsmatMemoryFileSafeAsync(layout.memoryFile, layout.configDiagnostics, 'memory/MEMORY.md', layout.rootDir),
+      readOsmatMemoryFileSafeAsync(layout.userMemoryFile, layout.configDiagnostics, 'memory/USER.md', layout.rootDir),
+    ]);
+    const [memoryFallback, userFallback] = await Promise.all([
+      memoryPrimary === null
+        ? readOsmatMemoryFileSafeAsync(legacyMemoryPath, layout.configDiagnostics, 'MEMORY.md', layout.rootDir)
+        : Promise.resolve(null),
+      userPrimary === null
+        ? readOsmatMemoryFileSafeAsync(legacyUserPath, layout.configDiagnostics, 'USER.md', layout.rootDir)
+        : Promise.resolve(null),
+    ]);
+    return new DeclarativeMemoryStore({
+      memoryRaw: memoryPrimary ?? memoryFallback ?? '',
+      userRaw: userPrimary ?? userFallback ?? '',
+    });
   };
 
   let memoryStore = loadMemoryStoreFromDisk();
@@ -166,9 +196,33 @@ export function bootstrapScopedAgentContext(options: {
     skillSync.markClean();
   };
 
+  const refreshProjectSkillsAsync = async (targetWorkspaceDir?: string): Promise<void> => {
+    const effectiveWorkspaceDir = targetWorkspaceDir?.trim() ? resolve(targetWorkspaceDir.trim()) : workspaceDir;
+    const projectSkillsDir = await resolveSafeProjectSkillsDirAsync(effectiveWorkspaceDir);
+    const projectSkills = projectSkillsDir
+      ? await loadCachedProjectSkillsAsync(layout.skillsDir, projectSkillsDir)
+      : [];
+    projectById = new Map(
+      projectSkills.map((s) => [s.id, cloneSkill({ ...s, builtin: false, source: 'project' })]),
+    );
+  };
+
   const refreshDiskSkills = (targetWorkspaceDir?: string): void => {
     skillSync.reconcileIfStale(baseSkillsRegistry, () => undefined);
     refreshProjectSkills(targetWorkspaceDir);
+  };
+
+  const defaultReloadMemoryFromDisk = (): DeclarativeMemoryStore => {
+    memoryStore = loadMemoryStoreFromDisk();
+    ctx.memoryStore = memoryStore;
+    return memoryStore;
+  };
+
+  const defaultRefreshWorkspaceContext = (targetWorkspaceDir?: string): { agentsMdContent?: string } => {
+    const effectiveWorkspaceDir = targetWorkspaceDir?.trim() ? resolve(targetWorkspaceDir.trim()) : workspaceDir;
+    return {
+      agentsMdContent: readWorkspaceAgentsMd(effectiveWorkspaceDir, osmatHomeDir),
+    };
   };
 
   const agentsMdContent = readWorkspaceAgentsMd(workspaceDir, osmatHomeDir);
@@ -181,18 +235,35 @@ export function bootstrapScopedAgentContext(options: {
     skillsRegistry,
     ...(agentsMdContent !== undefined ? { agentsMdContent } : {}),
     persistMemoryFiles,
-    reloadMemoryFromDisk: () => {
-      memoryStore = loadMemoryStoreFromDisk();
+    reloadMemoryFromDisk: defaultReloadMemoryFromDisk,
+    reloadMemoryFromDiskAsync: async () => {
+      if (ctx.reloadMemoryFromDisk !== defaultReloadMemoryFromDisk) {
+        return ctx.reloadMemoryFromDisk();
+      }
+      memoryStore = await loadMemoryStoreFromDiskAsync();
       ctx.memoryStore = memoryStore;
       return memoryStore;
     },
     persistSkills,
     refreshDiskSkills,
-    refreshWorkspaceContext: (targetWorkspaceDir?: string) => {
+    refreshDiskSkillsAsync: async (targetWorkspaceDir?: string) => {
+      if (ctx.refreshDiskSkills !== refreshDiskSkills) {
+        ctx.refreshDiskSkills(targetWorkspaceDir);
+        return;
+      }
+      await Promise.all([
+        skillSync.reconcileIfStaleAsync(baseSkillsRegistry, () => undefined),
+        refreshProjectSkillsAsync(targetWorkspaceDir),
+      ]);
+    },
+    refreshWorkspaceContext: defaultRefreshWorkspaceContext,
+    refreshWorkspaceContextAsync: async (targetWorkspaceDir?: string) => {
+      if (ctx.refreshWorkspaceContext !== defaultRefreshWorkspaceContext) {
+        return ctx.refreshWorkspaceContext(targetWorkspaceDir);
+      }
       const effectiveWorkspaceDir = targetWorkspaceDir?.trim() ? resolve(targetWorkspaceDir.trim()) : workspaceDir;
-      return {
-        agentsMdContent: readWorkspaceAgentsMd(effectiveWorkspaceDir, osmatHomeDir),
-      };
+      const resolved = await resolveEnabledProjectRulesAsync(osmatHomeDir, effectiveWorkspaceDir);
+      return { agentsMdContent: resolved.content };
     },
   };
   return ctx;
