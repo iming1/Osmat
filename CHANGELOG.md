@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Android 直连模型客户端（`PhoneDirectWireClient`、`PhoneWireSseProcessors`、`PhoneWireUrlAndRedaction`）三项边界缺陷：将 `IOException` 重试门控从 `sawAnyFrame` 收敛为 `firstDeltaEmitted`（使 `message_start`/`response.created` 等元信息帧之后的预增量断连可正常重试，工具调用增量后仍不重试）；补齐 Chat Completions `finish_reason == "error"` 错误终态映射（返回 `ok = false`、`stopReason = "error"`、抑制未完成工具调用并保留先前的 `payload.error` 文案）；在错误脱敏规则中补齐 `access_token`、`apikey`、`x-goog-api-key` 查询参数与 `Token` 认证方案，并补充 Android JVM 回归单元测试。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
