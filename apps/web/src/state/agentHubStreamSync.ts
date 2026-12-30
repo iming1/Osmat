@@ -148,6 +148,12 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
         if (receipt) setOptimisticPrompts((prev) => applyPromptReceipt(prev, frame.runner_id, receipt));
         const failure = terminalFailure(frame);
         if (failure) deps.onTurnFailed?.(failure);
+        applyGlobalStreamFrameToInterventions(
+          frame,
+          setGlobalApprovals,
+          setGlobalQuestions,
+          () => triggerTactileFeedback('warning'),
+        );
         if (frame.cursor > 0 && frame.cursor <= snapshotCursorRef.current) return;
         if (receipt?.result?.binding) {
           applyBindings(
@@ -158,12 +164,6 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
         if (receipt && isAcceptedReceiptForTarget(activeTargetRef.current, frame.runner_id, receipt)) {
           void refreshActiveHistory(false, { background: true });
         }
-        applyGlobalStreamFrameToInterventions(
-          frame,
-          setGlobalApprovals,
-          setGlobalQuestions,
-          () => triggerTactileFeedback('warning'),
-        );
       },
       (nextState) => {
         if (disposed) return;
