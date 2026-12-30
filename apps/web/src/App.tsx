@@ -6,7 +6,7 @@ import { DynamicBackdrop } from './components/DynamicBackdrop';
 import { bindExternalLinks, localPageUrl } from './utils/externalLinks';
 import { resolveHubApiUrl } from './state/productApiClient';
 import { LazyStageSlot } from './components/LazyStageSlot';
-import { Sidechat } from './components/Sidechat';
+import { Sidechat, supportsSidechat } from './components/Sidechat';
 import { OsmatRemoteComposer } from './components/OsmatRemoteComposer';
 import { OsmatRemoteHeader } from './components/OsmatRemoteHeader';
 import { OsmatRemoteSidebar } from './components/OsmatRemoteSidebar';
@@ -386,7 +386,7 @@ export function App() {
   useDesktopNotificationDeepLink({
     enabled: inTauriHost,
     bootstrapped: store.bootstrapped === true,
-    activeLocalSessionId: store.activeSessionId,
+    localNavigationSeq: store.localNavigationSeq ?? 0,
     activeRemoteTarget: agentHub.activeTarget,
     agentHubConfigured: agentHub.configured,
     agentHubFromCache: agentHub.fromCache,
@@ -681,7 +681,7 @@ export function App() {
               </div>
             </div>
 
-            {hasActiveChat && <Sidechat host={sidechatHost} store={store} remote={agentHub} isEn={prefs.locale === 'en'}
+            {hasActiveChat && supportsSidechat(store.connectionMode) && <Sidechat host={sidechatHost} store={store} remote={agentHub} isEn={prefs.locale === 'en'}
               key={JSON.stringify([activeKey, store.connectionMode, store.gatewayBaseUrl, store.settings?.agentHubAuthFingerprint, agentHub.endpointKey, agentHub.draftScope?.account])} />}
             {store.rightSidebarOpen ? (
               <LazyStageSlot scope="context-sidebar" locale={prefs.locale} loadingLabel={msg.lazyLoadingSidebar} fallbackVariant="sidebar" onDismiss={() => store.setRightSidebarOpen(false)}>
