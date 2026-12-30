@@ -307,20 +307,50 @@ export function formatLocalSessionExport(
 }
 
 function splitExportThinking(text: string) {
-  if (!/`|~~~/.test(text) || !/<(?:thinking|thought)>/i.test(text)) return splitThinkingContent(text);
+  const tag = /<(?:thinking|thought)>/i;
+  if (!tag.test(text)) return { cleanText: text, thinking: null };
   const snippets: string[] = [];
   const protect = (code: string) => `&code${snippets.push(code)};`;
-  const blocks = text.replaceAll('&', '&amp;').split(/(^[ \t]*(?:`{3,}|~{3,})[^\r\n]*|\r?\n[ \t]*\r?\n)/m);
-  let fence = '';
-  const protectedText = blocks.map((block, index) => {
-    const marker = index % 2 && /^(`{3,}|~{3,})/.exec(block.trimStart())?.[0];
-    if (marker) {
-      if (!fence) fence = marker;
-      else if (marker.startsWith(fence) && marker === block.trim()) fence = '';
-      return protect(block);
+  const blocks: string[] = [];
+  let paragraph = '';
+  let depth = 0;
+  let fence: { marker: string; depth: number; indent: number } | undefined;
+  const flush = () => {
+    if (paragraph) blocks.push(paragraph.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, protect));
+    paragraph = '';
+  };
+  for (const line of text.replaceAll('&', '&amp;').split(/(?<=\n)/)) {
+    const prefix = /^(?: {0,3}>[ \t]?)*/.exec(line)![0];
+    const quoteDepth = prefix.split('>').length - 1;
+    const body = line.slice(prefix.length).trimEnd();
+    if (fence && (quoteDepth < fence.depth || (body && !body.startsWith(' '.repeat(fence.indent))))) fence = undefined;
+    if (fence) {
+      const closing = body.slice(fence.indent);
+      if (quoteDepth === fence.depth && /^ {0,3}(?:`{3,}|~{3,})$/.test(closing) && closing.trimStart().startsWith(fence.marker)) {
+        fence = undefined;
+      }
+      blocks.push(protect(line));
+      continue;
     }
-    return fence ? protect(block) : block.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, protect);
-  }).join('');
+    if (depth !== quoteDepth) flush();
+    depth = quoteDepth;
+    const opening = /^( {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})? {0,3}(`{3,}|~{3,})(.*)$/.exec(body);
+    if (opening && (opening[2]![0] === '~' || !opening[3]!.includes('`'))) {
+      flush();
+      fence = { marker: opening[2]!, depth, indent: opening[1]?.length ?? 0 };
+      blocks.push(protect(line));
+    } else if (!paragraph && /^(?: {4}| {0,3}\t)/.test(body)) {
+      blocks.push(protect(line));
+    } else if (!body) {
+      flush();
+      blocks.push(line);
+    } else {
+      paragraph += line;
+    }
+  }
+  flush();
+  const protectedText = blocks.join('');
+  if (!tag.test(protectedText)) return { cleanText: text, thinking: null };
   const { cleanText, thinking } = splitThinkingContent(protectedText);
   const restore = (value: string) => value.replace(/&code(\d+);/g, (_, id) => snippets[Number(id) - 1]!).replaceAll('&amp;', '&');
   return { cleanText: restore(cleanText), thinking: thinking && restore(thinking) };

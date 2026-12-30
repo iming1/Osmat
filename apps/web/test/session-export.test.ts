@@ -344,6 +344,32 @@ describe('sessionExport formatting & sanitization', () => {
     },
   );
 
+  it.each([
+    '> ~~~xml\n> <thinking>Literal</thinking>\n> ~~~',
+    '> > ```xml\r\n> > <thought>Literal\r\n> > ````',
+    '> ~~~xml\n> <thinking>Literal',
+    '    <thinking>Literal</thinking>\n    <thought>Open',
+    '\t<thought>Literal',
+    '>     <thinking>Literal</thinking>',
+    '- ~~~xml\n  <thinking>Literal</thinking>\n  ~~~',
+  ])('keeps literal tags in Markdown containers and separates subsequent prose: %s', example => {
+    const out = formatRemoteSessionExport({
+      session: makeRemoteSession(),
+      items: [{ id: 'reply', kind: 'assistant', text: `${example}\n<thought>Check</thought>Answer` }],
+    });
+    expect(out.document.transcript[0]).toMatchObject({ content: `${example}\nAnswer`, thinking: 'Check' });
+    expect(out.markdown).toContain(example);
+    expect(renderSessionExportHtml(out.document)).toContain('Literal');
+  });
+
+  it('keeps an indented paragraph continuation distinct from an indented code block', () => {
+    const out = formatRemoteSessionExport({
+      session: makeRemoteSession(),
+      items: [{ id: 'reply', kind: 'assistant', text: 'Intro\n    <thought>Check</thought>Answer\n\n    <thinking>Literal' }],
+    });
+    expect(out.document.transcript[0]).toMatchObject({ thinking: 'Check', content: 'Intro\n    Answer\n\n    <thinking>Literal' });
+  });
+
   it('preserves literal tags in user messages and fenced examples, including surrounding whitespace', () => {
     const literal = '<thinking>example</thinking>';
     const code = '\n~~~xml\n' + literal + '\n~~~\n';
