@@ -10,12 +10,7 @@
  */
 import { cleanAttachmentTitle, firstPromptTitle } from './codexTranscript';
 import { publicAssetUrl } from './platformGateway';
-import type {
-  RemoteDiscoveryCandidate,
-  RemoteRunnerInfo,
-  RemoteSessionInfo,
-  RemoteSubagentInfo,
-} from './agenthubRemoteFold';
+import type { RemoteDiscoveryCandidate, RemoteRunnerInfo, RemoteSessionInfo, RemoteSubagentInfo } from './agenthubRemoteFold';
 import {
   extractWorkspaceBasename,
   isOpaqueWorkspaceId,
@@ -108,11 +103,18 @@ export function sameProviderSessionId(a: string | null | undefined, b: string | 
 }
 
 export function preserveFinishedCodexTurn(previous: RemoteSessionInfo | undefined, incoming: RemoteSessionInfo) {
-  if (!previous || !previous.controlConnected || !incoming.controlConnected ||
-      normalizeAgentProviderId(incoming.agent) !== 'codex' || normalizeAgentProviderId(previous.agent) !== 'codex' ||
+  if (!previous || previous.hostGeneration !== incoming.hostGeneration ||
+      normalizeAgentProviderId(previous.agent) !== normalizeAgentProviderId(incoming.agent) ||
+      !sameProviderSessionId(previous.providerSessionId, incoming.providerSessionId)) return incoming;
+  const failedTurnId = previous.failedTurnId;
+  if (failedTurnId && (!incoming.currentTurnId || incoming.currentTurnId === failedTurnId)) {
+    if (incoming.currentTurnId === failedTurnId) return { ...incoming, executionState: 'failed', currentTurnId: null, desktopActive: false, failedTurnId };
+    if (!incoming.desktopActive) incoming = { ...incoming, failedTurnId };
+  }
+  if (!previous.controlConnected || !incoming.controlConnected ||
+      normalizeAgentProviderId(incoming.agent) !== 'codex' ||
       (typeof previous.bindingCursor === 'number' && typeof incoming.bindingCursor === 'number' &&
         previous.bindingCursor > 0 && Number.isFinite(incoming.bindingCursor) && incoming.bindingCursor > previous.bindingCursor) ||
-      previous.hostGeneration !== incoming.hostGeneration || !sameProviderSessionId(previous.providerSessionId, incoming.providerSessionId) ||
       (previous.currentTurnId ?? null) !== null || (incoming.currentTurnId ?? null) !== null ||
       !isTerminalExecutionState(previous.executionState) || !isLiveRunningExecutionState(incoming.executionState)) return incoming;
   return { ...incoming, executionState: previous.executionState, bindingStateAtMs: previous.bindingStateAtMs };
