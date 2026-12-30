@@ -32,6 +32,7 @@
 
 - 修复 Android 端后续对话（`POST /v1/runs/stream`）与工具目录快照（`GET /v1/tools?sessionId=...`）未继承已保存会话 `harnessMode` 与 `effort` 的问题：在 `OnDeviceToolCatalog` 新增 `resolveHarnessMode` 回退、`resolvePermissionPolicy` 与 `resolveEffort` 解析器（支持 `effort: ""` 单轮清空，且 `omo-guarded` 省略策略时推导 `"strict"` 而 `pi-sovereign` 保持 `"auto"` 以保留高危命令审批），并在落盘会话消息时持久化已解析的 `harnessMode`。
 - 修复 Android `ShizukuDisplayInspector` 解析 `dumpsys activity activities` 时未跟踪显示区段边界的问题：`isActivityDumpRelevantLine` 保留顶格非空行与全局调度器边界头（`KeyguardController:`、`LockTaskController:`、`ActivityTaskSupervisor`、`mGlobalConfiguration`、`mTopFocusedDisplayId=`、`FocusedDisplay`），`parseVisibleComponentsForDisplay` 记录 `Display #N` 缩进并在离开显示块或遇到边界头时清空当前显示状态，防止尾部全局 `topResumedActivity=` / `mFocusedApp=` 串台至末尾显示区并恢复空虚拟屏 `VIRTUAL_DISPLAY_UNVERIFIED_SURFACE` fail-closed 保护与跨屏 `CashierHardFence` 隔离。
+- 修复 Android 移动节点中继（`MobileNodeRelayWorker`）与 Magpie 看板缓存（`DashboardCache`）的墙钟敏感及在途唤醒丢失问题：为心跳/快轮询间隔与看板缓存 TTL 注入可测单调时钟（`SystemClock.elapsedRealtime()` 并在 JVM 单测返回 `<= 0` 时回退 `System.nanoTime()`），将 `lastHeartbeatAtMs` 改为可空 `Long?` 避免零值/负值哨兵冲突，并在心跳与轮询 `proxyJson()` 发起前捕获 `wakeSeq` 以确保在途 `wake()` 立即打断 `404`/`501`、非 `429` 失败退避与快轮询等待（同时保留 `429 Retry-After` 限流退避）。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
