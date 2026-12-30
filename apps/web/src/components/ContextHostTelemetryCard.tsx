@@ -349,9 +349,13 @@ export function ContextHostTelemetryCard({
       {!effectiveTarget ? (
         <div className="ctx-host-card">
           <p className="ctx-section-caption">
-            {isEn
-              ? 'Connect an AgentHub workstation in Settings to inspect PC hardware and open Remote Control.'
-              : '绑定电脑工作站后，可在此实时查看硬件负载并一键进入远程操控。'}
+            {onBindWorkstation
+              ? (isEn
+                ? 'Bind an Osmat workstation in Settings to inspect PC hardware and open Remote Control.'
+                : '前往设置绑定 Osmat 电脑工作站后，可在此查看硬件负载并开启远程操控。')
+              : (isEn
+                ? 'Generate a binding code above or sign in on Osmat Desktop to inspect PC hardware and open Remote Control.'
+                : '在上方生成绑定码，或在电脑端 Osmat 直接登录账号，即可查看硬件负载并开启远程操控。')}
           </p>
           {onBindWorkstation && <button
             type="button"
