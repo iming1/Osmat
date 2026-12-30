@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type UIEvent } from 'react';
 import { dispatchRemoteCommand, makeClientCmdId, splitThinkingContent, type RemoteSessionInfo, type RemoteTranscriptItem } from '../lib/agenthubRemoteClient';
 import {
   buildAgentHubSidebarModel,
@@ -52,6 +52,7 @@ type PanelProps = {
   hub: AgentHubGlobalStore;
   parentKey?: string;
   isEn: boolean;
+  backButtonRef?: RefObject<HTMLButtonElement | null>;
   onOpenSession?: (runnerId: string, hubSessionId: string) => void;
 };
 
@@ -103,7 +104,7 @@ function statusText(child: AgentHubSidebarSubItem, isEn: boolean) {
   return isEn ? 'Idle' : '空闲';
 }
 
-export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: PanelProps) {
+export function ContextSubagentsPanel({ hub, parentKey, isEn, backButtonRef, onOpenSession }: PanelProps) {
   const parents = useMemo(() => buildAgentHubSidebarModel({
     runners: hub.runners, sessions: hub.sessions, selectedRunnerId: 'all', selectedAgentId: 'all',
     searchQuery: '', pendingCountForSession: hub.pendingCountForSession, isEn,
@@ -124,6 +125,7 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   const request = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLElement | null>(null);
   const previewRef = useRef<HTMLElement | null>(null);
+  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const returnFocusId = useRef<string | null>(null);
   const rememberedFor = (target: AgentHubSidebarSubItem) => {
@@ -170,13 +172,14 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
       const restoreId = returnFocusId.current;
       if (restoreId) {
         returnFocusId.current = null;
-        const row = children.find(item => sameProviderSessionId(item.providerSessionId, restoreId));
-        ((row ? rowRefs.current.get(conversationSelectionKey(row)) : null) ?? listRef.current)?.focus?.({ preventScroll: true });
+        const row = children.find(item => sameProviderSessionId(item.providerSessionId, restoreId)) ?? children[0];
+        const target = row && rowRefs.current.get(conversationSelectionKey(row));
+        (target ?? backButtonRef?.current ?? listRef.current)?.focus({ preventScroll: true });
       }
       return;
     }
     returnFocusId.current = child.providerSessionId;
-    previewRef.current?.focus?.({ preventScroll: true });
+    (backButtonRef?.current ?? refreshButtonRef.current ?? previewRef.current)?.focus({ preventScroll: true });
     const unregister = registerOverlayBackHandler(() => setSelected(undefined));
     return () => {
       unregister();
@@ -305,12 +308,14 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
     <section ref={previewRef} tabIndex={-1} className="ctx-subagents is-preview">
       <div className="ah-preview-footer">
         <span>{statusText(child, isEn)} · {isEn ? 'Read only' : '只读'}</span>
-        <button type="button" className="remote-icon-btn" disabled={preview.loading} onClick={() => void read(child)}
+        <button ref={refreshButtonRef} type="button" className="remote-icon-btn" aria-disabled={preview.loading || undefined}
+          onClick={() => { if (!preview.loading) void read(child); }}
           aria-label={isEn ? 'Refresh preview' : '刷新预览'}><IconRefresh size={16} /></button>
       </div>
       <strong className="ctx-subagent-parent">{labels[index]}</strong>
       <div className="ctx-subagent-log-stage">
-        <div ref={logRef} className="ctx-subagent-log" role="log" aria-busy={preview.loading} onScroll={handleLogScroll}>
+        <div ref={logRef} className="ctx-subagent-log" role="log" tabIndex={0} aria-busy={preview.loading}
+          aria-label={isEn ? `${labels[index]} transcript` : `${labels[index]} 代理日志`} onScroll={handleLogScroll}>
           {hiddenCount > 0 && (
             <div className="ctx-subagent-window-bar">
               <span className="ctx-subagent-window-count">
