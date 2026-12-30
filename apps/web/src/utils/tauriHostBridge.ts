@@ -27,8 +27,27 @@ declare global {
 
 const INTERACTIVE_TOPBAR_SELECTOR =
   'button, select, input, textarea, a, summary, [role="button"], [role="tab"], [data-no-drag="true"]';
-const CAPTION_SUPPRESS_OVERLAY_SELECTOR =
-  'dialog[open], .ht-sheet-backdrop, .rd-overlay, .remote-drawer-backdrop.open';
+const ALWAYS_SUPPRESS_OVERLAY_CLASSES = [
+  'ht-sheet-backdrop',
+  'rd-overlay',
+  'ws-sheet-backdrop',
+  'osmat-lazy-modal-backdrop',
+] as const;
+const CAPTION_SUPPRESS_OVERLAY_SELECTOR = [
+  'dialog[open]',
+  ...ALWAYS_SUPPRESS_OVERLAY_CLASSES.map((cls) => `.${cls}`),
+  '.remote-drawer-backdrop.open',
+].join(', ');
+const OVERLAY_NODE_CLASSES = [
+  ...ALWAYS_SUPPRESS_OVERLAY_CLASSES,
+  'remote-drawer-backdrop',
+  'settings-page',
+  'ht-settings-header',
+] as const;
+const OVERLAY_SELECTOR = [
+  'dialog',
+  ...OVERLAY_NODE_CLASSES.map((cls) => `.${cls}`),
+].join(', ');
 
 export type DesktopWindowThemeMode = 'light' | 'dark' | 'system';
 
@@ -570,7 +589,6 @@ export function useTauriDesktopLifecycle(layoutKey?: string): void {
       scheduleSync();
     }, 80);
 
-    const OVERLAY_SELECTOR = 'dialog, .ht-sheet-backdrop, .rd-overlay, .remote-drawer-backdrop, .ht-settings-header';
     const hasOverlayNode = (list: NodeList): boolean => {
       for (let i = 0; i < list.length; i += 1) {
         const node = list[i];
@@ -578,10 +596,7 @@ export function useTauriDesktopLifecycle(layoutKey?: string): void {
         const el = node as HTMLElement;
         if (
           el.tagName === 'DIALOG' ||
-          el.classList.contains('ht-sheet-backdrop') ||
-          el.classList.contains('rd-overlay') ||
-          el.classList.contains('remote-drawer-backdrop') ||
-          el.classList.contains('settings-page') ||
+          OVERLAY_NODE_CLASSES.some((cls) => el.classList.contains(cls)) ||
           (el.firstElementChild && el.querySelector(OVERLAY_SELECTOR))
         ) {
           return true;
