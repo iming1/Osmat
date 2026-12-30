@@ -5,8 +5,12 @@
 ## [Unreleased]
 
 - 抽离远端输入框草稿隔离纯状态模块 `composerDraftIsolation.ts` 并补齐显式状态守卫：发送在途键入新草稿触发 `pagehide` 不再清空服务端新草稿，确定性拒收后通过 `useSharedDraft.restoreLocal` 同步本地与远端脏状态，不确定失败在 `queue.busy` 重渲染后保持抑制不复活草稿，直发在途禁用排队项编辑并防止已发文本与排队文本拼接。
+- 同步会话角色、权限策略和检索索引迁移。已标记为 v14 的数据库也会检查角色、指令、权限三列和全文映射表，保留已保存的设置；预览切换角色时不再沿用旧角色的指令。普通会话、对比运行和 Android 回环同时传递角色与生成参数。
+- 侧栏可按工作区筛选本机和远端会话，Agent 计数和正文搜索随筛选更新。有未分配会话时，即使只有一个命名工作区也显示筛选。切换列表保留选项和零计数，切换设备或网关时重置。`Ctrl+K` 可按目录名、路径或分支切换工作区。
+- 已绑定与发现会话在构建侧栏时同时保留原始规范化工作区键与显示路径：未标注平台的 Windows UNC 路径保持大小写折叠合并，POSIX 路径的字面反斜杠、尾空格和双斜杠前缀大小写继续独立区分。
 - 修复活跃流式输出期间加载会话尾页时分页状态（`paginationBySession`）缺失的问题：在 `commitLoadedSession` 中识别活跃流合并并按追加实时条目数更新 `totalEntries`（保留非流式本地切换分支时的跳过守卫），并补充回归单测。
 - 统一右侧栏浮层焦点管理与对话框语义（`useOverlayPanelFocus`）：移动端浮层以 `<div role="dialog" aria-modal="true" aria-labelledby="context-tool-title">`、窄屏非模态浮层以 `<div role="dialog" aria-labelledby="context-tool-title">` 渲染，所有标签页（含已迁入右侧抽屉的工作站状态 `host`）在打开、切换标签及关闭时移入/恢复键盘焦点（桌面停靠态保持 `<aside>` 地标不变）；子代理列表进入只读预览及按 Escape/返回退出时按序移交并恢复行按钮焦点。
+- 新增原生输入栏联网搜索三态开关（自动 / 开启 / 关闭）与设置页"聊天 -> 联网搜索"子面板：支持按 `auto | searxng | brave | tavily | duckduckgo` 配置默认搜索引擎、SearXNG 地址（`validateConfigBaseUrl` 校验）、掩码保存与清空 Brave / Tavily API Key 及结果上限（1~12），运行时优先读取持久化设置并按需回退环境变量，未配置所选引擎凭据时明确报错；`POST /v1/runs/stream` 透传 `webSearchMode`，在 `off` 时禁用 `web_search`，`on` 时首轮即提升 `web_search` 至活跃工具面并附带联网提示，AgentHub 远端与平台网关输入框保持不展示该控件。
 - 断线对账复用已读取的服务端快照和最终错误状态，只在完整历史写回后重置对应会话的分页标记。
 - 拆分分页客户端与时间线渲染回归，共用分支会话数据，分开核验运行后历史补全和加载、重试状态。
 - 横屏抽屉冒烟在独立场景内创建 15 条会话，常规四组视口测试不再负责准备横屏数据。
@@ -86,6 +90,8 @@
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
 - 本机及工作站的进度圈按当前回合的实际操作显示检索、读取、修改、Git、构建、测试、回复等状态。工具输出不再替换原命令，后台任务不抢占前台图标。
 - 侧栏移除常驻的分组加号与批量入口。长按会话或按 `Shift+Space` 进入多选，松手不会误点归档。会话菜单按可用空间上下展开并可滚动，置顶项排在分组前；工作站会话的置顶按连接、账号和工作站在本机保存。
+- 修正线性会话回退后 SQLite 冷读的上下文摘要：普通分页仍返回原始记录，但只统计到活动节点，不再把后续未选中的消息计入用量。新增热读、重开库后的尾页、整页和活动分支对照测试。
+- 修复长会话尾页分页（默认最近 100 条）下 `ComposerContextRing` 严重低报上下文占用的问题：在 `@osmat/protocol` 新增 `SessionContextSummary` 并在 `@osmat/harness` 抽离共享活跃分支摘要计算（`computeActiveBranchContextSummary` / `resolveActiveBranchContextBuckets`），服务端分页 `GET /v1/sessions/:id` 在切片前基于完整活跃分支返回可选 `contextSummary`（同时兼容冷线性 SQLite 路径且不污染 `hotSessions`），Web 分页状态按会话保存并在 `hasMoreOlder` 时叠加新追加消息，无摘要时回退本地计算并修复尾页窗口下 `foldOnly` `tokensAfter` 与窗口前 `firstKeptEntryId` 的遗漏。
 - 修复远程桌面画布（`RemoteDesktopCanvasSurface`）在拖拽中途意外丢失指针捕获（`lostpointercapture`）后未释放已按鼠标键、导致后续左键点击被吞的问题：在 `<canvas>` 绑定 `onLostPointerCapture`，忽略 `touch` 事件并按 `activePointerIdRef` 校验，仅在活跃指针仍有按住按键时调用 `releaseAllInputs()`（无按住按键时仅清空 `activePointerIdRef`），确保正常抬键、取消与指针交接不产生重复 `mouseup`，并补充行为回归测试。
 - 优化远端会话缓存字节统计：追加时核对整个旧前缀的事件引用，只估算新增内容，不重读旧消息体。即使首尾不变，中间事件替换、截断或快照压缩也会重新估算，保证 12 MiB 淘汰预算按实际内容计算。
 - 同步 Windows Gate-4 安全策略清单并加固未知进程身份 fail-closed 拦截：在 `@osmat/protocol` 新增 `Gate4_UnverifiedProcessIdentity` 阶段标识，将 `packages/mobile-bridge/src/windows-guard.ts` 与 Rust `win-driver`（`safety_gate_policy.rs`）统一至同一 24 项凭据库/安全界面黑名单（补齐 `lsass.exe` 与 11 项 Rust 独有条目）和 5 项 SelfSet 二进制清单（补齐 `osmat.exe`、`osmat-runner.exe`、`agenthub-runner.exe`），移除 `/v1/desktop/evaluate` 对空 `targetExe` 的 `chrome.exe` 默认回退，并新增 TS/Rust 策略一致性 Vitest 门禁与路由回归测试。
@@ -153,9 +159,13 @@
 - 技能持久化前对比已启用技能元数据摘要，未变化（如新建或编辑已禁用的草稿技能）时跳过提示词缓存失效；运行中通过 `skill_manage` 修改技能不再清空其他会话与同级分支的提示词缓存，保留活跃压缩周期的冻结 `MEMORY.md` 快照，新会话与压缩后新周期按最新技能目录编译。
 - 修复未验证本机身份的 `localDirect` 执行器劫持远端会话选择的问题：在 `agentHubNativeHandoff.ts` 新增 `resolveVerifiedLocalRunnerId` 并在 `applyExplicitRemoteSelection` 与 `useAgentHubStore` 预加载过滤中强制校验 `verifiedLocalRunnerId`，使未验证或已降级为仅网关的执行器点击时稳定打开远端会话且不被预加载跳过，同时保留已验证本机直连会话的原生移交与缓存保护。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
+- 修复远程桌面 JPEG 轮询首帧门控（`RemoteDesktopStage.tsx`、`remoteDesktopInput.ts`）：仅在首帧成功解码绘制到画布或经解码校验后缓冲至 `pendingFirstFrameRef` 时才切换连接态并隐藏状态卡；首帧返回 `unchanged: true`、空载荷或损坏 JPEG 时清空 `lastHash`、按首帧失败阈值（`maxErrs = 2`）退避重试，二次成功即平滑恢复，连续失败则停止轮询并在 `.rd-status-card` 展示本地化错误，保留已连接后的 `unchanged` 空闲退避与 H.264 推流路径，并补充回归单测。
+- 侧聊迁入右栏后，桌面沿用父容器高度，移动抽屉和会话菜单的视口宽度及备用高度按 `--osmat-css-zoom` 折算，避免放大后底部输入栏或菜单项被裁切。已有 `--vvh` 时直接使用，不重复折算。
 - 拆分 Web 网关首屏泄漏的静态导入与提前加载分块：在 `App` 右栏首次打开侧聊时加载 `Sidechat`，同一会话关闭再打开保留历史和草稿，切换会话或账号时重置。将远端输入框引用与交接状态抽离至 `remoteComposerDockState.ts` 并保留租户重置清理，在 `vite.config.ts` 隔离 `packages/protocol` 与 `osmat-plugins` 并为 `@osmat/plugins`、`@osmat/harness` 增加轻量浏览器子路径导出，按需动态导入会话导出器与非首屏样式（`diff-viewer-split.css`、`compare-cards.css`、`prompt-library.css`），并拆分 `storeToastMessages.ts` 在网关启动时仅加载当前语言包。
 - 修复远端 AgentHub 草稿同步、失败重试清理与已发图片重载恢复的三处连续性缺陷：`useSharedDraft` 在初始拉取在途输入且远端正文一致时允许对非零缓存版本号快进 `baseRevision`（保持 `isOtherTabDirty` 跨标签页脏写保护），消除误报冲突横幅；抽离 `remoteComposerDraftHandoff.ts` 追踪失败提交的原始草稿与引用 ID 并支持引用格式化匹配，使带引用或斜杠展开的失败消息重试受理后同步清空匹配草稿与已提交引用，同时保留后续新编辑与新引用；统一 `isCommittedRemoteReceiptStatus` 接受 `accepted`/`running`/`succeeded` 回执（不放行 `indeterminate`/`failed`/`rejected`），修复重载后已发图片丢失及兄弟回执状态判定不一致问题。
 - 修复 Web 后台标题探测、远端提示词队列轮询、SSE 流守卫冷却唤醒与切端点解暂停门控：`useRemoteSessionTitles` 与 `useRemotePromptQueue` 共享认证暂停与 429 冷却状态（经 `agentHubPollerGate.ts`），在 401/403 暂停或 429 冷却期间停止发出后台轮询并将 401/403/429（含 `Retry-After`）回传至共享守卫，标题探测失败不缓存空标题且队列写操作绝不自动重试；`createGuardedStreamFetch` 将单次冷却等待改为循环复检认证暂停与外部冷却剩余时间；切端点时不再在 `useLayoutEffect` 提前解暂停，并在 `startAgentHubStreamSync` 增加 `activeEndpointKeyRef` 围栏，避免旧端点游标重开 SSE。
+- 打开同为 SQLite v14 的自定义助手数据库时，按实际表结构补齐会话权限列，保留已有会话和角色快照；列已存在时不重复迁移。验证从 v13 升级和 v14 重开都能补建缺失的分支分页索引。
+- 修复规划模式（`permissionPolicy`）跨会话串台与 `generationParams` 生命周期遗漏：将 `permissionPolicy` 纳入 `PersistentChatSession` 与 SQLite v14 持久化（兼容旧库 `NULL` 回退 `harnessMode`），切会话时按会话恢复并支持在切换 `strengthProfile` / `harnessMode` 时自动清除规划模式；并行对比（`compareRunActions.ts`、`POST /v1/runs/compare`）与显式新建会话（`createNewSession`）透传 `generationParams`（同时迁移 Welcome 文档附件），并在网关切换、离开 Welcome 及归档/删除活跃会话时重置 `draftGenerationParams`。
 - 修复诊断包和前端错误报告中以连字符结尾的令牌漏脱敏或遗留后缀的问题，保留令牌外的标点。
 - 将诊断文本凭据脱敏管线抽离至零依赖共享模块 `packages/protocol/src/diagnostics-redaction.ts`（由 `@osmat/protocol` 导出 `redactDiagnosticSecrets` 并复用 `REDACTED_SECRET_PLACEHOLDER`），移除 `apps/server/src/diagnostics-bundle.ts` 与 `apps/web/src/components/errorBoundaryDiagnostics.ts` 中的重复正则副本；Web 崩溃诊断报告同步获得 `Cookie`/`Set-Cookie` 多项请求头脱敏与仅限水平空白的无引号键值匹配，并补充协议层与 Web 回归单测。
 - 修复 `LocalOsmatRunnerDirectClient.enrichRemoteRunnerHelloResponse` 在拉取实时快照期间本机执行器完成绑定或切换 `deviceId` 时未复检 `live.runnerId` 导致响应覆写 `runner_id`、混入新旧工作区/候选会话或在云端非 2xx 错误下伪造 `ok: true` 的问题：在 `fetchLiveSnapshot` 返回后复验 `live.runnerId.trim() === cleanRunnerId`，不一致时直接回退未合并的云端响应 `{ status: cloudStatus, body: cloudBody }`，并补充行为回归测试。
@@ -188,6 +198,8 @@
 - 修复并发多 `OSMAT_HOME` 共享工作区时本地 MCP 连接池运行期驱逐误杀兄弟主目录与工作区停用/删除泄漏问题（`apps/server/src/mcp-client.ts`、`apps/server/src/mcp-config.ts`、`apps/server/src/mcp-pool.ts`）：移除运行期 `workspace_mcp_unapproved` 与 `mcp_server_disabled` 分支对 `evictMcpServerFromPool` 的直接全局驱逐，改为按调用方作用域对账或仅释放对应 `ownerId` 签名（保留 `local-mcp-management.ts` 手动重探与跨主目录热池共享）；在 `McpPoolScopeProvenance` 与 `ScopeSignatureRecord` 中追踪 `computeProjectMcpConfigHash` 计算的 `.Osmat/mcp.json` SHA-256 哈希，当工作区配置被编辑或删除时同步清扫跨主目录陈旧作用域引用并立即回收 stdio 子进程与 Streamable HTTP 会话，补充 `apps/server/test/mcp-crosshome-eviction-and-disable.test.ts` 回归测试。
 - 仅在提供 `/v1/sidechat` 的 `server-hub` 与 `android-standalone` 模式下展示顶栏、移动端菜单的侧聊入口并挂载右栏侧聊。切到 `platform-gateway` 或 `browser-local` 时关闭侧聊并清理会话内容，不影响其他右栏面板。
 - 调整侧边栏状态横幅优先级并新增冷离线网关阶段：在 `agentHubFsm.ts` 中为 `AgentHubGatewayPhase` 新增 `offline` 阶段（`!browserOnline && !hasCachedData` 不再误判为 `error`）并在 `copyLabels.ts` 补充中英文标签；`resolveSidebarStatusBanner` 改为优先展示 `offline_cached`、`offline` 与 `auth_required`，避免历史网络错误遮蔽离线或重新登录提示，并为需重新登录、冷离线及在线异常横幅提供 "重新登录" / "重试" 操作按钮。
+- 打开同为 SQLite v14 的规划模式数据库时，检查并补齐会话角色两列，保留已有会话和权限设置；列已齐全时不重复迁移。验证从 v13 升级和 v14 重开都能补建缺失的分支分页索引。
+- 新增可复用自定义助手角色（Assistant Personas）：在 `@osmat/protocol` 新增零依赖角色契约与归一化校验（上限 64 条、指令长度受控并复用 `validateGenerationParams`），在服务端设置与 SQLite v14 会话元数据持久化 `assistantPersonas`、`assistantId` 与 `assistantInstruction`（并同步 Web 与 Android 回环桥接）；运行时将角色系统指令前置拼接于全局 `startInstruction` 之前且保持常驻 `Bot` 会话权威性，新建会话自动继承角色默认模型、推理强度与采样参数而不覆盖显式单会话设置；Web 端在技能/提示词页新增「角色」管理标签页，并在欢迎页与输入框工具栏提供紧凑角色选择器。
 - 修复 `attachGatewayAdapterToStreamTurn` 在模型流式请求前提前快照并合并 Magpie 请求头到 `extraHeaders`，导致 503 等瞬时重试继续发送过期 `X-Magpie-Account`、`CF-Access-Client-Id`、`CF-Access-Client-Secret` 与 `X-Magpie-Session` 的问题：改为仅透传 `gatewayAdapter` 并保留同源守卫与调用方 `extraHeaders`，由 `streamWireModelTurn` 在每次重试时实时求值，并补充禁用、卸载、凭据轮换/清空及主源切换的 503 重试回归测试。
 - 修复声明式记忆与工作区回忆（`packages/harness/src/memory-and-skills.ts`、`apps/server/src/workspace-dreams.ts`）脱敏正则因尾部 `\b` 导致以连字符 `-` 结尾的 `sk-`、`AIza`、`xox*` 与 `eyJ` JWT 凭据被绕过或回溯泄漏尾随连字符的问题：将上述四条模式及 `STRUCTURED_SECRET_RE` 中 JWT 分支的尾部 `\b` 替换为负向前瞻 `(?![A-Za-z0-9_-])`，保留尾随标点与幂等脱敏，并补充回归单元测试。
 - 继续搜索工作站历史时也使用当前角色、时间和每会话命中上限。过期会话不发请求，额外命中保留消息 ID，切换账号或筛选条件时取消旧查询。
