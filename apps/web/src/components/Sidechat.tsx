@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { canAutoFocusInput } from '../utils/useImeCompositionGuard';
+import { createPortal } from 'react-dom';
+import { canAutoFocusInput, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { splitThinkingContent } from '../lib/agenthubRemoteFold';
 import { makeClientCmdId } from '../lib/agenthubRemoteClient';
 import { fetchProductJson, resolveHubApiUrl } from '../state/productApiClient';
 import { getSessionActiveBranchEntries } from '../state/productSessionTree';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
-import { useNativeModalDialog } from '../utils/useNativeModalDialog';
-import { IconArrowUp, IconClose, IconStop, IconTrash } from './Icons';
+import { IconArrowUp, IconStop, IconTrash } from './Icons';
 import { MarkdownView } from './MarkdownView';
+import { JumpToLatest } from './TimelineMessageActions';
+import { useSidechatScrollStage } from '../utils/useSidechatScrollStage';
 import '../styles/sidechat.css';
 
 type Message = { role: 'user' | 'assistant'; content: string };
+
+export { supportsSidechat } from './LazyStageSlot';
 
 function recentText(store: OsmatProductStore, remote?: AgentHubGlobalStore) {
   const entries = remote?.activeSession
@@ -23,28 +27,32 @@ function recentText(store: OsmatProductStore, remote?: AgentHubGlobalStore) {
   }).join('\n');
 }
 
-export function Sidechat({ open, onClose, store, remote, isEn }: {
-  open: boolean; onClose: () => void; store: OsmatProductStore; remote?: AgentHubGlobalStore; isEn: boolean;
+export function Sidechat({ host, store, remote, isEn, isMobile = false }: {
+  host: HTMLDivElement | null; store: OsmatProductStore; remote?: AgentHubGlobalStore; isEn: boolean; isMobile?: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const messagesEnd = useRef<HTMLDivElement>(null);
+  const log = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
   const [history, setHistory] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [quote, setQuote] = useState('');
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
-  useNativeModalDialog(dialog, open, onClose);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const imeGuard = useImeCompositionGuard({ scopeKey: host ? 'open' : 'closed' });
   useEffect(() => () => request.current?.abort(), []);
+  const { showScrollToBottom, scrollToBottom } = useSidechatScrollStage({
+    logRef: log,
+    host,
+    hasContent: history.length > 0 || Boolean(pending) || Boolean(error),
+    contentVersion: `${history.length}:${pending}:${error}`,
+  });
   useEffect(() => {
-    if (open && canAutoFocusInput()) input.current?.focus({ preventScroll: true });
-  }, [open]);
-  useEffect(() => {
-    if (open) messagesEnd.current?.scrollIntoView({ block: 'nearest' });
-  }, [history, pending, open]);
+    if (host && canAutoFocusInput()) textareaRef.current?.focus({ preventScroll: true });
+  }, [host]);
+  if (!host) return null;
 
   const send = async () => {
+    imeGuard.reset();
     const question = draft.trim();
     if (!question || request.current) return;
     const controller = new AbortController();
@@ -69,7 +77,7 @@ export function Sidechat({ open, onClose, store, remote, isEn }: {
     request.current = null;
     setPending('');
     const answer = result.data?.text;
-    if (result.ok && typeof answer === 'string') {
+    if (!controller.signal.aborted && result.ok && typeof answer === 'string') {
       setHistory(previous => [...previous, message, { role: 'assistant', content: answer }]);
       setQuote('');
     } else {
@@ -79,44 +87,46 @@ export function Sidechat({ open, onClose, store, remote, isEn }: {
         : (isEn ? 'Sidechat unavailable. Check the Hub and model, then retry.' : '侧聊未成功，请检查 Hub 和模型配置后重试'));
     }
   };
-  return (
-    <dialog ref={dialog} className="sidechat" aria-label="Sidechat" onClick={event => {
-      if (event.target === event.currentTarget) onClose();
-    }}>
-      <div className="sidechat-panel">
-        <div className="sidechat-title">
-          <strong>Sidechat</strong>
+  return createPortal(
+      <>
+        <div className="sidechat-log-wrap">
+          <div className="sidechat-log" ref={log} role="log">
+            {!history.length && !pending && <div className="sidechat-empty">
+              <strong>{isEn ? 'Ask a side question' : '想顺便问点什么？'}</strong>
+              <span>{isEn ? 'Uses the default model. No tools or changes to the main task.' : '默认模型回答，不调用工具，不打断主任务。'}</span>
+            </div>}
+            {history.map((item, index) => item.role === 'user'
+              ? <p key={index} className="sidechat-question">{item.content}</p>
+              : <MarkdownView key={index} content={item.content} />)}
+            {pending && <><p className="sidechat-question">{pending}</p><span className="osmat-text-shimmer">{isEn ? 'Answering…' : '正在回答…'}</span></>}
+            {error && <div role="alert">{error}</div>}
+          </div>
+          {showScrollToBottom && <JumpToLatest isEn={isEn} running={Boolean(pending)} onClick={scrollToBottom} />}
+        </div>
+        <div className="sidechat-context">
+          <label>
+            <input type="checkbox" checked={Boolean(quote)} disabled={Boolean(pending)} onChange={event => {
+              const text = event.target.checked ? recentText(store, remote) : '';
+              setQuote(text);
+              setError(event.target.checked && !text ? (isEn ? 'No messages to quote.' : '暂无可引用的消息') : '');
+            }} />
+            {isEn ? 'Include up to 4 recent messages' : '本次引用最近 4 条消息'}
+          </label>
           {history.length > 0 && !pending && <button type="button" aria-label={isEn ? 'Clear sidechat' : '清空侧聊'}
             onClick={() => { setHistory([]); setQuote(''); setError(''); }}><IconTrash size={17} /></button>}
-          <button type="button" onClick={onClose} aria-label={isEn ? 'Close' : '关闭'}><IconClose size={19} /></button>
         </div>
-        <div className="sidechat-log" role="log">
-          {!history.length && !pending && <div className="sidechat-empty">
-            <strong>{isEn ? 'Ask a side question' : '想顺便问点什么？'}</strong>
-            <span>{isEn ? 'Uses the default model. No tools or changes to the main task.' : '默认模型回答，不调用工具，不打断主任务。'}</span>
-          </div>}
-          {history.map((item, index) => item.role === 'user'
-            ? <p key={index} className="sidechat-question">{item.content}</p>
-            : <MarkdownView key={index} content={item.content} />)}
-          {pending && <><p className="sidechat-question">{pending}</p><span className="osmat-text-shimmer">{isEn ? 'Answering…' : '正在回答…'}</span></>}
-          {error && <div role="alert">{error}</div>}
-          <div ref={messagesEnd} />
-        </div>
-        <label className="sidechat-context">
-          <input type="checkbox" checked={Boolean(quote)} disabled={Boolean(pending)} onChange={event => {
-            const text = event.target.checked ? recentText(store, remote) : '';
-            setQuote(text);
-            setError(event.target.checked && !text ? (isEn ? 'No messages to quote.' : '暂无可引用的消息') : '');
-          }} />
-          {isEn ? 'Include up to 4 recent messages' : '本次引用最近 4 条消息'}
-        </label>
         <form onSubmit={event => { event.preventDefault(); void send(); }}>
-          <textarea ref={input} rows={2} maxLength={4000} value={draft} readOnly={Boolean(pending)}
+          <textarea ref={textareaRef} rows={2} maxLength={4000} value={draft} readOnly={Boolean(pending)}
             aria-label={isEn ? 'Side question' : '侧聊问题'} placeholder={isEn ? 'Ask here…' : '输入问题…'}
+            {...imeGuard.inputProps}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              if (imeGuard.isComposingKeyEvent(event)) return;
+              const modKey = event.ctrlKey || event.metaKey;
+              if ((isMobile || !canAutoFocusInput()) && !modKey) return;
+              if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
+                if (event.repeat) return;
                 void send();
               }
             }} />
@@ -124,7 +134,6 @@ export function Sidechat({ open, onClose, store, remote, isEn }: {
             ? <button key="stop" type="button" aria-label={isEn ? 'Stop sidechat' : '停止侧聊'} onClick={() => request.current?.abort()}><IconStop size={16} /></button>
             : <button key="send" type="submit" aria-label={isEn ? 'Send' : '发送'} disabled={!draft.trim()}><IconArrowUp size={18} /></button>}
         </form>
-      </div>
-    </dialog>
+      </>, host,
   );
 }

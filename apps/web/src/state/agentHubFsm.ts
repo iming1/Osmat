@@ -6,9 +6,10 @@
  * live title-preserving binding updates.
  * Author: Tanner
  */
-import type { RemoteEvent } from '@xiaoran7/agenthub-remote-core/fold';
+import { matchesPromptReceipt, type ExtractedRemoteCommandReceipt } from '../lib/remoteCommandReconcile';
 import { promptWithFiles, restorePromptImages, sentImages } from './remotePromptImages';
 import { codexDisplayItem } from '../lib/codexTranscript';
+import { isCommittedRemoteReceiptStatus } from '../lib/remoteFollowUps';
 import { preserveFinishedCodexTurn, sameProviderSessionId, sanitizeSessionTitle } from '../lib/agenthubSessionTree';
 import {
   isActiveSessionState,
@@ -57,6 +58,7 @@ export {
 
 export type AgentHubGatewayPhase =
   | 'unconfigured'
+  | 'offline'
   | 'offline_cached'
   | 'auth_required'
   | 'connecting'
@@ -89,11 +91,14 @@ export interface OptimisticRemoteAttachment {
 export interface OptimisticRemotePrompt {
   id: string;
   turnId?: string;
+  turnEnded?: boolean;
   runnerId: string;
   hubSessionId: string;
   text: string;
   rawText?: string;
   clientCmdId?: string;
+  providerSessionId?: string;
+  rejectedByRunner?: boolean;
   launch?: { workspacePath: string; label: string; agentType?: string };
   createdAt: number;
   status: 'sending' | 'sent' | 'failed';
@@ -169,7 +174,7 @@ export function deriveGatewayPhase(params: {
   authPaused?: boolean;
 }): AgentHubGatewayPhase {
   if (!params.configured) return 'unconfigured';
-  if (!params.browserOnline) return params.hasCachedData ? 'offline_cached' : 'error';
+  if (!params.browserOnline) return params.hasCachedData ? 'offline_cached' : 'offline';
   if (params.authPaused) return 'auth_required';
   if (params.error) return params.hasCachedData ? 'reconnecting' : 'error';
   if (params.streamState === 'connected') return 'live';
@@ -264,17 +269,23 @@ export function remoteUserKey(item: RemoteTranscriptItem): string {
 }
 
 export function applyPromptReceipt(
-  prompts: OptimisticRemotePrompt[], runnerId: string, receipt: RemoteEvent['payload']['receipt'],
+  prompts: OptimisticRemotePrompt[], runnerId: string, receipt: ExtractedRemoteCommandReceipt | undefined,
 ): OptimisticRemotePrompt[] {
   if (!receipt?.client_cmd_id) return prompts;
-  const receiptHubId = receipt.result?.binding?.hub_session_id;
-  const target = prompts.find(item =>
-    item.runnerId === runnerId &&
-    item.clientCmdId === receipt.client_cmd_id &&
-    (!receiptHubId || item.hubSessionId === receiptHubId));
+  const target = prompts.find(item => item.runnerId === runnerId && item.clientCmdId === receipt.client_cmd_id);
   if (!target) return prompts;
   const updated = promptWithReceipt(target, receipt);
   return updated === target ? prompts : prompts.map(item => item === target ? updated : item);
+}
+
+function historyReceipt(item: OptimisticRemotePrompt, commands?: readonly RemoteCommandRecord[]) {
+  if (!item.clientCmdId) return;
+  const record = commands?.find(({ command }) => command.client_cmd_id === item.clientCmdId);
+  if (!record?.receipt) return;
+  const { command, receipt } = record;
+  if (command.hub_session_id && command.hub_session_id !== item.hubSessionId) return;
+  if (item.retryCommand && (!command.hub_session_id || command.host_generation !== item.retryCommand.hostGeneration)) return;
+  return receipt;
 }
 
 function matchOptimisticPrompts(
@@ -291,8 +302,9 @@ function matchOptimisticPrompts(
   for (const opt of scoped) {
     if (opt.status === 'failed' && opt.errorCode !== 'command_outcome_unknown' && opt.errorCode !== 'indeterminate') continue;
     const normOpt = normalizeOptimisticMatchText(promptWithFiles(opt.rawText ?? opt.text, opt.attachments));
-    const receipt = opt.clientCmdId ? commands?.find(({ command }) => command.client_cmd_id === opt.clientCmdId)?.receipt : null;
-    const turnId = receipt?.status === 'accepted' ? receipt.result?.turn?.id ?? opt.turnId : opt.turnId;
+    const receipt = historyReceipt(opt, commands);
+    const turnId = receipt && isCommittedRemoteReceiptStatus(receipt.status) && matchesPromptReceipt(opt, receipt)
+      ? receipt.result?.turn?.id ?? opt.turnId : opt.turnId;
     if (turnId && interruptedTurns?.has(turnId) && !opt.expectedTurnId && opt.status !== 'failed') {
       reconciled.set(opt.id, null);
       continue;
@@ -330,11 +342,14 @@ export function pruneReconciledOptimisticPrompts(
   hubSessionId: string,
   commands?: ReadonlyArray<RemoteCommandRecord>,
   interruptedTurns?: ReadonlySet<string>,
+  failedTurnId?: string,
 ): OptimisticRemotePrompt[] {
-  const updated = commands?.length ? optimisticList.map(item => {
-    if (item.runnerId !== runnerId || item.hubSessionId !== hubSessionId || !item.clientCmdId) return item;
-    const receipt = commands?.find(({ command }) => command.client_cmd_id === item.clientCmdId)?.receipt;
-    return receipt ? promptWithReceipt(item, receipt) : item;
+  const updated = commands?.length || failedTurnId ? optimisticList.map(item => {
+    if (item.runnerId !== runnerId || item.hubSessionId !== hubSessionId) return item;
+    const receipt = historyReceipt(item, commands);
+    const next = receipt ? promptWithReceipt(item, receipt) : item;
+    return failedTurnId && next.status === 'sent' && !next.turnEnded &&
+      (next.turnId ?? next.expectedTurnId) === failedTurnId ? { ...next, turnEnded: true } : next;
   }) : optimisticList;
   const scoped = updated.filter(
     (item) => item.runnerId === runnerId && item.hubSessionId === hubSessionId,
@@ -376,7 +391,8 @@ export function mergeOptimisticTranscript(
       text: promptWithFiles(opt.text, opt.attachments),
       images,
       timestamp: opt.createdAt,
-      optimisticStatus: opt.status,
+      optimisticStatus: opt.turnEnded ? undefined : opt.status,
+      ...(opt.turnEnded && { turnId: opt.turnId ?? opt.expectedTurnId }),
       optimisticId: opt.id,
       optimisticErrorCode: opt.errorCode,
       ...(opt.errorMessage ? { optimisticError: opt.errorMessage } : {}),
@@ -386,7 +402,13 @@ export function mergeOptimisticTranscript(
   }
 
   const items = restorePromptImages(canonical, runnerId, hubSessionId, commands ?? [], matchedImages);
-  return pending.length > 0 ? [...items, ...pending] : items;
+  if (!pending.length) return items;
+  const merged = [...items];
+  for (const item of pending) {
+    const index = item.turnId ? merged.findIndex(entry => entry.id === `err:${item.turnId}`) : -1;
+    merged.splice(index === -1 ? merged.length : index, 0, item);
+  }
+  return merged;
 }
 
 /* ==========================================================================
@@ -467,15 +489,27 @@ export function applyBindingUpdatesToSessions(
     const controlChanged = cur.controlConnected !== nextCtrl || cur.executionState === 'releasing_control';
     const curBindingAt = resolveEffectiveBindingStateAtMs(cur);
     const curCursor = resolveEffectiveBindingCursor(cur);
-    const nextStateView = { executionState: resolvedExec, currentTurnId: nextTurnId, controlConnected: nextCtrl, desktopActive: false };
+    const sameBindingIdentity =
+      cur.hostGeneration === nextHostGen &&
+      (sameProviderSessionId(cur.providerSessionId, nextProviderSid) || !nextProviderSid);
+    const nextDesktopActive =
+      sameBindingIdentity &&
+      !nextCtrl &&
+      !nextTurnId?.trim() &&
+      !controlChanged &&
+      resolvedExec === 'unknown' &&
+      cur.desktopActive === true;
+    const nextStateView = {
+      executionState: resolvedExec,
+      currentTurnId: nextTurnId,
+      controlConnected: nextCtrl,
+      desktopActive: nextDesktopActive,
+    };
     const isActiveOwned = isActiveSessionState(nextStateView) && (nextCtrl || Boolean(nextTurnId?.trim()));
     const isFenceableTransition =
       isFenceableStateTransition(cur, nextStateView) ||
       cur.bindingStateAtMs !== undefined;
     const effectiveObservedAtMs = observedAtMs ?? (isActiveOwned || controlChanged ? Date.now() : undefined);
-    const sameBindingIdentity =
-      cur.hostGeneration === nextHostGen &&
-      (sameProviderSessionId(cur.providerSessionId, nextProviderSid) || !nextProviderSid);
     if (sameBindingIdentity && shouldRejectBindingUpdate(cur, nextStateView, effectiveObservedAtMs, updCursor)) {
       continue;
     }
@@ -508,14 +542,14 @@ export function applyBindingUpdatesToSessions(
       cur.currentTurnId !== nextTurnId ||
       cur.bindingStateAtMs !== bindingStateAtMs ||
       cur.bindingCursor !== bindingCursor ||
-      cur.desktopActive
+      Boolean(cur.desktopActive) !== nextDesktopActive
     ) {
       ensureMutable()[idx] = preserveFinishedCodexTurn(cur, {
         ...cur,
         title: nextTitle,
         hasExplicitTitle: Boolean(incomingTitle) || cur.hasExplicitTitle,
         executionState: resolvedExec,
-        desktopActive: false,
+        desktopActive: nextDesktopActive,
         bindingStateAtMs,
         bindingCursor,
         controlConnected: nextCtrl,
@@ -525,6 +559,7 @@ export function applyBindingUpdatesToSessions(
         agent: nextAgent,
         ...(resolvedProviderSid ? { providerSessionId: resolvedProviderSid } : {}),
         currentTurnId: nextTurnId,
+        failedTurnId: undefined,
       });
     }
   }

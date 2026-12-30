@@ -332,14 +332,20 @@ describe('Osmat v2.7.1 — Remote Agent Models & Composer Parity', () => {
       const permission = renderToStaticMarkup(createElement(ComposerPermissionButton, {
         isEn, mode: 'bypassPermissions', open: false, onClick: () => {},
       }));
-      expect(model).toContain(isEn ? 'aria-label="Select model · Thinking effort · o3 · High"' : 'aria-label="选择模型 · 思考强度 · o3 · 高"');
+      expect(model).toContain(isEn ? 'aria-label="Select model · o3"' : 'aria-label="选择模型 · o3"');
+      expect(model).toContain(isEn ? 'aria-label="Thinking effort · High"' : 'aria-label="思考强度 · 高"');
+      expect(model.match(/<button /g)).toHaveLength(2);
+      const fixed = renderToStaticMarkup(createElement(ComposerModelControl, {
+        ...props, modelLabel: 'fixed', value: '', supported: [], composerCardRef: { current: null }, children: () => null,
+      }));
+      expect(fixed.match(/<button /g)).toHaveLength(1);
       expect(permission).toContain(isEn ? 'aria-label="Permissions · Bypass"' : 'aria-label="权限 · 跳过审批"');
       expect(model + permission).not.toContain('aria-description=');
     }
   });
 
   it('keeps the model’s effort order and discards stale selections', () => {
-    const props = { modelLabel: 'GPT-5.4', isEn: false, onOpenModel: () => {}, onSelect: () => {} };
+    const props = { isEn: false, onSelect: () => {} };
     const slider = renderToStaticMarkup(createElement(ComposerEffortOptions, {
       ...props, value: 'high', supported: ['low', 'high', 'xhigh'],
     }));
@@ -374,7 +380,8 @@ describe('Osmat v2.7.1 — Remote Agent Models & Composer Parity', () => {
     expect(persistent).toContain('使用额度消耗更快');
     expect(persistent).toContain('<circle');
     expect(persistent).toContain('--effort-progress:100%');
-    expect(slider).toContain('切换模型 · GPT-5.4');
+    expect(slider).toContain('<span>思考强度</span>');
+    expect(slider).not.toContain('<button');
     const switched = renderToStaticMarkup(createElement(ComposerEffortOptions, {
       ...props, value: 'high', supported: ['low'], isEn: true,
     }));
@@ -382,7 +389,7 @@ describe('Osmat v2.7.1 — Remote Agent Models & Composer Parity', () => {
     expect(switched).toContain('value="0"');
     const fixed = renderToStaticMarkup(createElement(ComposerEffortOptions, { ...props, value: '', supported: [] }));
     expect(fixed).not.toContain('type="range"');
-    expect(fixed).toContain('切换模型 · GPT-5.4');
+    expect(fixed).not.toContain('<button');
     expect(fixed).toContain(MESSAGES.zh.effortFixed);
     const unknown = renderToStaticMarkup(createElement(ComposerEffortOptions, { ...props, value: 'high', supported: undefined }));
     expect(unknown).not.toContain('type="range"');
@@ -394,7 +401,7 @@ describe('Osmat v2.7.1 — Remote Agent Models & Composer Parity', () => {
   it('keeps distinct labels for default, off and all simultaneous advanced levels in both languages', () => {
     const supported = ['none', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'custom'];
     const render = (value: string, isEn = false) => renderToStaticMarkup(createElement(ComposerEffortOptions, {
-      value, supported, modelLabel: 'Test', isEn, onOpenModel: () => {}, onSelect: () => {},
+      value, supported, isEn, onSelect: () => {},
     }));
     expect(render('')).toContain('aria-valuetext="默认"');
     expect(render('none')).toContain('aria-valuetext="关闭"');
@@ -556,7 +563,7 @@ describe('Osmat v2.7.1 — Remote Agent Models & Composer Parity', () => {
 
     expect(html).toContain('aria-label="选择 Agent · Codex"');
     expect(html).toContain('aria-label="选择项目目录 · demo-pc · DemoSpace"');
-    expect(html).toContain('aria-label="选择模型 · 思考强度 · 默认模型');
+    expect(html).toContain('aria-label="选择模型 · 默认模型');
     expect(html).toContain('默认模型');
     expect(html).not.toContain('is-effort');
     expect(html).toContain('权限');
@@ -604,7 +611,7 @@ describe('Osmat v2.7.1 — Remote Agent Models & Composer Parity', () => {
       }),
     );
 
-    expect(html).toContain('aria-label="选择模型 · 思考强度 · o3');
+    expect(html).toContain('aria-label="选择模型 · o3');
     expect(html).toContain('o3');
   });
 

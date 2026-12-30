@@ -1,6 +1,6 @@
 import {
-  isHarnessMode, isModelStrengthProfile, isReasoningEffort, supportedReasoningEffort,
-  type HarnessMode, type ModelDescriptor, type ModelStrengthProfile, type PermissionPolicy,
+  isHarnessMode, isModelStrengthProfile, isReasoningEffort, isWebSearchMode, supportedReasoningEffort,
+  type HarnessMode, type ModelDescriptor, type ModelStrengthProfile, type PermissionPolicy, type WebSearchMode,
 } from '@osmat/protocol';
 import type { BootstrapRefreshResult, OsmatProductStore, ProductEffortLevel } from '../types/product';
 import { safeGetStorage, safeSetStorage } from '../utils/experienceContinuity';
@@ -11,6 +11,19 @@ export const composerKey = (...scope: string[]) => `osmat.composer.${JSON.string
 export function rememberLocalModel(agent: string, model: string, effort: ProductEffortLevel) {
   safeSetStorage('local', composerKey('model', agent), model);
   safeSetStorage('local', composerKey('effort', agent), effort);
+}
+
+export function createModelEffortMemory<Level extends string>() {
+  const levels = new Map<string, Level | ''>();
+  let lastScope: string;
+  return (scope: string, current: string, effort: Level | '', next: string, supported?: readonly Level[]) => {
+    if (lastScope !== scope) {
+      levels.clear();
+      lastScope = scope;
+    }
+    levels.set(current, effort);
+    return supportedReasoningEffort(levels.get(next) ?? effort, supported);
+  };
 }
 
 export function rememberLocalMode(agent: string, workspace: string, mode: HarnessMode, profile: ModelStrengthProfile) {
@@ -24,6 +37,15 @@ export function rememberLocalPermissionPolicy(agent: string, workspace: string, 
 
 export function readLocalPermissionPolicy(agent: string, workspace: string): PermissionPolicy | null {
   return safeGetStorage('local', composerKey('permissionPolicy', agent, workspace)) === 'plan' ? 'plan' : null;
+}
+
+export function rememberLocalWebSearchMode(mode: WebSearchMode): void {
+  safeSetStorage('local', composerKey('webSearchMode'), mode);
+}
+
+export function readLocalWebSearchMode(): WebSearchMode {
+  const raw = safeGetStorage('local', composerKey('webSearchMode'));
+  return isWebSearchMode(raw) ? raw : 'auto';
 }
 
 export function readLocalMode(agent: string, workspace: string, defaultMode: HarnessMode) {
