@@ -20,6 +20,7 @@
 - ACP 桥接的 `agenthub/history` 与 `session/load` 读取活动分支，显式返回 JSON-RPC 错误；加载时保留会话元数据和脱敏记录。转发工具输出与用量，跨块保护记忆内容。SSE 提前结束时中止本次运行；复用实时历史中的条目和未完成回复，保留失败前的正文、思考及已完成的工具记录。
 
 - 为 Hub 优雅关闭补充有界运行排空与子进程清理预算（`ProductRunRegistry.abortAndDrainActiveRuns`、`createServerShutdown`、`runShutdownWithHardExit`）：`POST /v1/internal/shutdown` 在刷新存储前等待在途运行处理完收尾写入（默认 500ms 预算，保持 HTTP 200 契约不变）；子进程清理（`runnerSidecar.shutdown`、`stopBackgroundProcesses`、`disposeMcpPool`）受独立超时预算（默认 1500ms）约束并保留错误上报，确保终态 `store.flush()`、`productStore.flush()`、`productStore.close()` 与 `collab.close()` 始终执行；独立模式 `SIGINT`/`SIGTERM` 增加硬退出兜底定时器（默认 5000ms），并将 Windows 宿主 `stop_managed_hub_child()` 的 HTTP 200 后退出等待窗口对齐至 2500ms。
+- 修复 Android 端 Dovet 插件未启用时探测接口（`POST /v1/plugins/dovet/probe` 与 `DovetGatewayClient.probe()`）在省略或纯空白 `serverUrl` 时仍回退探测已存地址并携带凭据的问题：对齐 Node 端行为，返回 `403 DOVET_PLUGIN_DISABLED`（`ok: false`、`enabled: false`）且零外发请求，同时保留显式草稿 `serverUrl` 的同源带凭据探测与跨源不泄密探测。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
