@@ -6,6 +6,8 @@
 
 - 同步会话角色、权限策略和检索索引迁移。已标记为 v14 的数据库也会检查角色、指令、权限三列和全文映射表，保留已保存的设置；预览切换角色时不再沿用旧角色的指令。普通会话、对比运行和 Android 回环同时传递角色与生成参数。
 
+- 侧栏可按工作区筛选本机和远端会话，Agent 计数和正文搜索随筛选更新。有未分配会话时，即使只有一个命名工作区也显示筛选。切换列表保留选项和零计数，切换设备或网关时重置。`Ctrl+K` 可按目录名、路径或分支切换工作区。
+- 已绑定与发现会话在构建侧栏时同时保留原始规范化工作区键与显示路径：未标注平台的 Windows UNC 路径保持大小写折叠合并，POSIX 路径的字面反斜杠、尾空格和双斜杠前缀大小写继续独立区分。
 - 修复活跃流式输出期间加载会话尾页时分页状态（`paginationBySession`）缺失的问题：在 `commitLoadedSession` 中识别活跃流合并并按追加实时条目数更新 `totalEntries`（保留非流式本地切换分支时的跳过守卫），并补充回归单测。
 - 统一右侧栏浮层焦点管理与对话框语义（`useOverlayPanelFocus`）：移动端浮层以 `<div role="dialog" aria-modal="true" aria-labelledby="context-tool-title">`、窄屏非模态浮层以 `<div role="dialog" aria-labelledby="context-tool-title">` 渲染，所有标签页（含已迁入右侧抽屉的工作站状态 `host`）在打开、切换标签及关闭时移入/恢复键盘焦点（桌面停靠态保持 `<aside>` 地标不变）；子代理列表进入只读预览及按 Escape/返回退出时按序移交并恢复行按钮焦点。
 - 新增原生输入栏联网搜索三态开关（自动 / 开启 / 关闭）与设置页"聊天 -> 联网搜索"子面板：支持按 `auto | searxng | brave | tavily | duckduckgo` 配置默认搜索引擎、SearXNG 地址（`validateConfigBaseUrl` 校验）、掩码保存与清空 Brave / Tavily API Key 及结果上限（1~12），运行时优先读取持久化设置并按需回退环境变量，未配置所选引擎凭据时明确报错；`POST /v1/runs/stream` 透传 `webSearchMode`，在 `off` 时禁用 `web_search`，`on` 时首轮即提升 `web_search` 至活跃工具面并附带联网提示，AgentHub 远端与平台网关输入框保持不展示该控件。
