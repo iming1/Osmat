@@ -93,6 +93,37 @@ export function validateRemoteQueuedEditBudget(params: {
   return exceeded ? (params.isEn ? REMOTE_PAYLOAD_TOO_LARGE_EN : REMOTE_PAYLOAD_TOO_LARGE_ZH) : null;
 }
 
+export function validateRemoteQueuedItemEditBudget(
+  session: { hubSessionId: string; hostGeneration?: string | null },
+  command: {
+    text: string;
+    attachments?: ReadonlyArray<RemoteAttachmentWireItem>;
+    model?: string;
+    effort?: string;
+    permission_mode?: string;
+  },
+  draftState: {
+    currentDraft: string;
+    quotes?: ReadonlyArray<Pick<QuotedSnippet, 'label' | 'text'>>;
+    existingAttachments?: ReadonlyArray<RemoteAttachmentWireItem>;
+  },
+  isEn: boolean,
+): string | null {
+  return validateRemoteQueuedEditBudget({
+    hubSessionId: session.hubSessionId,
+    hostGeneration: session.hostGeneration ?? null,
+    currentDraft: draftState.currentDraft,
+    queuedText: command.text,
+    quotes: draftState.quotes,
+    existingAttachments: draftState.existingAttachments,
+    queuedAttachments: command.attachments,
+    model: command.model,
+    effort: command.effort,
+    permissionMode: command.permission_mode,
+    isEn,
+  });
+}
+
 export function focusComposerTextarea(textareaRef: { current: HTMLTextAreaElement | null }): void {
   if (typeof window === 'undefined' || !canAutoFocusInput()) return;
   const run = () => {

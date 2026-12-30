@@ -17,7 +17,7 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
-import { validateRemoteQueuedEditBudget } from '../lib/composerQueueEdit';
+import { validateRemoteQueuedItemEditBudget } from '../lib/composerQueueEdit';
 import { runningSendIntent } from '../lib/sendIntent';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
@@ -171,6 +171,7 @@ export interface AgentHubComposerDockProps {
   codexGoal: boolean;
   canSendGoalNow: boolean;
   nativeCommands?: ComposerProps['nativeCommands'];
+  onOpenLibrary?: ComposerProps['onOpenLibrary'];
   isMobile: boolean;
   isEn: boolean;
   isRemoteRunning: boolean;
@@ -213,6 +214,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   codexGoal,
   canSendGoalNow,
   nativeCommands,
+  onOpenLibrary,
   isMobile,
   isEn,
   isRemoteRunning,
@@ -601,19 +603,11 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   const handleEditQueued = useCallback(async (): Promise<boolean> => {
     if (!bufferedPayload || editingQueuedRef.current) return false;
     const target = bufferedPayload;
-    const budgetError = validateRemoteQueuedEditBudget({
-      hubSessionId: session.hubSessionId,
-      hostGeneration: session.hostGeneration ?? null,
+    const budgetError = validateRemoteQueuedItemEditBudget(session, target.command, {
       currentDraft: draftRef.current,
-      queuedText: target.command.text,
       quotes: quotesRef.current,
       existingAttachments: queue.attachments,
-      queuedAttachments: target.command.attachments,
-      model: target.command.model,
-      effort: target.command.effort,
-      permissionMode: target.command.permission_mode,
-      isEn,
-    });
+    }, isEn);
     if (budgetError) {
       pushToast?.(budgetError);
       return false;
@@ -745,6 +739,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         nativeCommands={nativeCommands}
         customCommands={customCommands}
         promptSnippets={promptSnippets}
+        onOpenLibrary={onOpenLibrary}
         isMobile={isMobile}
         isEn={isEn}
         isRemoteRunning={isRemoteRunning}
