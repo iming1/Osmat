@@ -94,7 +94,6 @@ export function initializeLoopToolSurface(params: {
   const extraToolAliases = new Map<string, string>();
   if (options.extraTools?.length && !readonlySubagent) {
     for (const tool of options.extraTools) {
-      if (planMode && !isStrictReadonlyToolName(tool.name)) continue;
       let exposedName = tool.name;
       if (usedNames.has(exposedName)) {
         exposedName = `extra__${tool.name}`;
@@ -104,6 +103,7 @@ export function initializeLoopToolSurface(params: {
           suffix += 1;
         }
       }
+      if (planMode && (exposedName !== tool.name || !isStrictReadonlyToolName(exposedName))) continue;
       usedNames.add(exposedName);
       if (!allowedName(exposedName)) continue;
       if (exposedName !== tool.name) {

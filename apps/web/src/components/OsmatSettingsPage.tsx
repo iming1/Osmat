@@ -9,10 +9,10 @@ import { memo, Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, u
 import '../styles/settings-page.css';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n/messages';
-import { buildSettingsPluginCategoryMeta, useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
+import { buildSettingsPluginCategoryMeta, resolveExternalUsageSubView, shouldResetUsagePluginSubView, useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
 import { usePlatformGateway } from '../lib/platformGateway';
 import { getStoredGatewayBaseUrl } from '../state/productApiClient';
-import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
+import { isOptionalPluginRuntimePending, resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { OsmatUiPreferences, UpdateUiPrefsFn } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -127,11 +127,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const isEn = locale === 'en';
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('connection');
   const [titleSlot, setTitleSlot] = useState<HTMLHeadingElement | null>(null);
-  const pluginAvailability = resolveOptionalPluginAvailability({
-    connectionMode: store.connectionMode,
-    magpiePlugin,
-    dovetPlugin,
-  });
+  const optionalPluginInput = { connectionMode: store.connectionMode, magpiePlugin, dovetPlugin };
+  const pluginAvailability = resolveOptionalPluginAvailability(optionalPluginInput);
   const effectivePluginRegistry = useResolvedHostPluginRegistry({
     pluginRegistry,
     connectionMode: store.connectionMode,
@@ -146,6 +143,9 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const pluginCategoryMeta = buildSettingsPluginCategoryMeta(effectivePluginRegistry, isEn);
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
+  const isUsageSubPending = (targetSubView?: string) =>
+    isOptionalPluginRuntimePending({ ...optionalPluginInput, targetSubView, category: 'usage' });
+  const usageRuntimePending = isUsageSubPending(usageView);
   const [connSubTarget, setConnSubTarget] = useState<{ view?: 'root' | 'model' | 'agenthub' | 'gateway'; seq: number }>({ seq: 0 });
   const [chatSubTarget, setChatSubTarget] = useState<{ view?: ChatSubView; seq: number }>({ seq: 0 });
   const [mobileDrillOpen, setMobileDrillOpen] = useState<boolean>(false);
@@ -241,25 +241,20 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     if (externalNavTarget.category === 'plugins' || externalNavTarget.category === 'remote') {
       setPluginSubTarget({ view: (requestedSub as PluginSubView | undefined) ?? 'root', seq: externalNavTarget.seq });
     } else if (externalNavTarget.category === 'usage') {
-      const validUsageSub =
-        requestedSub === 'local' ||
-        requestedSub === 'workstations' ||
-        Boolean(requestedSub && usagePlugins.some((p) => p.id === requestedSub && p.manifest.enabled));
-      setUsageView(validUsageSub && requestedSub ? requestedSub : 'root');
+      setUsageView(resolveExternalUsageSubView(requestedSub, usagePlugins, isUsageSubPending(requestedSub)));
     } else if (externalNavTarget.category === 'connection') {
       setConnSubTarget({ view: (requestedSub as 'root' | 'model' | 'agenthub' | 'gateway' | undefined) ?? 'root', seq: externalNavTarget.seq });
     } else if (externalNavTarget.category === 'chat') {
       setChatSubTarget({ view: (requestedSub as ChatSubView | undefined) ?? 'main', seq: externalNavTarget.seq });
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, enabledUsagePluginKey]);
+  }, [externalNavTarget, isMobile, enabledUsagePluginKey, usageRuntimePending]);
 
   useEffect(() => {
-    if (usageView === 'root' || usageView === 'local' || usageView === 'workstations') return;
-    if (!usagePlugins.some((p) => p.id === usageView && p.manifest.enabled)) {
+    if (shouldResetUsagePluginSubView(usageView, usagePlugins, usageRuntimePending)) {
       setUsageView('root');
     }
-  }, [usageView, enabledUsagePluginKey]);
+  }, [usageView, enabledUsagePluginKey, usageRuntimePending]);
 
   useEffect(() => {
     if (isOpen) onActiveCategoryChange?.(activeCategory);
@@ -523,7 +518,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           return (
             <div className="settings-pane-stack">
               <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
-                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={agentHub?.runners ?? []} onToast={store.pushToast} />
+                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={agentHub?.runners ?? []} verifiedLocalRunnerId={agentHub?.verifiedLocalRunnerId} onToast={store.pushToast} />
               </Suspense>
             </div>
           );
