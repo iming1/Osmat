@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Web 端 Codex 队列重试与中断续跑（Continue）绕过交接守卫的问题：在 `composerSubmitPreflight.ts` 抽离 `evaluateQueuedRetryGuard` 纯函数，`AgentHubComposerDock` 在 `queue.remove` 完成后按最新 `retryGuardRef` 重验桌面占用、释放中、`controlPending`、`cmdBusy` 与直发/入队资格（被拦截时恢复草稿与附件并提示原因）；`useRemotePromptQueue.enqueue` 对 `releasing_control` 及未接管的 Codex 桌面占用会话快速返回 `false`；`AgentHubMainStage` 为 `dispatchPayload` 补齐 `controlPending` 守卫，并为 `handleContinueStep` 增加 `canDeliverNow` 校验与在途防连点锁。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。

@@ -606,8 +606,18 @@ export function useRemotePromptQueue(
     };
   }, [idle, items.length, online, path, ready, request]);
   const enqueue = useCallback(async (draft: RemoteDraft) => {
-    const origin = activeRef.current
-      ? { runnerId: activeRef.current.runnerId, hubSessionId: activeRef.current.hubSessionId }
+    const currentSession = activeRef.current;
+    if (
+      currentSession &&
+      (currentSession.executionState === 'releasing_control' ||
+        (currentSession.agent === 'codex' &&
+          !currentSession.controlConnected &&
+          Boolean(currentSession.desktopActive)))
+    ) {
+      return false;
+    }
+    const origin = currentSession
+      ? { runnerId: currentSession.runnerId, hubSessionId: currentSession.hubSessionId }
       : null;
     let outcome: RemoteEnqueueOutcome | undefined;
     const { ok, id } = await enqueueRemoteQueueDraft(
