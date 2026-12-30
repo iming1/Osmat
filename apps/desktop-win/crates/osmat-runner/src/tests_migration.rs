@@ -566,17 +566,19 @@ fn first_time_migration_persists_marker_and_post_unbind_restart_prevents_resurre
     let legacy_dir = temp.path().join(".agenthub");
     fs::create_dir_all(&legacy_dir).unwrap();
 
-    let (dev_id, id_json) = make_test_runner_identity_json([0x27; 32]);
-    let legacy_binding_raw = format!(
-        r#"{{"device_id":"{dev_id}","server":"https://hub.example.test","registered":true}}"#
-    );
-    fs::write(legacy_dir.join("identity.json"), &id_json).unwrap();
+    let legacy_binding_raw =
+        r#"{"device_id":"dev-unbind-1","server":"https://hub.example.test","registered":true}"#;
+    fs::write(
+        legacy_dir.join("identity.json"),
+        r#"{"device_id":"dev-unbind-1"}"#,
+    )
+    .unwrap();
     fs::write(
         legacy_dir.join("device.json"),
         r#"{"device_name":"Workstation-Win"}"#,
     )
     .unwrap();
-    fs::write(legacy_dir.join("binding.json"), &legacy_binding_raw).unwrap();
+    fs::write(legacy_dir.join("binding.json"), legacy_binding_raw).unwrap();
 
     // 1. Before first migration, no marker exists and legacy fallback is active
     assert!(!is_legacy_binding_migrated(&osmat_dir));
@@ -615,12 +617,11 @@ fn first_time_migration_persists_marker_and_post_unbind_restart_prevents_resurre
     );
 
     // 3. Transitional mtime refresh still works while osmat_dir/binding.json exists
-    let newer_binding = format!(
-        r#"{{"device_id":"{dev_id}","server":"https://hub-v2.example.test","registered":true}}"#
-    );
+    let newer_binding =
+        r#"{"device_id":"dev-unbind-1","server":"https://hub-v2.example.test","registered":true}"#;
     let legacy_binding_path = legacy_dir.join("binding.json");
     let future = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-    fs::write(&legacy_binding_path, &newer_binding).unwrap();
+    fs::write(&legacy_binding_path, newer_binding).unwrap();
     fs::File::options()
         .write(true)
         .open(&legacy_binding_path)
@@ -649,7 +650,7 @@ fn first_time_migration_persists_marker_and_post_unbind_restart_prevents_resurre
 
     // 5. Post-unbind status & managed restart must NOT resurrect ~/.agenthub/binding.json
     let after_unbind = inspect_runner_meta(&osmat_dir, &legacy_dir);
-    assert_eq!(after_unbind.device_id.as_deref(), Some(dev_id.as_str()));
+    assert_eq!(after_unbind.device_id.as_deref(), Some("dev-unbind-1"));
     assert_eq!(after_unbind.device_name.as_deref(), Some("Workstation-Win"));
     assert_eq!(after_unbind.bound_gateway, None);
     assert!(!after_unbind.legacy_migration_available);
