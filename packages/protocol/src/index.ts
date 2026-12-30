@@ -30,4 +30,5 @@ export * from './hooks.js';
 export * from './session-groups.js';
 export * from './config-backup.js';
 export * from './config-backup-url-redaction.js';
+export * from './diagnostics-redaction.js';
 export * from './model-provider-profile.js';

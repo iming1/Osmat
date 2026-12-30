@@ -81,6 +81,8 @@ export type LastRunOutcome = 'completed' | 'aborted' | 'detached' | 'error';
 export interface ActiveStreamingRun {
   runId: string;
   submittedEntryId?: string;
+  /** Immutable per-manual-submission viewport trigger; preserved across `run_start` ID reconciliation. */
+  submissionToken?: string;
   sessionId: string;
   startedAtMs: number;
   thinkingText: string;
@@ -215,6 +217,10 @@ export interface BootstrapRefreshResult {
   models: readonly ModelDescriptor[];
 }
 
+export type WorkspaceGitRefreshResult =
+  | { ok: true; workspace: WorkspaceDirectoryEntry }
+  | { ok: false; error: string; aborted: boolean };
+
 export interface OsmatProductStore {
   promptSuggestion?: import('../lib/promptSuggestion').NativePromptSuggestion;
   clearPromptSuggestion?: () => void;
@@ -265,7 +271,7 @@ export interface OsmatProductStore {
   workspaces: WorkspaceDirectoryEntry[];
   selectedWorkspacePath: string;
   selectWorkspacePath: (path: string, signal?: AbortSignal) => Promise<{ ok: boolean; error?: string }>;
-  refreshWorkspaceGit?: (path?: string) => Promise<WorkspaceDirectoryEntry | null>;
+  refreshWorkspaceGit?: (path?: string, signal?: AbortSignal) => Promise<WorkspaceGitRefreshResult>;
   browseWorkspaceDir: (path?: string, signal?: AbortSignal) => Promise<WorkspaceBrowseResult>;
   listWorkspaceTree: (subPath?: string, opts?: { recursive?: boolean; workspacePath?: string; onTruncated?: (truncated: boolean) => void; signal?: AbortSignal; throwOnError?: boolean }) => Promise<WorkspaceTreeFileItem[]>;
   readWorkspaceFile: (relPath: string, signal?: AbortSignal) => Promise<{ ok: boolean; path: string; content: string; truncated: boolean }>;
@@ -277,6 +283,7 @@ export interface OsmatProductStore {
   sessionHistory?: 'loading' | 'failed';
   activeSessionPagination?: import('../state/productSessionPagination').SessionPaginationState | null;
   loadOlderHistory?: (sessionId?: string) => Promise<boolean>;
+  loadFullHistory?: (sessionId?: string) => Promise<PersistentChatSession | null>;
   activeSessionId: string;
   localNavigationSeq?: number;
   persistedLocalSessionId?: string | null;
@@ -378,7 +385,7 @@ export interface OsmatProductStore {
   ) => Promise<boolean>;
   enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[], documents?: WireDocumentAttachment[]) => void;
   removeQueuedPrompt?: (itemId: string) => void;
-  editQueuedPrompt?: (itemId: string) => void;
+  editQueuedPrompt?: (itemId: string) => boolean | void;
   promoteQueuedPromptToSteer?: (itemId: string) => Promise<void>;
   abortRun: () => Promise<void>;
   pendingApproval: PendingRuntimeApproval | null;
@@ -428,7 +435,7 @@ export interface OsmatProductStore {
   patchSkill: (id: string, patch: Partial<SkillDocument>) => Promise<{ ok: boolean; error?: string }>;
   deleteSkill: (id: string) => Promise<{ ok: boolean; error?: string }>;
   commands?: SlashCommandDocument[];
-  refreshCommands?: () => Promise<void>;
+  refreshCommands?: () => Promise<{ ok: boolean } | void>;
   createCommand?: (input: { id: string; description?: string; body: string }) => Promise<{ ok: boolean; error?: string }>;
   patchCommand?: (id: string, patch: { description?: string; body?: string }) => Promise<{ ok: boolean; error?: string }>;
   deleteCommand?: (id: string) => Promise<{ ok: boolean; error?: string }>;

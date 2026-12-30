@@ -8,7 +8,8 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { analyzeTaskPrompt, buildHarnessToolSchemas, routeTaskAndModel } from '@osmat/harness';
-import { DEFAULT_DIY_PROFILE, classifyModel } from '@osmat/plugins';
+import { classifyModel } from '@osmat/plugins/model-catalog';
+import { DEFAULT_DIY_PROFILE } from '@osmat/plugins/registry';
 import type { CompiledPromptToolDescriptor, SkillCategory, SkillDocument } from '@osmat/protocol';
 import { WorkspaceMemoryPanel } from './WorkspaceMemoryPanel';
 import { CommandsHubTab } from './CommandsHubTab';
@@ -86,7 +87,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   }, [activeTab, store.compiledPrompt, store.refreshCompiledPrompt]);
 
   useEffect(() => {
-    if (activeTab === 'tools') void store.refreshCompiledPrompt(true);
+    if (activeTab === 'tools') void store.refreshCompiledPrompt(false);
   }, [activeTab, store.refreshCompiledPrompt]);
 
   const handleRevokeAllowedTools = async (targetTool?: string) => {
@@ -297,7 +298,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
             if (tab === 'hooks') return activeTab === tab ? <HooksHubTab store={store} isEn={isEn} /> : null;
             if (tab === 'commands') return activeTab === tab ? <CommandsHubTab store={store} isEn={isEn} /> : null;
             if (tab === 'memory') {
-              const root = isAndroidStandalone ? '' : store.activeSession?.workspacePath || store.selectedWorkspacePath || '';
+              const root = isAndroidStandalone ? '' : store.selectedWorkspacePath || store.activeSession?.workspacePath || '';
               return activeTab === tab ? <WorkspaceMemoryPanel key={JSON.stringify([store.gatewayBaseUrl, root])} store={store} root={root} en={isEn} /> : null;
             }
             if (tab === 'skills') {

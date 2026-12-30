@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
 import type {
   ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile,
-  TerminalEngineKind,
+  ResolvedHarnessMode, TerminalEngineKind,
 } from '@osmat/protocol';
 import {
   analyzeTaskPrompt, formatShanghaiDate, initializeLoopToolSurface,
@@ -32,13 +32,14 @@ import { createMultiProtocolWireStreamer, createServerHostToolHandlers, executeI
 import { botRunContext } from './routes-bots.js';
 import { leadRunLimits } from './routes-teams.js';
 import { parseDispatchMode, parseWriteScopeInput } from './routes-collab.js';
-import { resolveEnabledProjectRules } from './rules-sync.js';
 import { createServerHookRunner } from './hooks-runner.js';
+import { resolveEnabledProjectRulesAsync } from './rules-sync-async.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
 import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
 import {
   attachGatewayAdapterToStreamTurn,
+  attachKeyPoolToStreamTurn,
   isFallbackMagpieAllowed,
   resolveFallbackMagpieUrl,
   resolveGatewayAdapter,
@@ -54,6 +55,7 @@ import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor, type MagpieDiscoveryOutcome } from './magpie-model-discovery.js';
 import { parseRequestedPermissionPolicy, resolveRuntimePermissionConfig } from './runtime-permission-policy.js';
+import { parseExpectedSteerConfig, resolveEffectiveHarnessMode } from './steer-config.js';
 import { parseGenerationParamsFromBody, resolveRunGenerationParams } from './generation-params-helpers.js';
 import { handleCompareRuntimeRoute } from './routes-compare-runtime.js';
 import { discoverMagpieModelsReadOnly, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
@@ -64,12 +66,6 @@ export { getOrCreateWorkspaceOps, probeHostCapabilities };
 function conversationDate(createdAt?: string): string {
   const start = createdAt ? Date.parse(createdAt) : NaN;
   return formatShanghaiDate(Number.isFinite(start) ? new Date(start) : undefined);
-}
-
-function resolveEffectiveHarnessMode(baseMode: HarnessMode, strengthProfile?: ModelStrengthProfile): HarnessMode {
-  if (strengthProfile === 'strong-pi') return 'pi-sovereign';
-  if (strengthProfile === 'weak-omo') return baseMode === 'omo-dag' ? 'omo-dag' : 'omo-guarded';
-  return baseMode;
 }
 
 export async function handleProductRuntimeRoute(
@@ -108,6 +104,10 @@ export async function handleProductRuntimeRoute(
         : (existingSession?.strengthProfile ?? 'auto');
     const rawMode: HarnessMode = typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : (existingSession?.harnessMode ?? settings.defaultHarnessMode);
     const harnessMode = resolveEffectiveHarnessMode(rawMode, strengthProfile);
+    const { permissionPolicy } = resolveRuntimePermissionConfig({
+      requestedPolicy: parseRequestedPermissionPolicy(body.permissionPolicy),
+      requestedMode: harnessMode,
+    });
     const executionPlane: ExecutionPlane = typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : (existingSession?.executionPlane ?? settings.defaultExecutionPlane);
     // A standalone preview may ignore an unknown path. Session previews must match execution.
     const resolvedWsRoot = !sessionId && typeof body.workspacePath === 'string'
@@ -119,7 +119,7 @@ export async function handleProductRuntimeRoute(
     const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, options.magpieUrl);
     const upstreamBaseUrl = settings.upstreamBaseUrl?.trim() || resolveFallbackMagpieUrl(options.magpieLifecycle, options.magpieUrl);
     const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, upstreamBaseUrl, options.magpieLifecycle);
-    const [model, capabilities, scopedSkills] = await Promise.all([
+    const [model, capabilities, scopedSkills, resolvedRules] = await Promise.all([
       resolveModelDescriptor({
         requestedModelId, store, upstreamBaseUrl,
         upstreamApiKey: settings.upstreamApiKey,
@@ -129,7 +129,8 @@ export async function handleProductRuntimeRoute(
         fetchImpl: options.fetchImpl,
       }),
       probeHostCapabilities(options, previewRoot),
-      resolveWorkspaceSkillsAsync(productStore, previewRoot),
+      resolveWorkspaceSkillsAsync(productStore, previewRoot, { invalidatePromptCache: false }),
+      resolveEnabledProjectRulesAsync(productStore.osmatHome?.rootDir, previewRoot),
     ]);
     const diy = { ...store.getDiyProfile(), defaultExecutionPlane: executionPlane };
     const samplePrompt = typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt.trim() : 'Inspect workspace and verify changes.';
@@ -144,24 +145,24 @@ export async function handleProductRuntimeRoute(
     const extraTools = composeExtraToolRuntimes([magpieRuntime, ...sessionToolRuntimes(options, previewRoot, sessionId ?? '')]).extraTools ?? [];
     const { activeTools, deferredToolPool, toolSchemaMap } = initializeLoopToolSurface({
       decision, surface: decision.executionPlane === 'phone-direct-api' ? 'android' : 'desktop', adbConnected,
-      subagentDepth: 0, readonlySubagent: false,
+      subagentDepth: 0, readonlySubagent: false, permissionPolicy,
       options: { tieredTools: useTieredTools, extraTools, allowedToolNames: leadRunLimits(options.teams, sessionId ?? '')?.toolNames, priorEntries: existingSession?.entries, activeLeafId: effectiveActiveLeafId },
     });
     const deferredTools = deferredToolPool.filter((tool) => !toolSchemaMap.has(tool.name));
     const deferredToolNames = deferredTools.map((tool) => tool.name);
     const registeredTools = [...activeTools, ...deferredTools].map(({ name, description }) => ({ name, description }));
     const own = botRunContext(options, sessionId ?? '', typeof body.startInstruction === 'string' ? body.startInstruction : settings.startInstruction);
-    const resolvedRules = resolveEnabledProjectRules(productStore.osmatHome?.rootDir, previewRoot);
 
     const compileParams = {
-      model, decision, diy, strengthProfile, capabilities, agentsMdContent: resolvedRules.content,
+      model, decision, diy, strengthProfile, permissionPolicy, capabilities, agentsMdContent: resolvedRules.content,
       skills: scopedSkills.skills,
       memory: own.memoryStore.getState(),
       startInstruction: own.startInstruction, activeToolNames: activeTools.map(tool => tool.name), toolSchemas: activeTools, registeredTools, conversationDate: conversationDate(existingSession?.createdAt),
     };
     const branchKey = deriveBranchPromptKey(existingSession?.entries ?? [], effectiveActiveLeafId);
     const { prompt: basePrompt, fromCache } = resolvePreviewPrompt({
-      liveCache: productStore.promptCache, sessionId, branchKey, compileParams, invalidate: body.invalidate === true,
+      liveCache: productStore.promptCache, sessionId, branchKey, compileParams,
+      invalidate: body.invalidate === true, unfreezeSnapshots: body.unfreezeSnapshots === true,
     });
     const prompt = { ...basePrompt, deferredToolNames, registeredTools, rulesSummary: resolvedRules.summary };
     sendJson(res, 200, { ok: true, ...(sessionId ? { sessionId } : {}), fromCache, prompt, ...prompt });
@@ -229,11 +230,24 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_message', message: 'Non-empty steer message is required.' });
       return true;
     }
+    const parsedExpectedConfig = parseExpectedSteerConfig(body.expectedConfig);
+    if (!parsedExpectedConfig.ok) {
+      sendJson(res, 400, { ok: false, error: parsedExpectedConfig.error });
+      return true;
+    }
     const steerId = typeof body.steerId === 'string' && body.steerId.length <= 128 ? body.steerId : undefined;
     const defaultSteerText = documents && !images ? '请分析附带的文档。' : '请分析附带的图片。';
-    const enq = productStore.enqueueSteer(runId, { role: 'user', content: msg.trim() || defaultSteerText, images, documents, steerId });
+    const enq = productStore.enqueueSteer(
+      runId,
+      { role: 'user', content: msg.trim() || defaultSteerText, images, documents, steerId },
+      parsedExpectedConfig.config,
+    );
     if (enq.error) {
-      sendJson(res, enq.status, { ok: false, error: enq.error });
+      sendJson(res, enq.status, {
+        ok: false,
+        error: enq.error,
+        ...('mismatchField' in enq && enq.mismatchField ? { mismatchField: enq.mismatchField } : {}),
+      });
       return true;
     }
     sendJson(res, 200, { ok: true, runId, sessionId: enq.sessionId, queuedCount: enq.queuedCount });
@@ -360,6 +374,7 @@ export async function handleProductRuntimeRoute(
     }
     const effectiveActiveLeafId = hasBranchParent ? branchParent : session.activeLeafId;
     let streamedPersistCount = 0;
+    let fallbackHarnessMode: ResolvedHarnessMode = requestedMode === 'auto' ? 'pi-sovereign' : requestedMode;
 
     const runEpoch = productStore.getSessionEpoch(session.sessionId);
     const maxTurns = typeof body.maxTurns === 'number' && Number.isFinite(body.maxTurns) ? Math.max(1, Math.min(64, Math.floor(body.maxTurns))) : 25;
@@ -470,10 +485,22 @@ export async function handleProductRuntimeRoute(
           : typeof body.apiKey === 'string' && body.apiKey.trim()
             ? body.apiKey
             : '';
-      const { apiKey, hasExplicitKey: hasExplicitRunKey } = resolveUpstreamApiKey({
+      const activeProfile =
+        (settings.modelProfiles ?? []).find((p) => p.id === settings.activeModelProfileId) ??
+        settings.modelProfiles?.[0];
+      const {
+        apiKey,
+        apiKeyPool,
+        enabledPoolKeys,
+        poolScopeKey,
+        hasExplicitKey: hasExplicitRunKey,
+        allowStoredKey,
+      } = resolveUpstreamApiKey({
         endpointBase,
         storedBaseUrl: configuredStoredBase,
         storedApiKey: settings.upstreamApiKey,
+        storedApiKeys: activeProfile?.apiKeys,
+        profileId: activeProfile?.id,
         requestedBaseOverride,
         rawExplicitKey: rawRunKey,
       });
@@ -506,7 +533,7 @@ export async function handleProductRuntimeRoute(
         return true;
       }
 
-      const [model, hostCapabilities, scopedSkills] = await waitSetup(Promise.all([
+      const [model, hostCapabilities, scopedSkills, resolvedRules] = await waitSetup(Promise.all([
         preDiscoveredModel
           ? Promise.resolve(preDiscoveredModel)
           : resolveModelDescriptor({
@@ -516,18 +543,20 @@ export async function handleProductRuntimeRoute(
               onDiscovery: (outcome) => { liveDiscovery = outcome; },
             }),
         probeHostCapabilities(options, effectiveWsRoot),
-        resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot),
+        resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot, { invalidatePromptCache: false }),
+        resolveEnabledProjectRulesAsync(productStore.osmatHome?.rootDir, effectiveWsRoot),
       ]));
 
       const effectiveDiy = { ...store.getDiyProfile(), defaultExecutionPlane: requestedPlane };
       const taskProfile = analyzeTaskPrompt(effectivePrompt, requestedPlane === 'phone-direct-api' ? 'android' : 'desktop');
       if (attachedImages) taskProfile.hasVisualInput = true;
       const decision = routeTaskAndModel(model, taskProfile, effectiveDiy, requestedMode);
+      fallbackHarnessMode = decision.resolvedMode;
       runCtrl.acceptsSteerImages = !decision.enabledGuards.includes('multimodal-context-firewall');
       if (isReasoningEffort(requestedEffort) && model.supportedEfforts.includes(requestedEffort)) {
         decision.recommendedEffort = requestedEffort;
       }
-      const agentsMdContent = resolveEnabledProjectRules(productStore.osmatHome?.rootDir, effectiveWsRoot).content;
+      const agentsMdContent = resolvedRules.content;
 
       const isRunStillAuthoritative = (): boolean =>
         isRunAuthoritativeForSession(productStore, session!.sessionId, runEpoch, runCtrl);
@@ -551,7 +580,14 @@ export async function handleProductRuntimeRoute(
       });
 
       const baseStreamTurn = createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl);
-      const streamTurnWithAdapter = attachGatewayAdapterToStreamTurn(baseStreamTurn, gatewayAdapter, endpointBase);
+      const streamTurnWithPool = !hasExplicitRunKey && allowStoredKey && enabledPoolKeys.length > 0
+        ? attachKeyPoolToStreamTurn(baseStreamTurn, {
+            poolScopeKey,
+            enabledPoolKeys,
+            initialCandidates: apiKeyPool,
+          })
+        : baseStreamTurn;
+      const streamTurnWithAdapter = attachGatewayAdapterToStreamTurn(streamTurnWithPool, gatewayAdapter, endpointBase);
 
       const composedExtras = composeExtraToolRuntimes([
         options.magpiePlugin?.createMcpToolRuntime(options.fetchImpl) ?? null,
@@ -566,6 +602,15 @@ export async function handleProductRuntimeRoute(
         disableApprovals: body.disableApprovals === true,
         enableApprovals: body.enableApprovals === true,
       });
+      runCtrl.lockedConfig = {
+        modelId: model.id,
+        ...(effectiveModelId ? { requestedModelId: effectiveModelId } : {}),
+        effort: decision.recommendedEffort,
+        requestedEffort,
+        harnessMode: decision.resolvedMode,
+        requestedHarnessMode: requestedMode,
+        permissionPolicy: effectivePermissionPolicy,
+      };
       let availableModels: ModelDescriptor[] | undefined;
       if (!manual && decision.resolvedMode === 'omo-dag') {
         const discovered = liveDiscovery
@@ -710,7 +755,8 @@ export async function handleProductRuntimeRoute(
               title: 'User Prompt',
               content: effectivePrompt, memoryWorkspace: null,
               ...(attachedImages ? { images: attachedImages } : {}),
-              harnessMode: 'pi-sovereign',
+              ...(attachedDocuments ? { documents: attachedDocuments } : {}),
+              harnessMode: fallbackHarnessMode,
               modelId: requestedModelId || settings.defaultModelId,
             },
           ],
