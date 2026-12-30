@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复命令面板工作站消息检索遇到单个已删除（404/410）、本地快照不可用或绑定失配会话时卡死整个批次的问题：为 `readRemoteHistory` 增加可选的 `onReadFailure` 回调，在 `searchSyncedMessages.ts` 中区分单会话跳过与全局暂停（中止、401/403/429、5xx 与网络错误），并在每轮迭代前通过 `latest()` 检查离线、缓存态与作用域切换以避免静默丢弃未检索目标，补充回归单元测试。
 - 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
 - 修复 `@osmat/plugins` 端点归一化与路由拼接忽略非 `/v1` 版本前缀（如火山引擎 Ark `/api/v3`、智谱 BigModel `/api/paas/v4`、百度千帆 `/v2`）的问题：在 `wire-protocol-helpers.ts` 抽离 `hasVersionedEndpointBase` 并泛化 `normalizeWireEndpointBase`、`resolveModelListUrl` 与 `wire-client.ts` 中的 `resolveWireEndpointUrl`，保留路径级 `/v<N>` 前缀并剥离其后完整端点后缀，同时保持主机名（如 `https://v2`）、`/v1`、原生 Gemini `/v1beta` 与 `/openai` 行为不变，补充回归单元测试。
 - 创建工作树时，显式或默认的本地基线分支如与标签同名，预检直接提示改用完整提交号，不再等到创建工作树才报错。分离 HEAD 仍使用当前提交。
