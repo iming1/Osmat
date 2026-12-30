@@ -288,6 +288,21 @@ export function settleCompletedAcpTurn(params: {
   }
 }
 
+function selectPreservedRecoveryEntries(entries: SessionTreeEntry[]): SessionTreeEntry[] {
+  const kept: SessionTreeEntry[] = [];
+  const skippedIds = new Set<string>();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (i === 0 || entry.kind === 'compaction' || entry.kind === 'system_delta' || entry.kind === 'context_edit') {
+      const parentId = entry.parentId && skippedIds.has(entry.parentId) ? (kept.at(-1)?.id ?? null) : entry.parentId;
+      kept.push(parentId === entry.parentId ? entry : { ...entry, parentId });
+    } else {
+      skippedIds.add(entry.id);
+    }
+  }
+  return kept;
+}
+
 export function recoverCaughtAcpTurn(params: {
   session: AcpSessionState;
   store: AcpSessionStore | null;
@@ -301,8 +316,9 @@ export function recoverCaughtAcpTurn(params: {
 }): void {
   const { session, store, snap, entries, resolvedMode, modelId, wasCancelled, partial, caughtAt } = params;
   const completedTurn = entries.some(entry => entry.kind === 'assistant' || entry.kind === 'tool_result');
-  if (partial || completedTurn) {
-    const completed = completedTurn ? entries : entries.slice(0, 1);
+  const hasCompaction = entries.some(entry => entry.kind === 'compaction' || entry.kind === 'context_edit');
+  if (partial || completedTurn || hasCompaction) {
+    const completed = completedTurn ? entries : selectPreservedRecoveryEntries(entries);
     session.cancelled = wasCancelled;
     session.history.length = snap.priorHistoryCount + 1;
     settleCompletedAcpTurn({
@@ -357,16 +373,25 @@ export class AcpSessionStore {
       },
     });
     this.stmtInsertSession = this.db.prepare(`
-      INSERT OR REPLACE INTO acp_sessions (
+      INSERT INTO acp_sessions (
         session_id, cwd, title, model_id, harness_mode, cancelled,
         created_at, updated_at, last_accessed_at, history_count
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET
+        cwd = excluded.cwd,
+        title = excluded.title,
+        model_id = excluded.model_id,
+        harness_mode = excluded.harness_mode,
+        cancelled = excluded.cancelled,
+        updated_at = excluded.updated_at,
+        last_accessed_at = excluded.last_accessed_at,
+        history_count = MAX(acp_sessions.history_count, excluded.history_count)
     `);
     this.stmtListSessions = this.db.prepare(`
       SELECT session_id, cwd, title, model_id, harness_mode, cancelled,
              created_at, updated_at, last_accessed_at, history_count
       FROM acp_sessions
-      WHERE session_id LIKE 'osmat_%'
+      WHERE session_id >= 'osmat_' AND session_id < 'osmat\`'
       ORDER BY updated_at DESC
     `);
     this.stmtGetSession = this.db.prepare(`
@@ -557,4 +582,28 @@ export function buildAcpUsageUpdatePayload(
       ...(cumulative.reported !== undefined ? { reported: cumulative.reported } : {}),
     },
   };
+}
+
+export function buildAcpCompactionUsageUpdatePayload(
+  newEntries: readonly SessionTreeEntry[],
+  contextWindow: number,
+): Record<string, unknown> | undefined {
+  for (let i = newEntries.length - 1; i >= 0; i -= 1) {
+    const entry = newEntries[i];
+    if (entry?.kind !== 'compaction') continue;
+    const tokensAfter = entry.compaction?.tokensAfter;
+    if (typeof tokensAfter === 'number' && Number.isFinite(tokensAfter) && tokensAfter > 0) {
+      return {
+        used: Math.round(tokensAfter),
+        size: contextWindow,
+        estimated: true,
+        usage: {
+          contextWindow,
+          estimated: true,
+          reported: false,
+        },
+      };
+    }
+  }
+  return undefined;
 }
