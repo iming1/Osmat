@@ -268,12 +268,13 @@ export function tryBuildColdSessionPage(
   let contextSummary: SessionContextSummary;
   if (totalEntries === 0 || meta.activeLeafId === null) {
     contextSummary = computeActiveBranchContextSummary([]);
-  } else if (offset === 0 && !hasMore && pageEntries.length === totalEntries && meta.hasBranches === false) {
-    contextSummary = computeActiveBranchContextSummary(pageEntries);
   } else {
-    const allEntries = sqlite.getSessionEntries(meta.sessionId);
+    const allEntries = offset === 0 && !hasMore && pageEntries.length === totalEntries
+      ? pageEntries
+      : sqlite.getSessionEntries(meta.sessionId);
     if (allEntries.length !== totalEntries) return undefined;
-    const activeEntries = meta.hasBranches === false
+    const atTip = meta.activeLeafId === undefined || meta.activeLeafId === allEntries.at(-1)?.id;
+    const activeEntries = meta.hasBranches === false && atTip
       ? allEntries
       : projectActiveBranchEntries(allEntries, meta.activeLeafId);
     contextSummary = computeActiveBranchContextSummary(activeEntries);

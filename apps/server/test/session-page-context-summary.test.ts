@@ -213,6 +213,38 @@ describe('GET /v1/sessions/:id paged contextSummary', () => {
     }
   });
 
+  it('keeps a rewound linear session summary identical across hot and cold pages', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-ctx-rewound-'));
+    tempDirs.push(dataDir);
+    const entries = [
+      mkEntry('root', null, 'user', 'First'),
+      mkEntry('middle', 'root', 'assistant', 'Active'),
+      mkEntry('later', 'middle', 'user', 'Inactive', { tokenEstimate: 5000 }),
+    ];
+    const sessionId = 'rewound';
+    const expected = computeActiveBranchContextSummary(entries.slice(0, 2));
+    const seed = new ProductStore({ dataDir });
+    seed.createSession({ sessionId, title: 'Rewound', entries, activeLeafId: 'middle' });
+    try {
+      expect(seed.getSessionPage(sessionId, { limit: 1, tail: true })?.contextSummary).toEqual(expected);
+      await seed.flush();
+    } finally {
+      seed.close();
+    }
+    const reopened = new ProductStore({ dataDir });
+    try {
+      for (const options of [{ tail: true, limit: 1 }, { limit: 3 }, { limit: 3, activeBranchOnly: true }]) {
+        const page = reopened.getSessionPage(sessionId, options);
+        expect(page?.contextSummary).toEqual(expected);
+        expect(page?.totalEntries).toBe(options.activeBranchOnly ? 2 : 3);
+      }
+      expect((reopened as unknown as { hotSessions: Map<string, unknown> }).hotSessions.size).toBe(0);
+    } finally {
+      reopened.close();
+    }
+  });
+
   it('scopes contextSummary to the active branch and ignores inactive sibling branches', async () => {
     const { srv, url } = await bootServer();
     const entries: SessionTreeEntry[] = [
