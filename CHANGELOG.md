@@ -8,6 +8,7 @@
 - 工作树协作检查在 Windows 上区分命令参数和带引号路径，查找工具委托的子命令沿用工作树限制。隔离工作树模式下阻止无法确定目标的动态命令。
 - 同轮密钥都被限流时，在既有等待上限内按可重试密钥中最长的等待时间重新开始，避免较短的 `Retry-After` 让其他密钥提前重试。已耗尽额度或认证失败的密钥不参加下一轮。
 - 备份已恢复但配置或命令列表刷新返回失败时，提示手动刷新，不再报告全部成功。取消或被新请求替代的命令刷新不触发错误提示。
+- 修复 Android 多执行器歧义取消推送（`cancel_approval` / `cancel_question`）快照对账后浮窗待办未清除及无 `turn_id` 通知未写入墓碑的问题：为 `InterventionNotificationReconciler`、`ApprovalNotificationReconciler`、`QuestionNotificationReconciler` 的 `reconcileAsync` 增加可选 `onResolvedRemoteCancel` 回调并由 `AgentHubFcmPayloadHandler.handleIncoming` 默认透传 `onRemoteApprovalCancelled` / `onRemoteQuestionCancelled`，对已确认取消的无 `turn_id` 项同样记录按执行器会话限定的取消墓碑，并补充端到端快照对账单测。
 - Windows 旧 Runner 迁移测试使用有效的同设备身份，确保解绑后重启不会恢复旧绑定，避免因无效身份被拒而漏测迁移标记。
 - 独立模式的提示词预览、工具目录和运行开始事件共享模式判定。弱模型显式选择 DAG 时不再误报为普通守卫模式，规划预览仍只读。
 - Android 独立模式保存记忆期间切换账号或重载记忆时，旧请求的成功和失败回执均不再替换当前内容，也不会清除新账号的缓存。
@@ -22,7 +23,6 @@
 - 修复配置备份恢复卡片（`SettingsBackupCard`）将网络断开或 `5xx` 异常误判为“备份校验未通过（未修改任何文件）”的问题：抽离纯函数模块 `apps/web/src/components/settingsBackupRestoreState.ts` 区分 `validation`、`transport`、`uncertain_apply` 与 `refresh_partial` 四类双语提示（应用阶段断网/异常显示结果未确认警告并清理确认流），补充 `ConfigRestorePreview` 运行时字段校验防畸形响应崩溃，并在提交恢复后以 `Promise.allSettled` 结算刷新调用确保清理状态与提示完整执行。
 - 为模型服务商配置新增带标签的多 API Key 密钥池（`apiKeys`）、轮询分配与自动故障切换：单个配置可维护多把带可选标签与独立启用开关的密钥并兼容旧版单密钥自动迁移；服务端通过单调本地时钟（`ProviderKeyPoolRuntime`）按配置与源站轮询已启用密钥并在首个输出前遇到 HTTP 401 或 429（含额度耗尽）时自动冷却故障密钥并切换至下一把可用密钥，修改端点源站或跨源复制时严格阻断旧密钥复用；默认配置备份与错误文案统一脱敏全部池内密钥且合并恢复仅在配置 ID、密钥 ID 与源站一致时保留本地密钥；同步提供 Web 设置页密钥池编辑器（`SettingsProviderApiKeyPool`）与 Android 端 `GatewayModelProfiles` 协议兼容。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
-
 - 修复多模型并行对比（`POST /v1/runs/compare`）在运行中触发守卫提醒或自动压缩时截断会话历史的问题：`remapAndPersistEntries` 改为仅剥离本轮初始合成 `user` 与前置合成 `system_delta`，保留运行中插入的 `user` 守卫提醒与 `system_delta`，并按完整 `droppedId -> replacementId` 映射重绑 `parentId`、`compaction.firstKeptEntryId` 与 `context_edit.targetEntryId`，确保持久化节点无悬空引用。
 - 桌面端悬停会话 240 毫秒后预览摘要、工作区、设备、分支和最近提交。运行时用动态眼睛显示当前步骤和可确认的耗时，开启减少动态效果时保持静止。
 - 侧栏运行圈不再随子代理数量偏移，移除红色待处理数字和红边，保留审批状态。模型和思考强度分别展开，选完模型直接收起，模型搜索聚焦改用细下划线。
