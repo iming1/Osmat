@@ -133,6 +133,7 @@
 - 更改 Windows 全局快捷键时，先注册候选组合键并保存配置，成功后再释放旧键。冲突、保存失败或关闭失败时保留原绑定；过期的按键消息不会触发窗口切换。
 - Windows 桌面端新增原生 Win32 全局唤起快捷键（`global_hotkey.rs`，基于独立后台线程 `HWND_MESSAGE` 与 `RegisterHotKey` + `MOD_NOREPEAT`）：支持 `--headless-tray` 托盘常驻、最小化或失焦态一键唤起并聚焦主窗，主窗已聚焦时按 `closeToTray` 配置释放回托盘或最小化，配置原子持久化至 `global-hotkey.json`，并在“设置 -> 桌面窗口与显示”新增 `DesktopHotkeySettingRow` 支持录制组合键、开关切换与热键冲突回滚提示（`--self-test-json`/`--self-test-out` 自动跳过注册）。
 - 修复三处未读状态跨模块失步：在 `SessionReadProvider` 中纳入 `store.rightSidebarOpen` 依赖以在移动端/窄屏关闭右侧抽屉解除 `inert` 后立即消除活跃会话未读（不破坏桌面端常驻侧栏），本地分支会话优先按 `activeLeafId` 解析末条回复标识以避免全量历史加载后被兄弟分支末项误报未读；在 `useAgentHubStore` 拒绝落后后台快照提前返回前，若非 `reconcile` 且本地已载入实时历史则补置 `historyVerified = true`，防止远端活跃会话未读卡死。
+- 修复 Web 网关设置页布局截断、推送状态不可见与英文文案残留：为审计范围 `SegmentedControl` 解除窄收缩截断并在 `<= 640px` 窄屏下为配对绑定码行、设备/会话操作头与账号头像栏增加响应式换行；将 `PlatformNotificationsPanel` 拆分至独立模块并在浏览器推送区行内直出非默认状态与错误原因；清理 `ContextHostTelemetryCard` 空状态旧 `AgentHub` 文案并按是否位于设置页区分指引；基于 `resolveActiveLocale` 本地化 `formatArchiveSyncFailureToast` 英文提示。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
