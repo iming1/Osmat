@@ -43,6 +43,7 @@ import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { createLinkedTimeoutAbort } from '../lib/abortSignal';
 import { clientVersion } from '../lib/clientRelease';
 import { notifyPromptSnippetsChanged } from './promptSnippetsStore';
+import { buildWebSearchServerPayload } from './webSearchSettings';
 
 export {
   DEFAULT_PRODUCT_SETTINGS, fetchWithAndroidLoopbackAuth, getActiveConnectionInfo, getAndroidLoopbackToken, getDesktopHubToken,
@@ -390,7 +391,7 @@ export async function updateProductSettings(
 ): Promise<{ ok: boolean; settings: ProductSettingsState; error?: string }> {
   const canPersist = captureApiScopeCheck(isScopeCurrent);
   const base = currentSettings ?? normalizeProductSettings(null);
-  const { clearUpstreamApiKey, clearAgentHubToken, clearAgentHubCookie, ...restPatch } = patch;
+  const { clearUpstreamApiKey, clearAgentHubToken, clearAgentHubCookie, clearBraveApiKey, clearTavilyApiKey, ...restPatch } = patch;
   const hasProfileUpdate =
     Array.isArray(restPatch.modelProfiles) || typeof restPatch.activeModelProfileId === 'string';
   const hasLegacyEndpointUpdate =
@@ -432,7 +433,8 @@ export async function updateProductSettings(
 
   const mode = getActiveConnectionInfo().mode;
   if (mode === 'server-hub') {
-    const serverPayload: Record<string, unknown> = { ...restPatch };
+    const wsPayload = buildWebSearchServerPayload(restPatch.webSearch, clearBraveApiKey, clearTavilyApiKey);
+    const serverPayload: Record<string, unknown> = { ...restPatch, ...(wsPayload ? { webSearch: wsPayload } : {}) };
     if (clearUpstreamApiKey) {
       serverPayload.clearUpstreamApiKey = true;
       delete serverPayload.upstreamApiKey;

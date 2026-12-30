@@ -7,10 +7,10 @@
  * Author: Tanner
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
+import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, isWebSearchMode, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
 import type {
   ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile,
-  ResolvedHarnessMode, TerminalEngineKind,
+  ResolvedHarnessMode, TerminalEngineKind, WebSearchMode,
 } from '@osmat/protocol';
 import {
   analyzeTaskPrompt, formatShanghaiDate, initializeLoopToolSurface,
@@ -307,6 +307,7 @@ export async function handleProductRuntimeRoute(
         : (session?.strengthProfile ?? 'auto');
     const rawMode: HarnessMode = typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : (session?.harnessMode ?? settings.defaultHarnessMode);
     const requestedMode = resolveEffectiveHarnessMode(rawMode, strengthProfile);
+    const webSearchMode: WebSearchMode = isWebSearchMode(body.webSearchMode) ? body.webSearchMode : 'auto';
     const permissionPolicy = parseRequestedPermissionPolicy(body.permissionPolicy);
     const explicitBodyEffort = body.effort === '' ? '' : isReasoningEffort(body.effort) ? body.effort : undefined;
     const requestedEffort = explicitBodyEffort !== undefined
@@ -565,7 +566,7 @@ export async function handleProductRuntimeRoute(
       const hostHandlers = createServerHostToolHandlers({
         workspace: effectiveWorkspace, desktopBridge, sessionId: session.sessionId, sessionCwds: options.sessionCwds,
         skipAdbProbe: options.skipAdbProbe, adbBinPath: options.adbBinPath, adbRunner: options.adbRunner,
-        signal: runCtrl.abortController.signal, fetchImpl: options.fetchImpl,
+        signal: runCtrl.abortController.signal, fetchImpl: options.fetchImpl, webSearchConfig: settings.webSearch,
         shellError: collabPrep?.shellError,
         onCheckpointCreated: createRunCheckpointHandler({
           store: productStore, sessionId: session.sessionId, runEpoch, runCtrl, workspacePath: effectiveWsRoot,
@@ -632,8 +633,12 @@ export async function handleProductRuntimeRoute(
 
       const useDreams = !manual && !own.isBot && endpointBase === resolveEffectiveUpstreamBase(configuredStoredBase) && !hasExplicitRunKey
         && !requestedSlotId && (!session.workspacePath || !!requestedWsPath);
+      const webSearchGroundingNote = webSearchMode === 'on'
+        ? 'Web search is enabled for this turn: use the `web_search` tool to verify recent, time-sensitive, or external facts before answering.'
+        : '';
       const coordinationContext = [
         collabPrep?.coordinationContext, lead?.context, mentionRes?.contextBlock,
+        webSearchGroundingNote,
         useDreams && productStore.dreams.context(effectiveWsRoot, effectivePrompt),
       ].filter(Boolean).join('\n\n');
       const resolvedGenerationParams = resolveRunGenerationParams({
@@ -646,7 +651,7 @@ export async function handleProductRuntimeRoute(
       const loopRes = await runAdaptiveAgentLoop({
         prompt: effectivePrompt, images: attachedImages, documents: attachedDocuments, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
         strengthProfile, ...(resolvedGenerationParams ? { generationParams: resolvedGenerationParams } : {}),
-        tieredTools: useTieredTools, contextPolicy: parseContextPolicy(body.contextPolicy),
+        tieredTools: useTieredTools, webSearchMode, contextPolicy: parseContextPolicy(body.contextPolicy),
         permissionPolicy: effectivePermissionPolicy, autoApprove: settings.autoApprove,
         sessionAllowedTools: session.allowedTools,
         onAllowToolInSession: (toolName) => {

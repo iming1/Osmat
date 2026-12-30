@@ -31,6 +31,7 @@ import {
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
+import { parseWebSearchSettingsPatch } from './product-settings-helpers.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
 import { parseSessionSearchRequest } from './product-search-params.js';
 import { clampSessionPageLimit, clampSessionPageOffset, computeSiblingBranchDescriptors } from './session-page-helpers.js';
@@ -308,7 +309,7 @@ export async function handleOsmatProductRoute(
     return true;
   }
 
-  if ((method === 'POST' || method === 'PATCH') && pathname === '/v1/product/settings') {
+  if ((method === 'POST' || method === 'PATCH' || method === 'PUT') && pathname === '/v1/product/settings') {
     const body = await readJsonBody(req);
     const current = productStore.getSettings();
     const clearKey = body.clearUpstreamApiKey === true || body.clearApiKey === true;
@@ -358,6 +359,14 @@ export async function handleOsmatProductRoute(
           validateConfigBaseUrl(`modelProfiles[${idx}].baseUrl`, rawBaseUrl, urlDiagnostics);
         }
       });
+    }
+    const webSearchParsed = parseWebSearchSettingsPatch({
+      body,
+      current: current.webSearch,
+      isMaskedPlaceholder: isMaskedApiKeyPlaceholder,
+    });
+    if (webSearchParsed.searxngUrlToValidate !== undefined) {
+      validateConfigBaseUrl('webSearch.searxngUrl', webSearchParsed.searxngUrlToValidate, urlDiagnostics);
     }
     if (urlDiagnostics.length > 0) {
       const first = urlDiagnostics[0]!;
@@ -416,6 +425,7 @@ export async function handleOsmatProductRoute(
         : {}),
       ...(Array.isArray(body.sessionGroups) ? { sessionGroups: body.sessionGroups as ProductSettings['sessionGroups'] } : {}),
       ...(Array.isArray(body.promptSnippets) ? { promptSnippets: body.promptSnippets as ProductSettings['promptSnippets'] } : {}),
+      ...(webSearchParsed.patch ? { webSearch: webSearchParsed.patch } : {}),
     };
     productStore.updateSettings(patch);
     const updated = productStore.getSettings();

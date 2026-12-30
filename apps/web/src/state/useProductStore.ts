@@ -9,7 +9,7 @@ import { getActiveStoreMessages, resolveActiveLocale } from '../i18n/storeToastM
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord,
   HarnessMode, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, PermissionPolicy,
-  PersistentChatSession, ProductHostCapabilities, WireDocumentAttachment, WireImageAttachment,
+  PersistentChatSession, ProductHostCapabilities, WebSearchMode, WireDocumentAttachment, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
   ActiveStreamingRun, BootstrapRefreshResult, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
@@ -41,7 +41,7 @@ import { useScopedAttachments } from './useScopedAttachments';
 import { useTurnRestoreActions } from './turnRestoreApi';
 import {
   applyBootstrapModelReconciliation, applySelectedAgentChange, localComposerDefaults, readLocalMode,
-  readLocalPermissionPolicy, rememberLocalMode, rememberLocalModel, rememberLocalPermissionPolicy, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
+  readLocalPermissionPolicy, readLocalWebSearchMode, rememberLocalMode, rememberLocalModel, rememberLocalPermissionPolicy, rememberLocalWebSearchMode, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
   createModelEffortMemory, resolveRestoredSessionModelAndEffort,
 } from './composerPreferences';
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
@@ -108,6 +108,8 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const [strengthProfile, setStrengthProfileState] = useState<ModelStrengthProfile>(initialComposer?.strengthProfile ?? 'auto');
   const [harnessMode, setHarnessModeState] = useState<HarnessMode>(initialComposer?.harnessMode ?? DEFAULT_PRODUCT_SETTINGS.defaultHarnessMode);
   const [permissionPolicy, setPermissionPolicyState] = useState<PermissionPolicy | null>(initialComposer?.permissionPolicy ?? null);
+  const [webSearchMode, setWebSearchModeState] = useState<WebSearchMode>(readLocalWebSearchMode);
+  const setWebSearchMode = useCallback((mode: WebSearchMode) => { setWebSearchModeState(mode); rememberLocalWebSearchMode(mode); }, []);
   const [executionPlane, setExecutionPlaneState] = useState<ExecutionPlane>(DEFAULT_PRODUCT_SETTINGS.defaultExecutionPlane);
   const [effortLevel, setEffortLevelState] = useState<ProductEffortLevel>(initialComposer?.effort ?? '');
   const [draftGenerationParams, setDraftGenerationParams] = useState<ModelGenerationParams | undefined>(undefined);
@@ -123,18 +125,22 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const [lastRunAborted, setLastRunAborted] = useState<boolean>(false);
   const [lastRunOutcome, setLastRunOutcome] = useState<LastRunOutcome | undefined>(undefined);
   const [queuedBySession, setQueuedBySession] = useState<Record<string, QueuedFollowUpItem[]>>({});
-  const {
-    pendingApprovals, pendingApproval, setPendingApprovals, clearAllApprovals, clearSessionApproval,
-    approvalSnapshotRef, submittingApprovalIdsRef,
-  } = useNativeApprovalState(activeSessionId);
+  const { pendingApprovals, pendingApproval, setPendingApprovals, clearAllApprovals, clearSessionApproval, approvalSnapshotRef, submittingApprovalIdsRef } = useNativeApprovalState(activeSessionId);
   const [checkpoints, setCheckpoints] = useState<FileCheckpointRecord[]>([]);
   const [bootstrapSeq, setBootstrapSeq] = useState<number>(0);
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useProductToasts();
 
   const onOpenModelSettingsRef = useRef(options?.onOpenModelSettings);
   onOpenModelSettingsRef.current = options?.onOpenModelSettings;
+  const onOpenSettingsRef = useRef(options?.onOpenSettings);
+  onOpenSettingsRef.current = options?.onOpenSettings;
   const openModelSettings = useCallback(() => {
     if (onOpenModelSettingsRef.current) onOpenModelSettingsRef.current();
+    else if (onOpenSettingsRef.current) onOpenSettingsRef.current('connection', 'model');
+    else setSettingsOpen(true);
+  }, [setSettingsOpen]);
+  const openWebSearchSettings = useCallback(() => {
+    if (onOpenSettingsRef.current) onOpenSettingsRef.current('chat', 'web-search');
     else setSettingsOpen(true);
   }, [setSettingsOpen]);
   const activeSessionIdRef = useRef<string>('');
@@ -600,7 +606,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   } = useProductRunActions({
     captureRunPage: connectionMode === 'server-hub' ? captureRunPage : undefined,
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
-    strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
+    strengthProfile, selectedModelId, harnessMode, permissionPolicy, webSearchMode, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, approvalSnapshotRef, submittingApprovalIdsRef, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
@@ -691,15 +697,8 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   }), [bootstrapped, connectionMode, loadHistory]);
 
   const {
-    createNewSession,
-    renameSession, applySessionPatch,
-    togglePinSession,
-    archiveSession,
-    assignSessionGroup,
-    deleteSession,
-    branchFromEntry, forkSession,
-    exportSessionMarkdown,
-    exportSession,
+    createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession, assignSessionGroup, deleteSession,
+    branchFromEntry, forkSession, exportSessionMarkdown, exportSession,
   } = useProductSessionActions({
     connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
     selectedModelId, effortLevel, harnessMode, executionPlane,
@@ -767,7 +766,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     attachedDocuments, addDocumentAttachments, removeDocumentAttachment, clearDocumentAttachments,
     streamingRun, ...compareActions, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
     enqueuePrompt, removeQueuedPrompt, editQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
-    resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt,
+    resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, webSearchMode, setWebSearchMode, openWebSearchSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
     commands, refreshCommands, createCommand, patchCommand, deleteCommand, rulesSummary, refreshRules, createRule, patchRule, deleteRule,
     terminalEngine, setTerminalEngine, terminalCwd, terminalBusy, terminalHistory, commandHistoryRing,
@@ -791,7 +790,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     streamingRun, compareActions, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, editQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn,
-    settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
+    settings, updateSettings, webSearchMode, setWebSearchMode, openWebSearchSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
     commands, refreshCommands, createCommand, patchCommand, deleteCommand, rulesSummary, refreshRules, createRule, patchRule, deleteRule,
     terminalEngine, terminalCwd, terminalBusy, terminalHistory, commandHistoryRing, execTerminalCommand, cancelTerminalCommand, clearTerminalHistory,
     sendTerminalToChat, androidStatus, applyShizukuSnapshot, refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction, toasts, pushToast, dismissToast, pauseToast, resumeToast,
