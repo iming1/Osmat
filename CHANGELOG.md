@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 断流对账以服务端确认的用户消息编号为准，只有对应本轮的答复才允许续发队列；不再借用下一轮或同文兄弟分支的回复。
 - 修复 Web 端 SSE 断连收尾与早 EOF 处理：在 `streamProductRun` 中对 `run_done`/`run_error` 之前且不可续传的干净 EOF 显式抛出未完成流错误，不再静默丢弃请求；抽离纯结构化快照判定模块 `apps/web/src/state/productRunSnapshotCompletion.ts`，使 `reconcileDetachedRunDisconnect` 在 `/v1/runs/active` 为空时先拉取规范会话快照并按树结构（`preRunEntryIds`、`userEntry`、`adoptedUserEntryId`、`activeLeafId` 与 `isError`）核对是否已有新助手回复，确认非错误完成时免弹断连错误提示、记为 `completed`、复用该快照避免重复拉取并继续派发排队追问，同时覆盖 `sendPrompt` 与 `reattachActiveSessionRun`。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
