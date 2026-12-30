@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复本机 Runner 直连客户端（`LocalOsmatRunnerDirectClient`）在切换账号期间的跨账号缓存污染与流式增量泄漏：抽离按账号代次隔离的缓存容器 `apps/server/src/local-runner-account-epoch.ts`（封装 `generation`、`cachedPathToWsId`、`replyDeltaCache`、`receiptBuffer`、`runnerStatusCache` 与快照状态），`invalidateAccountCaches()` 原子切换 `this.epoch` 并在入口捕获代次围栏，确保在途旧账号请求仅写入已孤立的旧代次而不污染新账号工作区映射、不泄漏回复增量、不误触发全局失效；同时补齐 `POST /v1/agenthub/logout` 与 `POST /v1/desktop/osmat-runner/migrate-legacy` 对 `runnerSidecar` 与 `localRunnerDirect` 状态缓存的双侧失效，并补充跨账号并发回归测试。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。

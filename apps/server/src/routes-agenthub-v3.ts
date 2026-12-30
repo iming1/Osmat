@@ -181,6 +181,8 @@ export async function handleEmbeddedAgentHubRoute(
     (pathname === '/v1/desktop/osmat-runner/migrate-legacy' || pathname === '/v1/desktop/agenthub-runner/migrate-legacy')
   ) {
     const migrated = runnerSidecar.migrateLegacyConfig();
+    runnerSidecar.invalidateStatusCache();
+    ctx.localRunnerDirect?.invalidateRunnerStatusCache();
     const status = await runnerSidecar.getStatus(true);
     sendJson(res, 200, {
       ...migrated,
@@ -324,6 +326,7 @@ export async function handleEmbeddedAgentHubRoute(
   if (method === 'POST' && pathname === '/v1/agenthub/logout') {
     agentHubClient.logout();
     ctx.localRunnerDirect?.invalidateAccountCaches();
+    runnerSidecar.invalidateStatusCache();
     sendJson(res, 200, { ok: true, authenticated: false });
     return true;
   }
