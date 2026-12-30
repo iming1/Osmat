@@ -585,7 +585,7 @@ export async function handleProductRuntimeRoute(
         activeSink?.publishEvent({ type: 'mention_warning', sessionId: session.sessionId, notices: mentionRes.unresolvedNotices } as never);
       }
 
-      const useDreams = !manual && endpointBase === resolveEffectiveUpstreamBase(configuredStoredBase) && !hasExplicitRunKey
+      const useDreams = !manual && !own.isBot && endpointBase === resolveEffectiveUpstreamBase(configuredStoredBase) && !hasExplicitRunKey
         && !requestedSlotId && (!session.workspacePath || !!requestedWsPath);
       const coordinationContext = [
         collabPrep?.coordinationContext, lead?.context, mentionRes?.contextBlock,
