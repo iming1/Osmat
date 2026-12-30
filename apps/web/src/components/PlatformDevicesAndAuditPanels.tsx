@@ -7,10 +7,6 @@ import { useI18n } from '../i18n/messages';
 import { buildDeviceDisplayLabelMap } from '../lib/agenthubRunnerLabels';
 import { clientVersion } from '../lib/clientRelease';
 import {
-  buildPlatformAuditContextItems,
-  formatPlatformAuditMetadata,
-} from '../lib/platformAuditFormat';
-import {
   clearRevokedWorkstationState,
   evaluateBindingDeadline,
   evaluateBindingExpiry,
@@ -40,12 +36,11 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
 import type { OsmatProductStore } from '../types/product';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
+import { useSettingsReopenRefresh } from '../utils/useSettingsReopenRefresh';
 import { ContextHostTelemetryCard } from './ContextHostTelemetryCard';
 import { DetailHelpToggletip } from './DetailHelpTip';
 import {
   IconBell,
-  IconChevronDown,
-  IconChevronRight,
   IconCopy,
   IconExternalLink,
   IconHistory,
@@ -55,6 +50,7 @@ import {
   IconSliders,
 } from './Icons';
 import { formatPlatformShortTime, PlatformInlineErrorBanner, useBusyKeys } from './PlatformAccountPanel';
+import { PlatformAuditEventRow } from './PlatformAuditEventRow';
 import {
   SegmentedControl,
   SettingsDivider,
@@ -65,6 +61,7 @@ import {
 } from './Primitives';
 
 export { evaluateBindingDeadline, evaluateBindingExpiry, type BindingExpiryState };
+export { PlatformAuditEventRow };
 
 interface ActiveDeviceBinding {
   binding_code: string;
@@ -76,10 +73,12 @@ export function PlatformDevicesPanel({
   store,
   agentHub,
   remoteDesktop,
+  settingsOpen = true,
 }: {
   store: OsmatProductStore;
   agentHub?: AgentHubGlobalStore;
   remoteDesktop?: RemoteDesktopStore;
+  settingsOpen?: boolean;
 }) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
@@ -147,6 +146,10 @@ export function PlatformDevicesPanel({
     };
   }, [loadDevices]);
 
+  useSettingsReopenRefresh(settingsOpen, () => {
+    void loadDevices();
+  });
+
   useEffect(() => {
     if (!binding) return;
     const { expired, remainingMs } = evaluateBindingDeadline(binding.deadlineMonoMs, nowMonoMs);
@@ -212,9 +215,9 @@ export function PlatformDevicesPanel({
         await revokePlatformDevice(target.device_id);
         const currentHub = agentHubRef.current;
         void currentHub?.refreshSnapshot({ silent: true, forceHello: true });
-        if (!mountedRef.current) return;
         clearRevokedWorkstationState(target.device_id, currentHub, remoteDesktopRef.current);
         storeRef.current.pushToast(isEn ? 'Device revoked' : '设备已撤销');
+        if (!mountedRef.current) return;
         void loadDevices();
       } catch (err) {
         if (!mountedRef.current) return;
@@ -524,90 +527,14 @@ export function PlatformNotificationsPanel({
   );
 }
 
-export function PlatformAuditEventRow({
-  ev,
-  activeScope,
-  isEn,
-  expanded,
-  detailId,
-  onToggle,
-}: {
-  ev: PlatformAuditEvent;
-  activeScope: PlatformAuditScope;
-  isEn: boolean;
-  expanded: boolean;
-  detailId: string;
-  onToggle: () => void;
-}) {
-  const contextItems = buildPlatformAuditContextItems(ev, activeScope, isEn);
-  const metadataEntries = formatPlatformAuditMetadata(ev.metadata);
-  const hasDetails = metadataEntries.length > 0;
-  const hasEventId = typeof ev.event_id === 'string' && ev.event_id.trim().length > 0;
-
-  return (
-    <div className="platform-audit-row">
-      <div className="platform-audit-head">
-        <span className="mono">{ev.action}</span>
-        <span className="platform-audit-time">{formatPlatformShortTime(ev.created_at, isEn)}</span>
-      </div>
-      {contextItems.length > 0 || hasDetails ? (
-        <div className="platform-audit-meta">
-          {contextItems.length > 0 ? (
-            <div className="platform-audit-context">
-              {contextItems.map((item) => (
-                <span key={item.kind} className="platform-audit-context-item">
-                  <span className="platform-audit-context-label">{item.label}</span>
-                  <span className="platform-audit-context-value mono">{item.value}</span>
-                </span>
-              ))}
-            </div>
-          ) : null}
-          {hasDetails ? (
-            <button
-              type="button"
-              className="platform-audit-toggle"
-              aria-expanded={expanded}
-              aria-controls={expanded ? detailId : undefined}
-              onClick={onToggle}
-            >
-              {expanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
-              <span>
-                {isEn
-                  ? (expanded ? 'Hide details' : `Details (${metadataEntries.length})`)
-                  : (expanded ? '收起详情' : `详情 (${metadataEntries.length})`)}
-              </span>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {hasDetails && expanded ? (
-        <dl id={detailId} className="platform-audit-details">
-          {hasEventId ? (
-            <div className="platform-audit-detail-row">
-              <dt className="platform-audit-detail-key mono">event_id</dt>
-              <dd className="platform-audit-detail-val mono">{ev.event_id}</dd>
-            </div>
-          ) : null}
-          {metadataEntries.map((entry) => (
-            <div key={entry.key} className="platform-audit-detail-row">
-              <dt className="platform-audit-detail-key mono">{entry.key}</dt>
-              <dd className={`platform-audit-detail-val mono${entry.redacted ? ' is-redacted' : ''}`}>
-                {entry.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-    </div>
-  );
-}
-
 export function PlatformSystemAuditPanel({
   store,
   resetAppearance,
+  settingsOpen = true,
 }: {
   store: OsmatProductStore;
   resetAppearance: () => Promise<void>;
+  settingsOpen?: boolean;
 }) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -672,6 +599,10 @@ export function PlatformSystemAuditPanel({
       abortRef.current?.abort();
     };
   }, [loadAudit, scope]);
+
+  useSettingsReopenRefresh(settingsOpen, () => {
+    void loadAudit(scope);
+  });
 
   return (
     <div className="settings-pane-stack">

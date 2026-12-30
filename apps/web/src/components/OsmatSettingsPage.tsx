@@ -514,6 +514,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           return (
             <PlatformAccountPanel
               store={store}
+              settingsOpen={isOpen}
               onWorkspaceSwitched={() => {
                 remoteDesktop?.dismissAllOverlays();
                 agentHub?.clearRemoteTarget();
@@ -522,7 +523,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           );
         case 'remote':
         case 'plugins':
-          return <PlatformDevicesPanel store={store} agentHub={agentHub} remoteDesktop={remoteDesktop} />;
+          return <PlatformDevicesPanel store={store} agentHub={agentHub} remoteDesktop={remoteDesktop} settingsOpen={isOpen} />;
         case 'usage':
           return (
             <div className="settings-pane-stack">
@@ -560,7 +561,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             />
           );
         case 'system':
-          return <PlatformSystemAuditPanel store={store} resetAppearance={resetAppearance} />;
+          return <PlatformSystemAuditPanel store={store} resetAppearance={resetAppearance} settingsOpen={isOpen} />;
       }
     }
     switch (activeCategory) {
