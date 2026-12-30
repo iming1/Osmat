@@ -18,7 +18,7 @@ import type { ModelProviderProfile, ModelProviderProfilePatch } from '../state/m
 export type { QueuedFollowUpItem, ModelProviderProfile, ModelProviderProfilePatch };
 
 export type MainPageId = 'chat' | 'terminal' | 'prompts' | 'devices';
-export type RightSidebarTabId = 'host' | 'collab' | 'team' | 'board' | 'review' | 'files' | 'prompts' | 'devices' | 'steps' | 'sidechat' | 'subagents';
+export type RightSidebarTabId = 'host' | 'collab' | 'team' | 'board' | 'review' | 'files' | 'prompts' | 'snippets' | 'devices' | 'steps' | 'sidechat' | 'subagents';
 export type SessionFilterKind = 'all' | 'pinned' | 'archived';
 export type ConnectionRuntimeMode = 'server-hub' | 'android-standalone' | 'browser-local' | 'platform-gateway';
 export type ProductEffortLevel = ReasoningEffort | '';
@@ -215,6 +215,10 @@ export interface BootstrapRefreshResult {
   models: readonly ModelDescriptor[];
 }
 
+export type WorkspaceGitRefreshResult =
+  | { ok: true; workspace: WorkspaceDirectoryEntry }
+  | { ok: false; error: string; aborted: boolean };
+
 export interface OsmatProductStore {
   promptSuggestion?: import('../lib/promptSuggestion').NativePromptSuggestion;
   clearPromptSuggestion?: () => void;
@@ -265,7 +269,7 @@ export interface OsmatProductStore {
   workspaces: WorkspaceDirectoryEntry[];
   selectedWorkspacePath: string;
   selectWorkspacePath: (path: string, signal?: AbortSignal) => Promise<{ ok: boolean; error?: string }>;
-  refreshWorkspaceGit?: (path?: string) => Promise<WorkspaceDirectoryEntry | null>;
+  refreshWorkspaceGit?: (path?: string, signal?: AbortSignal) => Promise<WorkspaceGitRefreshResult>;
   browseWorkspaceDir: (path?: string, signal?: AbortSignal) => Promise<WorkspaceBrowseResult>;
   listWorkspaceTree: (subPath?: string, opts?: { recursive?: boolean; workspacePath?: string; onTruncated?: (truncated: boolean) => void; signal?: AbortSignal; throwOnError?: boolean }) => Promise<WorkspaceTreeFileItem[]>;
   readWorkspaceFile: (relPath: string, signal?: AbortSignal) => Promise<{ ok: boolean; path: string; content: string; truncated: boolean }>;
@@ -277,7 +281,9 @@ export interface OsmatProductStore {
   sessionHistory?: 'loading' | 'failed';
   activeSessionPagination?: import('../state/productSessionPagination').SessionPaginationState | null;
   loadOlderHistory?: (sessionId?: string) => Promise<boolean>;
+  loadFullHistory?: (sessionId?: string) => Promise<PersistentChatSession | null>;
   activeSessionId: string;
+  localNavigationSeq?: number;
   persistedLocalSessionId?: string | null;
   activeSession: PersistentChatSession | null;
   sessionFilter: SessionFilterKind;
@@ -377,7 +383,7 @@ export interface OsmatProductStore {
   ) => Promise<boolean>;
   enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[], documents?: WireDocumentAttachment[]) => void;
   removeQueuedPrompt?: (itemId: string) => void;
-  editQueuedPrompt?: (itemId: string) => void;
+  editQueuedPrompt?: (itemId: string) => boolean | void;
   promoteQueuedPromptToSteer?: (itemId: string) => Promise<void>;
   abortRun: () => Promise<void>;
   pendingApproval: PendingRuntimeApproval | null;
