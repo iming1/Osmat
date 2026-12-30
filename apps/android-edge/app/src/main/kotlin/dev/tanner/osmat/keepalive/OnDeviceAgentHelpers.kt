@@ -489,7 +489,7 @@ internal object OnDeviceAgentHelpers {
         sessionAllowedTools: Set<String>,
     ): ToolApprovalRequirement? {
         val policy = permissionPolicy.trim().lowercase(Locale.US).ifEmpty { "auto" }
-        if (policy == "full" || policy == "bypass") return null
+        if (policy == "full" || policy == "bypass" || policy == "plan") return null
         val cmd = if (toolName == "exec_shell" || toolName == "termux_exec") args["command"].strOrNull().orEmpty() else ""
         val isShizukuShell = toolName == "exec_shell" &&
             args["engine"].strOrNull()?.trim()?.lowercase(Locale.US) == EmbeddedPosixShell.ENGINE_SHIZUKU_SHELL
@@ -554,6 +554,7 @@ internal object OnDeviceAgentHelpers {
             appendLine("phone_screen_observe returns screen evidence. phone_screen_act supports gestures and a fresh screenshot. Payment and credential screens require the owner.")
             appendLine("tool_search exposes installed tools including Termux, skills and PC delegation. context_checkpoint can inspect usage, recall messages or save your summary.")
             appendLine("Mode=$harnessMode, permissions=$permissionPolicy.")
+            OnDeviceToolCatalog.buildPlanModeInstructionBlock(permissionPolicy)?.let { appendLine("\n$it") }
             if (startInstruction.isNotBlank()) appendLine("\n[Owner Instruction]\n${startInstruction.trim()}")
             configStore.readUserMd().trim().takeIf { it.isNotEmpty() }?.let { appendLine("\n[USER.md]\n$it") }
             configStore.readMemoryMd().trim().takeIf { it.isNotEmpty() }?.let { appendLine("\n[MEMORY.md]\n$it") }
