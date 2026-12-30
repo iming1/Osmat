@@ -13,6 +13,7 @@
 - 修复服务端 PDF 追问字节上限校验与流前失败回退元数据遗漏：`ProductRunRegistry.enqueueSteer` 将 `item.documents` 的 `dataBase64.length` 与 UTF-8 `extractedText` 字节数纳入 `MAX_RUN_BODY_BYTES` 队列上限统计（超限时返回 `413 payload_too_large`），同时 `POST /v1/runs/stream` 流前异常回退落盘保留 `attachedDocuments` 与解析后的 `harnessMode`（路由前 `auto` 映射为 `pi-sovereign`），并补充单元与 HTTP 回归测试。
 - 工作区 MCP 配置变更后，原有授权不再有效。跨主目录回归覆盖旧进程回收、单独重新授权及未授权目录重载不干扰已授权进程。
 - 修复本机与远端队列"追加到草稿编辑"绕过附件字节预算及关闭菜单丢焦点的问题：在移除排队项前预校验本机图片（单张 5 MiB / 合计 20 MiB）、本机 PDF（单份 10 MiB / 合计 20 MiB）与远端消息信封（单文件 6 MiB / 合计 10 MiB），超限时保留排队项与当前草稿并弹出本地化提示；补齐本机发送与运行中引导的 PDF 总量前置校验；接受编辑后在桌面端将键盘焦点移至输入框末尾，超限拒绝时恢复焦点到队列菜单按钮。
+- 本机冷开长会话的对话内查找（Find-in-Chat）接入分页状态与完整历史按需加载：在存在未加载的更早消息时显示未加载条数与 "加载完整历史" 按钮（加载中标示 `aria-busy`，失败时保留已渲染消息并展示可无障碍播报的重试提示），在 `0 / 0` 时按回车可触发单次完整历史补载并在加载后自动重索引与定位命中；`loadFullHistory` 在已有内容时改为非破坏式加载，`handleLoadOlderHistory` 改为等待拉取成功后再推进 `windowLimit`。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复多模型并行对比（`POST /v1/runs/compare`）在运行中触发守卫提醒或自动压缩时截断会话历史的问题：`remapAndPersistEntries` 改为仅剥离本轮初始合成 `user` 与前置合成 `system_delta`，保留运行中插入的 `user` 守卫提醒与 `system_delta`，并按完整 `droppedId -> replacementId` 映射重绑 `parentId`、`compaction.firstKeptEntryId` 与 `context_edit.targetEntryId`，确保持久化节点无悬空引用。
