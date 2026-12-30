@@ -79,6 +79,7 @@ export function resolveConversationGroupId(
 
 export interface BuildGroupedSidebarEntriesParams {
   items: readonly Conversation[];
+  pinned?: ReadonlySet<Conversation>;
   groups: readonly SessionGroup[];
   collapsedGroupIds: ReadonlySet<string>;
   getRemoteGroupId: (ref: RemoteArchivableRef) => string | null;
@@ -107,10 +108,13 @@ export function buildGroupedSidebarEntries(
     isEn,
   } = params;
 
-  const hasGroups = groups.length > 0 && !showArchived;
+  const pinned = params.pinned;
+  const leading = pinned?.size ? items.filter(item => pinned.has(item)) : [];
+  const remaining = pinned?.size ? items.filter(item => !pinned.has(item)) : items;
+  const hasGroups = groups.length > 0 && !showArchived && (!leading.length || remaining.length > 0);
   if (!hasGroups) {
     return {
-      entries: batchMode ? [...items] : groupClusterTasks(items),
+      entries: [...leading, ...(batchMode ? remaining : groupClusterTasks(remaining))],
       hasGroups: false,
     };
   }
@@ -123,14 +127,14 @@ export function buildGroupedSidebarEntries(
   for (const g of orderedGroups) buckets.set(g.id, []);
   const ungrouped: Conversation[] = [];
 
-  for (const item of items) {
+  for (const item of remaining) {
     const gid = resolveConversationGroupId(item, validGroupIds, getRemoteGroupId);
     if (gid && buckets.has(gid)) buckets.get(gid)!.push(item);
     else ungrouped.push(item);
   }
 
   const isSearching = searchQuery.trim().length > 0;
-  const entries: SidebarGroupedEntry[] = [];
+  const entries: SidebarGroupedEntry[] = [...leading];
 
   for (let i = 0; i < orderedGroups.length; i += 1) {
     const group = orderedGroups[i]!;

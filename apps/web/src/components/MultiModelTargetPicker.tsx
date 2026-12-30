@@ -4,7 +4,7 @@
  * with `@model:` mentions in the prompt text. Uses viewport-clamped portal positioning.
  * Author: Tanner
  */
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
+import { memo, useId, useMemo, useRef, type MutableRefObject, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ModelDescriptor } from '@osmat/protocol';
 import { parseModelMentionsFromPrompt, stripModelMentionsFromPrompt } from '../lib/composerMentionProviders';
@@ -12,9 +12,8 @@ import { clearSubmittedComposerText } from '../lib/composerSubmitPreflight';
 import { triggerOsmatHaptic } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { writeSessionDraft } from '../utils/experienceContinuity';
-import { getActiveCssZoom } from '../utils/tauriHostBridge';
 import { handleRovingSelectionKeyDown, resolveRovingTabIndex } from '../utils/useAccessibleOverlay';
-import { computeComposerPopoverBounds, useComposerPopoverFocus } from './ComposerModelPopover';
+import { useComposerPopoverStyle, useComposerPopoverFocus } from './ComposerModelPopover';
 import { IconCheck, IconClose, IconLayers } from './Icons';
 import { ModelVendorIcon } from './ModelVendorIcon';
 
@@ -155,13 +154,15 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
   const headingId = `osmat-compare-picker-title-${autoId}`;
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
   const activeSelectedIds = useMemo(() => {
     const validIds = new Set(models.map((m) => m.id));
     return selectedModelIds.filter((id) => validIds.has(id.trim()));
   }, [models, selectedModelIds]);
   const selectedSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
   const isRendered = models.length >= MIN_COMPARE_TARGETS;
+  const popoverStyle = useComposerPopoverStyle({
+    open: open && isRendered, anchorRef: wrapRef, composerCardRef, isMobile, desiredDesktopWidth: 312,
+  });
 
   useComposerPopoverFocus({
     open: open && isRendered,
@@ -170,46 +171,6 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
     triggerRef: wrapRef,
     onEscape: onClose,
   });
-
-  useLayoutEffect(() => {
-    if (!open || typeof window === 'undefined') {
-      setPopoverStyle(null);
-      return;
-    }
-    const update = () => {
-      const triggerRect = wrapRef.current?.getBoundingClientRect() ?? null;
-      const cardRect = composerCardRef.current?.getBoundingClientRect() ?? null;
-      const vv = window.visualViewport;
-      const bounds = computeComposerPopoverBounds({
-        vpW: vv?.width ?? window.innerWidth,
-        vpH: vv?.height ?? window.innerHeight,
-        vpOffsetTop: vv?.offsetTop ?? 0,
-        windowInnerH: window.innerHeight,
-        isMobile,
-        triggerRect,
-        cardRect,
-        desiredDesktopWidth: 312,
-        cssZoom: getActiveCssZoom(),
-      });
-      if (!bounds) return;
-      setPopoverStyle({
-        position: 'fixed',
-        left: bounds.left,
-        right: bounds.right,
-        bottom: bounds.bottom,
-        width: bounds.width,
-        maxHeight: bounds.maxHeight,
-        zIndex: 1300,
-      });
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.visualViewport?.addEventListener('resize', update);
-    return () => {
-      window.removeEventListener('resize', update);
-      window.visualViewport?.removeEventListener('resize', update);
-    };
-  }, [open, isMobile, composerCardRef]);
 
   if (!isRendered) return null;
 

@@ -337,6 +337,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   });
 
   const promptControl = useComposerPromptControl({
+    isMobile,
     snippets: store.settings?.promptSnippets ?? [],
     activeAgentId: activeAutocompleteAgentId,
     isEn,
@@ -350,7 +351,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       setCursorIndex(nextCursor);
     },
     onSendFilledText: (expandedText, alternateSend) => submitComposerText(expandedText, alternateSend, true),
-    onOpenLibrary: () => store.setActivePage('prompts'),
+    onOpenLibrary: () => store.openContextSidebar('snippets'),
     onWillOpenPicker: () => setOpenMenu(null),
     scopeKey: targetScopeKey,
     disabled: collapsed || !stageVisible,
