@@ -93,6 +93,7 @@ import { AgentHubTurnList } from '../src/components/AgentHubTurnList';
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import { evaluateQueuedRetryGuard } from '../src/lib/remoteQueuedRetryGuard';
 import type { OptimisticRemoteAttachment } from '../src/state/agentHubFsm';
+import { useActiveRemoteControl } from '../src/state/activeRemoteControlBridge';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { useRemotePromptQueue, type RemoteQueueEntry } from '../src/state/useRemotePromptQueue';
 
@@ -722,10 +723,17 @@ describe('AgentHubMainStage handleContinueStep & dispatchPayload guards (9 block
       },
     );
     try {
-      const first = ctx.renderStage();
-      expect(first.control?.start).toBeTypeOf('function');
+      const readBridge = () => {
+        const bh = createHarness();
+        const state = runHarness(bh, () => useActiveRemoteControl());
+        unmountHarness(bh);
+        return state;
+      };
+      ctx.renderStage();
+      const bridge = readBridge();
+      expect(bridge?.onAcquire).toBeTypeOf('function');
       // Start acquiring control so control.pending becomes true
-      void first.control!.start('acquire');
+      bridge!.onAcquire();
       const pendingRender = ctx.renderStage();
       expect(pendingRender.control?.pending).toBe(true);
 
