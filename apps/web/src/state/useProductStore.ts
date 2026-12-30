@@ -201,7 +201,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
 
   const {
     selectSessionAbortRef, hydratedSessionLruRef, paginationBySession,
-    loadHistory, loadFullHistory, loadOlderHistory, markSessionHistoryComplete, resetPagination, captureRunPage,
+    loadHistory, loadFullHistory, loadOlderHistory, refreshContextSummary, markSessionHistoryComplete, resetPagination, captureRunPage,
   } = useProductSessionPagination({
     sessionsRef, setSessions, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
     deletedSessionIdsRef, streamingRunRef, getLiveEntries: () => liveEntriesRef.current, setHistory,
@@ -754,7 +754,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap, agents, selectedAgentId, setSelectedAgentId, selectedAssistantId, setSelectedAssistantId,
     workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, localNavigationSeq, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
-    sessionHistory, activeSessionPagination, loadOlderHistory, loadFullHistory,
+    sessionHistory, activeSessionPagination, loadOlderHistory, loadFullHistory, refreshContextSummary,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, assignSessionGroup, deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
@@ -781,7 +781,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl, hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap,
     agents, selectedAgentId, setSelectedAgentId, selectedAssistantId, setSelectedAssistantId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
-    sessions, sessionsUnavailable, activeSessionId, localNavigationSeq, persistedLocalSessionId, activeSession, sessionFilter, history, paginationBySession, loadOlderHistory, loadFullHistory,
+    sessions, sessionsUnavailable, activeSessionId, localNavigationSeq, persistedLocalSessionId, activeSession, sessionFilter, history, paginationBySession, loadOlderHistory, loadFullHistory, refreshContextSummary,
     sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession, assignSessionGroup,
     deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,

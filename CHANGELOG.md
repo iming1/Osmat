@@ -6,6 +6,8 @@
 
 - 同步会话角色、权限策略和检索索引迁移。已标记为 v14 的数据库也会检查角色、指令、权限三列和全文映射表，保留已保存的设置；预览切换角色时不再沿用旧角色的指令。普通会话、对比运行和 Android 回环同时传递角色与生成参数。
 
+- 侧栏可按工作区筛选本机和远端会话，Agent 计数和正文搜索随筛选更新。有未分配会话时，即使只有一个命名工作区也显示筛选。切换列表保留选项和零计数，切换设备或网关时重置。`Ctrl+K` 可按目录名、路径或分支切换工作区。
+- 已绑定与发现会话在构建侧栏时同时保留原始规范化工作区键与显示路径：未标注平台的 Windows UNC 路径保持大小写折叠合并，POSIX 路径的字面反斜杠、尾空格和双斜杠前缀大小写继续独立区分。
 - 修复活跃流式输出期间加载会话尾页时分页状态（`paginationBySession`）缺失的问题：在 `commitLoadedSession` 中识别活跃流合并并按追加实时条目数更新 `totalEntries`（保留非流式本地切换分支时的跳过守卫），并补充回归单测。
 - 统一右侧栏浮层焦点管理与对话框语义（`useOverlayPanelFocus`）：移动端浮层以 `<div role="dialog" aria-modal="true" aria-labelledby="context-tool-title">`、窄屏非模态浮层以 `<div role="dialog" aria-labelledby="context-tool-title">` 渲染，所有标签页（含已迁入右侧抽屉的工作站状态 `host`）在打开、切换标签及关闭时移入/恢复键盘焦点（桌面停靠态保持 `<aside>` 地标不变）；子代理列表进入只读预览及按 Escape/返回退出时按序移交并恢复行按钮焦点。
 - 新增原生输入栏联网搜索三态开关（自动 / 开启 / 关闭）与设置页"聊天 -> 联网搜索"子面板：支持按 `auto | searxng | brave | tavily | duckduckgo` 配置默认搜索引擎、SearXNG 地址（`validateConfigBaseUrl` 校验）、掩码保存与清空 Brave / Tavily API Key 及结果上限（1~12），运行时优先读取持久化设置并按需回退环境变量，未配置所选引擎凭据时明确报错；`POST /v1/runs/stream` 透传 `webSearchMode`，在 `off` 时禁用 `web_search`，`on` 时首轮即提升 `web_search` 至活跃工具面并附带联网提示，AgentHub 远端与平台网关输入框保持不展示该控件。
@@ -88,6 +90,8 @@
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
 - 本机及工作站的进度圈按当前回合的实际操作显示检索、读取、修改、Git、构建、测试、回复等状态。工具输出不再替换原命令，后台任务不抢占前台图标。
 - 侧栏移除常驻的分组加号与批量入口。长按会话或按 `Shift+Space` 进入多选，松手不会误点归档。会话菜单按可用空间上下展开并可滚动，置顶项排在分组前；工作站会话的置顶按连接、账号和工作站在本机保存。
+- 修正线性会话回退后 SQLite 冷读的上下文摘要：普通分页仍返回原始记录，但只统计到活动节点，不再把后续未选中的消息计入用量。新增热读、重开库后的尾页、整页和活动分支对照测试。
+- 修复长会话尾页分页（默认最近 100 条）下 `ComposerContextRing` 严重低报上下文占用的问题：在 `@osmat/protocol` 新增 `SessionContextSummary` 并在 `@osmat/harness` 抽离共享活跃分支摘要计算（`computeActiveBranchContextSummary` / `resolveActiveBranchContextBuckets`），服务端分页 `GET /v1/sessions/:id` 在切片前基于完整活跃分支返回可选 `contextSummary`（同时兼容冷线性 SQLite 路径且不污染 `hotSessions`），Web 分页状态按会话保存并在 `hasMoreOlder` 时叠加新追加消息，无摘要时回退本地计算并修复尾页窗口下 `foldOnly` `tokensAfter` 与窗口前 `firstKeptEntryId` 的遗漏。
 - 修复远程桌面画布（`RemoteDesktopCanvasSurface`）在拖拽中途意外丢失指针捕获（`lostpointercapture`）后未释放已按鼠标键、导致后续左键点击被吞的问题：在 `<canvas>` 绑定 `onLostPointerCapture`，忽略 `touch` 事件并按 `activePointerIdRef` 校验，仅在活跃指针仍有按住按键时调用 `releaseAllInputs()`（无按住按键时仅清空 `activePointerIdRef`），确保正常抬键、取消与指针交接不产生重复 `mouseup`，并补充行为回归测试。
 - 优化远端会话缓存字节统计：追加时核对整个旧前缀的事件引用，只估算新增内容，不重读旧消息体。即使首尾不变，中间事件替换、截断或快照压缩也会重新估算，保证 12 MiB 淘汰预算按实际内容计算。
 - 同步 Windows Gate-4 安全策略清单并加固未知进程身份 fail-closed 拦截：在 `@osmat/protocol` 新增 `Gate4_UnverifiedProcessIdentity` 阶段标识，将 `packages/mobile-bridge/src/windows-guard.ts` 与 Rust `win-driver`（`safety_gate_policy.rs`）统一至同一 24 项凭据库/安全界面黑名单（补齐 `lsass.exe` 与 11 项 Rust 独有条目）和 5 项 SelfSet 二进制清单（补齐 `osmat.exe`、`osmat-runner.exe`、`agenthub-runner.exe`），移除 `/v1/desktop/evaluate` 对空 `targetExe` 的 `chrome.exe` 默认回退，并新增 TS/Rust 策略一致性 Vitest 门禁与路由回归测试。
@@ -157,6 +161,8 @@
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 成功完成但未返回用量的对比目标也计入轮次。全部未上报显示“未提供”，混合上报的会话及工作区 Token 标注“部分”；失败且没有用量的目标不计费。
 - 修复本机用量统计实时更新、多模型对比计费与提示词 Token 口径一致性：在 `ephemeralStores` 为本机用量新增 `useSyncExternalStore` 订阅（`subscribeLocalUsage`、`useSessionRunUsage`、`useLocalUsageAggregate`）并追踪未上报轮次；`compareRunActions` 在 `compare_target_done` 到达时按模型目录解析定价并记入本机用量；`@osmat/protocol` 与服务端 `routes-compare-runtime` 在助手条目可选持久化 `usage` 与 `ttftMs` 供历史对比卡片 `MultiModelCompareGroup` 回显；`SettingsUsagePanel` 与 `ComposerContextRing` 接入响应式订阅，设置页拆分“当前会话”与“工作区累计”内存统计并将 `reported === false` 的轮次诚实显示为 `未提供` / `Unavailable`；统一 `usageCost.ts` 的 `resolveTotalPromptTokens` 在缺省 `totalInputTokens` 时取 `inputTokens` 与 `cacheInputTokens` 的较大值。
+- 修复远程桌面 JPEG 轮询首帧门控（`RemoteDesktopStage.tsx`、`remoteDesktopInput.ts`）：仅在首帧成功解码绘制到画布或经解码校验后缓冲至 `pendingFirstFrameRef` 时才切换连接态并隐藏状态卡；首帧返回 `unchanged: true`、空载荷或损坏 JPEG 时清空 `lastHash`、按首帧失败阈值（`maxErrs = 2`）退避重试，二次成功即平滑恢复，连续失败则停止轮询并在 `.rd-status-card` 展示本地化错误，保留已连接后的 `unchanged` 空闲退避与 H.264 推流路径，并补充回归单测。
+- 侧聊迁入右栏后，桌面沿用父容器高度，移动抽屉和会话菜单的视口宽度及备用高度按 `--osmat-css-zoom` 折算，避免放大后底部输入栏或菜单项被裁切。已有 `--vvh` 时直接使用，不重复折算。
 - 拆分 Web 网关首屏泄漏的静态导入与提前加载分块：在 `App` 右栏首次打开侧聊时加载 `Sidechat`，同一会话关闭再打开保留历史和草稿，切换会话或账号时重置。将远端输入框引用与交接状态抽离至 `remoteComposerDockState.ts` 并保留租户重置清理，在 `vite.config.ts` 隔离 `packages/protocol` 与 `osmat-plugins` 并为 `@osmat/plugins`、`@osmat/harness` 增加轻量浏览器子路径导出，按需动态导入会话导出器与非首屏样式（`diff-viewer-split.css`、`compare-cards.css`、`prompt-library.css`），并拆分 `storeToastMessages.ts` 在网关启动时仅加载当前语言包。
 - 修复远端 AgentHub 草稿同步、失败重试清理与已发图片重载恢复的三处连续性缺陷：`useSharedDraft` 在初始拉取在途输入且远端正文一致时允许对非零缓存版本号快进 `baseRevision`（保持 `isOtherTabDirty` 跨标签页脏写保护），消除误报冲突横幅；抽离 `remoteComposerDraftHandoff.ts` 追踪失败提交的原始草稿与引用 ID 并支持引用格式化匹配，使带引用或斜杠展开的失败消息重试受理后同步清空匹配草稿与已提交引用，同时保留后续新编辑与新引用；统一 `isCommittedRemoteReceiptStatus` 接受 `accepted`/`running`/`succeeded` 回执（不放行 `indeterminate`/`failed`/`rejected`），修复重载后已发图片丢失及兄弟回执状态判定不一致问题。
 - 修复 Web 后台标题探测、远端提示词队列轮询、SSE 流守卫冷却唤醒与切端点解暂停门控：`useRemoteSessionTitles` 与 `useRemotePromptQueue` 共享认证暂停与 429 冷却状态（经 `agentHubPollerGate.ts`），在 401/403 暂停或 429 冷却期间停止发出后台轮询并将 401/403/429（含 `Retry-After`）回传至共享守卫，标题探测失败不缓存空标题且队列写操作绝不自动重试；`createGuardedStreamFetch` 将单次冷却等待改为循环复检认证暂停与外部冷却剩余时间；切端点时不再在 `useLayoutEffect` 提前解暂停，并在 `startAgentHubStreamSync` 增加 `activeEndpointKeyRef` 围栏，避免旧端点游标重开 SSE。
