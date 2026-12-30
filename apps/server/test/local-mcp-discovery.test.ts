@@ -484,6 +484,24 @@ describe('discoverLocalMcpConfigs', () => {
     }
   });
 
+  it.each([{ command: 'node' }, { url: 'https://example.com/mcp' }])('deduplicates %j by normalized timeout', (endpoint) => {
+    const homeDir = makeTempDir('osmat-timeout-');
+    writeJson(join(homeDir, '.cursor', 'mcp.json'), {
+      mcpServers: {
+        fast: { ...endpoint, timeoutMs: 3000 },
+        slow: { ...endpoint, timeoutMs: 60000 },
+        alias: { ...endpoint, timeout: 60000 },
+      },
+    });
+    vi.stubEnv('OSMAT_MCP_CONFIG', join(homeDir, 'mcp.json'));
+    try {
+      const { candidates } = discoverLocalMcpConfigs({ homeDir, env: {} });
+      expect(candidates.map((c) => c.name)).toEqual(['fast', 'slow']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps multi-tenant stdio/http profiles and disabled variants distinct while deduplicating case-insensitive headers and masking secrets', () => {
     const home = makeTempDir('osmat-mt-home-');
     const osmatHome = makeTempDir('osmat-mt-osmat-');

@@ -253,7 +253,7 @@ function normalizeServerEntry(rawName: string, rawVal: unknown): NormalizedServe
       envKeys: env ? Object.keys(env).sort() : [],
       headerKeys: [],
       disabled,
-      fingerprint: `stdio:${command}\0${JSON.stringify(args)}\0${cwd ?? ''}\0${hashCanonicalMap(env, false)}\0${disabled ? '1' : '0'}`,
+      fingerprint: `stdio:${command}\0${JSON.stringify(args)}\0${cwd ?? ''}\0${hashCanonicalMap(env, false)}\0${disabled ? '1' : '0'}\0${rawTimeout ?? ''}`,
     };
   }
 
@@ -277,7 +277,7 @@ function normalizeServerEntry(rawName: string, rawVal: unknown): NormalizedServe
       envKeys: [],
       headerKeys: headers ? Object.keys(headers).sort() : [],
       disabled,
-      fingerprint: `http:${rawUrl}\0${hashCanonicalMap(headers, true)}\0${disabled ? '1' : '0'}`,
+      fingerprint: `http:${rawUrl}\0${hashCanonicalMap(headers, true)}\0${disabled ? '1' : '0'}\0${rawTimeout ?? ''}`,
     };
   }
 
