@@ -22,6 +22,7 @@ import {
   evaluateQueuedRetryGuard,
   resolveQueuedRetryBlockedReasons,
 } from '../lib/remoteQueuedRetryGuard';
+import { editRemoteQueuedPrompt } from '../lib/composerQueueEdit';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
@@ -613,20 +614,20 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       void queue.steer(bufferedPayload.id, session.currentTurnId);
     }
   }, [bufferedPayload, canFlushQueuedNow, queue, session.currentTurnId]);
-  const handleEditQueued = useCallback(async () => {
-    if (!bufferedPayload || editingQueuedRef.current) return;
-    const target = bufferedPayload;
-    const capturedScopeKey = sessionScopeKey;
-    const capturedTarget = { runnerId: session.runnerId, hubSessionId: session.hubSessionId };
-    const capturedDraftScope = draftScope;
-    editingQueuedRef.current = true;
-    try {
-      if (!await queue.remove(target.id)) return;
-      appendQueuedToDraft(target.command.text, target.command.attachments, capturedScopeKey, capturedTarget, capturedDraftScope);
-    } finally {
-      editingQueuedRef.current = false;
-    }
-  }, [appendQueuedToDraft, bufferedPayload, draftScope, queue, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  const handleEditQueued = useCallback(async (): Promise<boolean> => editRemoteQueuedPrompt({
+    session,
+    target: bufferedPayload,
+    editingRef: editingQueuedRef,
+    currentDraft: draftRef.current,
+    quotes: quotesRef.current,
+    existingAttachments: queue.attachments,
+    scopeKey: sessionScopeKey,
+    draftScope,
+    isEn,
+    pushToast,
+    removeQueued: queue.remove,
+    appendQueuedToDraft,
+  }), [appendQueuedToDraft, bufferedPayload, draftScope, isEn, pushToast, queue, session, sessionScopeKey]);
   const handleRetryQueued = useCallback(async () => {
     if (!bufferedPayload || bufferedPayload.state !== 'failed' || retryingQueuedRef.current) return;
     const target = bufferedPayload;
