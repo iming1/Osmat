@@ -529,6 +529,7 @@ export async function handleEmbeddedAgentHubRoute(
           false,
           proxied.retryAfterMs,
           isCurrent,
+          signal,
         );
         if (signal.aborted) return true;
         if (!isCurrent()) return sendAccountChangedUnauthenticated(res, agentHubClient);
