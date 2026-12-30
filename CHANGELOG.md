@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 抽离 `agentHubRunnerSanitize.ts` 清理超过 60 秒冷缓存工作站的 `online`/`controlConnected` 假在线态并在 `useAgentHubStore` 按 `!fromCache && network.online` 守卫 `onlineRunners`；快照解析按 `runner.id` 去重并优先保留在线与已控条目（合并非空工作区标签与候选）；本机执行器卡片在启动、停止、绑定、迁移与接管成功后通过 `onRunnerMutated` 触发带 `osmat_refresh=1` 的全局快照刷新，服务端同步在 `GET /v3/remote/sessions?osmat_refresh=1`（转发上游前剥离该参数）与 `POST /v1/desktop/osmat-runner/migrate-legacy` 失效本机状态缓存。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
