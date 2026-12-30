@@ -279,6 +279,7 @@ export interface OsmatProductStore {
   loadOlderHistory?: (sessionId?: string) => Promise<boolean>;
   refreshContextSummary?: (sessionId?: string) => Promise<boolean>;
   activeSessionId: string;
+  localNavigationSeq?: number;
   persistedLocalSessionId?: string | null;
   activeSession: PersistentChatSession | null;
   sessionFilter: SessionFilterKind;
