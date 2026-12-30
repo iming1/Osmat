@@ -55,6 +55,7 @@ export class ProductRunRegistry {
   private readonly activeRuns = new Map<string, ActiveRunController>();
   private readonly activeRunsBySession = new Map<string, Set<ActiveRunController>>();
   private readonly recentFinished = new Map<string, ActiveRunController>();
+  private expiryTimer?: NodeJS.Timeout;
 
   private removeSessionRunRef(ctrl: ActiveRunController): void {
     const group = this.activeRunsBySession.get(ctrl.sessionId);
@@ -66,7 +67,7 @@ export class ProductRunRegistry {
   private pruneRecentFinished(): void {
     const now = Date.now();
     for (const [id, ctrl] of this.recentFinished) {
-      if (ctrl.finishedAtMs && now - ctrl.finishedAtMs > FINISHED_RUN_TTL_MS) {
+      if (ctrl.finishedAtMs !== undefined && now - ctrl.finishedAtMs > FINISHED_RUN_TTL_MS) {
         this.recentFinished.delete(id);
       }
     }
@@ -74,6 +75,14 @@ export class ProductRunRegistry {
       const oldest = this.recentFinished.keys().next().value;
       if (oldest === undefined) break;
       this.recentFinished.delete(oldest);
+    }
+    const oldestFinish = this.recentFinished.values().next().value?.finishedAtMs;
+    if (!this.expiryTimer && oldestFinish !== undefined) {
+      this.expiryTimer = setTimeout(() => {
+        this.expiryTimer = undefined;
+        this.pruneRecentFinished();
+      }, oldestFinish + FINISHED_RUN_TTL_MS + 1 - now);
+      this.expiryTimer.unref();
     }
   }
 
