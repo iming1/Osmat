@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 断线对账复用已读取的服务端快照和最终错误状态，只在完整历史写回后重置对应会话的分页标记。
 - 拆分分页客户端与时间线渲染回归，共用分支会话数据，分开核验运行后历史补全和加载、重试状态。
 - 横屏抽屉冒烟在独立场景内创建 15 条会话，常规四组视口测试不再负责准备横屏数据。
 - 关闭设置页时校验原触发控件是否仍可聚焦。若已卸载、禁用、隐藏或有 `inert`/`aria-hidden` 祖先，手机回到菜单、返回键或主区域，不自动拉起输入法；桌面优先当前舞台输入框、侧栏设置或展开键。已有其他弹窗接管焦点时不抢焦点。
@@ -284,6 +285,8 @@
 - 修复云端网关故障（`unavailable` / `pending`）期间本机直连（`localDirect`）会话因无游标降级围栏卡在 `running` 的问题：`retainMissingSessions` 额外返回新鲜的 `localDirectSessionKeys` 并经 `applyRetainedSnapshot`、`useAgentHubStore` 与 `stabilizeSessions` 透传至 `reconcileSessionSnapshot`（新增可选 `allowCursorlessDowngrade` 参数），允许非保留的本机直连快照在满足同端客户端时钟围栏时从 `running` 收敛为 `idle` 并清除过期云端 `bindingCursor`，同时保持纯云端与离线保留会话的游标围栏不变，并在网关恢复后重新打标正数 `bindingCursor`。
 - 修复 `AgentHubInsightsPanel` 插件列表的多工作站归属与忙碌态串台问题：以无歧义元组复合键 `pluginBusyKey`（`JSON.stringify([runner_id ?? null, id])`）隔离单个插件切换的忙碌态并避免连字符或 `hub` 哨兵拼接冲突（保持全局防并发锁定与同步态不变），在"全部工作站"视图下为插件卡片补充可换行的工作站标签（单机视图与 Hub 级插件不重复显示），并将 `verifiedLocalRunnerId` 从 `AgentHubRemoteCard`、`SettingsUsagePanel` 与 `OsmatSettingsPage` 三处挂载点透传至 `buildRunnerDeviceLabelMap`，统一中英文本机工作站消歧展示。
 - 修复本地单模型发送、运行中插话（Steer）与排队的 PDF 附件静默丢失问题：新增 `apps/web/src/lib/documentSubmitPreflight.ts`，在原生 PDF 模型下暂存 PDF 后切换至非原生 PDF 模型时，于 `server-hub` 模式自动调用 `POST /v1/documents/extract` 补齐 `extractedText`（并防止并发重复提交），离线或提取失败时弹双语提示并无损保留草稿、引用、图片与 PDF 附件；同步修复 `promoteQueuedPromptToSteer`（空闲回退与活跃运行两条路径）及 `steerActiveRun` 按队列 ID 查找时遗漏 `documents` 的问题，并补充行为回归单元测试。
+- 断流对账以服务端确认的用户消息编号为准，只有对应本轮的答复才允许续发队列；不再借用下一轮或同文兄弟分支的回复。
+- 修复 Web 端 SSE 断连收尾与早 EOF 处理：在 `streamProductRun` 中对 `run_done`/`run_error` 之前且不可续传的干净 EOF 显式抛出未完成流错误，不再静默丢弃请求；抽离纯结构化快照判定模块 `apps/web/src/state/productRunSnapshotCompletion.ts`，使 `reconcileDetachedRunDisconnect` 在 `/v1/runs/active` 为空时先拉取规范会话快照并按树结构（`preRunEntryIds`、`userEntry`、`adoptedUserEntryId`、`activeLeafId` 与 `isError`）核对是否已有新助手回复，确认非错误完成时免弹断连错误提示、记为 `completed`、复用该快照避免重复拉取并继续派发排队追问，同时覆盖 `sendPrompt` 与 `reattachActiveSessionRun`。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
