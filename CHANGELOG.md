@@ -288,6 +288,7 @@
 - 修复本地单模型发送、运行中插话（Steer）与排队的 PDF 附件静默丢失问题：新增 `apps/web/src/lib/documentSubmitPreflight.ts`，在原生 PDF 模型下暂存 PDF 后切换至非原生 PDF 模型时，于 `server-hub` 模式自动调用 `POST /v1/documents/extract` 补齐 `extractedText`（并防止并发重复提交），离线或提取失败时弹双语提示并无损保留草稿、引用、图片与 PDF 附件；同步修复 `promoteQueuedPromptToSteer`（空闲回退与活跃运行两条路径）及 `steerActiveRun` 按队列 ID 查找时遗漏 `documents` 的问题，并补充行为回归单元测试。
 - 断流对账以服务端确认的用户消息编号为准，只有对应本轮的答复才允许续发队列；不再借用下一轮或同文兄弟分支的回复。
 - 修复 Web 端 SSE 断连收尾与早 EOF 处理：在 `streamProductRun` 中对 `run_done`/`run_error` 之前且不可续传的干净 EOF 显式抛出未完成流错误，不再静默丢弃请求；抽离纯结构化快照判定模块 `apps/web/src/state/productRunSnapshotCompletion.ts`，使 `reconcileDetachedRunDisconnect` 在 `/v1/runs/active` 为空时先拉取规范会话快照并按树结构（`preRunEntryIds`、`userEntry`、`adoptedUserEntryId`、`activeLeafId` 与 `isError`）核对是否已有新助手回复，确认非错误完成时免弹断连错误提示、记为 `completed`、复用该快照避免重复拉取并继续派发排队追问，同时覆盖 `sendPrompt` 与 `reattachActiveSessionRun`。
+- 修复本地会话发送消息后立即上翻阅读历史时，服务端 `run_start` 对账 `userEntryId` 将视口强拉回底的问题：在 `ActiveStreamingRun` 为非队列手动提交新增不可变 `submissionToken`（`run_start` 与快照重同步期间保持不变），并在 `OsmatRemoteTimeline` 将其作为 `useOsmatChatViewportStage` 的 `submission` 触发键，保留 `submittedEntryId` 及会话树条目 ID 正常对账，同步补充回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
