@@ -242,6 +242,26 @@ async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, serverFetchGuard, fai
       failures.push('[Phase 2] Settings overlay did not close before opening Magpie telemetry stage.');
     }
 
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, sessionId);
+    const matchingControls = await cdp.eval(sessionId, `(async () => {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await new Promise(requestAnimationFrame);
+        const magpie = document.querySelector('.mp-header-icon-btn');
+        const more = document.querySelector('.session-actions > button');
+        if (!magpie || !more) continue;
+        const dimensions = button => [button, button.querySelector('svg')].flatMap(element => {
+          const rect = element.getBoundingClientRect();
+          return [rect.width, rect.height];
+        });
+        const actual = dimensions(magpie);
+        const expected = dimensions(more);
+        if (actual.every((value, index) => value > 0 && value === expected[index])) return true;
+      }
+      return false;
+    })()`);
+    if (!matchingControls) failures.push('[Phase 2] Magpie and More icons or touch targets differ on mobile');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+
     const phase2Telemetry = await cdp.eval(sessionId, `(async () => {
       const wait = (ms = 100) => new Promise(r => setTimeout(r, ms));
       let headerBtn = null;
