@@ -557,6 +557,17 @@
   border-radius: 0;
   background: transparent;
 }
+:root[data-has-backdrop="true"] .ah-context-strip.is-unified {
+  background: rgba(255, 255, 255, 0.94);
+  padding-inline: 10px;
+  border-radius: 8px;
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+}
+:root[data-has-backdrop="true"][data-theme="dark"] .ah-context-strip.is-unified,
+:root[data-has-backdrop="true"][data-glass-active="true"][data-backdrop-kind="default"][data-ultra-glass="true"]:not([data-theme="dark"]) .ah-context-strip.is-unified {
+  background: rgba(14, 18, 27, 0.90);
+}
 .ah-context-strip.is-unified .ah-strip-action-btn:focus-visible {
   outline-offset: -2px;
 }
@@ -575,15 +586,17 @@
     padding-bottom: 0;
     border-bottom-color: transparent;
   }
-  .ah-context-strip.is-unified {
+  .ah-context-strip.is-unified,
+  :root[data-has-backdrop="true"] .ah-context-strip.is-unified {
     width: 100%;
     padding-inline: calc(var(--chat-inset) + var(--safe-left)) calc(var(--chat-inset) + var(--safe-right));
+    border-radius: 0;
     font-size: 0.75rem;
   }
   .ah-context-strip-meta { font-size: inherit; }
 }
 @media (pointer: coarse) {
-  .ah-context-strip .btn.ah-strip-action-btn, .ah-opt-actions .btn { min-block-size: 40px; }
+  .ah-context-strip .btn.ah-strip-action-btn, .ah-opt-actions .btn { min-block-size: var(--osmat-target-coarse, 44px); }
 }
 
 /* 7. Antigravity Swarm & Subagent Coordination Panel */
