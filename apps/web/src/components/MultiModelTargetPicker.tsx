@@ -4,7 +4,7 @@
  * with `@model:` mentions in the prompt text. Uses viewport-clamped portal positioning.
  * Author: Tanner
  */
-import { memo, useId, useMemo, useRef, type MutableRefObject, type RefObject } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, type MutableRefObject, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ModelDescriptor } from '@osmat/protocol';
 import { parseModelMentionsFromPrompt, stripModelMentionsFromPrompt } from '../lib/composerMentionProviders';
@@ -198,6 +198,11 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
     onEscape: onClose,
   });
 
+  useEffect(() => {
+    if (!open && selectedModelIds.length === 0) return;
+    void import('../styles/compare-cards.css');
+  }, [open, selectedModelIds.length]);
+
   if (!isRendered) return null;
 
   const toggleModel = (modelId: string) => {
@@ -342,6 +347,11 @@ export const MultiModelSelectedBar = memo(function MultiModelSelectedBar({
   onRemove: (modelId: string) => void;
   onClear: () => void;
 }) {
+  useEffect(() => {
+    if (modelIds.length === 0) return;
+    void import('../styles/compare-cards.css');
+  }, [modelIds.length]);
+
   if (modelIds.length === 0) return null;
   const byId = new Map(models.map((m) => [m.id, m]));
   return (

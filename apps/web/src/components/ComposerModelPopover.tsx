@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { isSamplingLockedForModel } from '@osmat/plugins';
+import { isSamplingLockedForModel } from '@osmat/plugins/wire-generation-params';
 import type { ModelStrengthProfile } from '@osmat/protocol';
 import { getModelProviderPreset } from '../constants/modelProviderPresets';
 import { useI18n } from '../i18n/messages';

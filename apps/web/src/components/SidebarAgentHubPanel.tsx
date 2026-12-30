@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import { useI18n } from '../i18n/messages';
 import { buildRunnerDeviceLabelMap } from '../lib/agenthubRunnerLabels';
 import { buildAgentHubSidebarModel, type AgentHubSidebarItem } from '../lib/agenthubSessionTree';
-import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
+import type { SessionExportAction } from '../lib/sessionExport';
 import {
   combineConversations,
   conversationSelectionKey,
@@ -459,13 +459,13 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     const { hub: curHub, product: { pushToast }, isEn: curIsEn } = rowDepsRef.current;
     const activeCtx = curHub.getActiveRemoteExportContext?.();
     const bound = item.boundSession ?? (item.hubSessionId ? curHub.sessions.find(s => s.runnerId === item.runnerId && s.hubSessionId === item.hubSessionId) : undefined);
-    return runRemoteSessionExport(action, {
+    return import('../lib/sessionExport').then(({ runRemoteSessionExport }) => runRemoteSessionExport(action, {
       session: bound ?? null, runnerId: item.runnerId, runnerOnline: item.runnerOnline,
       runners: curHub.runners, sessions: curHub.sessions, verifiedLocalRunnerId: curHub.verifiedLocalRunnerId,
       activeTarget: activeCtx?.activeTarget ?? curHub.activeTarget, activeItems: activeCtx?.activeItems,
       activePlanSteps: activeCtx?.activePlanSteps, streamConnected: curHub.streamConnected,
       pushToast, isEn: curIsEn,
-    });
+    }));
   }, []);
 
   const localActions = useMemo(

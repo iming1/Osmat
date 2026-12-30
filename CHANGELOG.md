@@ -151,6 +151,7 @@
 - 技能持久化前对比已启用技能元数据摘要，未变化（如新建或编辑已禁用的草稿技能）时跳过提示词缓存失效；运行中通过 `skill_manage` 修改技能不再清空其他会话与同级分支的提示词缓存，保留活跃压缩周期的冻结 `MEMORY.md` 快照，新会话与压缩后新周期按最新技能目录编译。
 - 修复未验证本机身份的 `localDirect` 执行器劫持远端会话选择的问题：在 `agentHubNativeHandoff.ts` 新增 `resolveVerifiedLocalRunnerId` 并在 `applyExplicitRemoteSelection` 与 `useAgentHubStore` 预加载过滤中强制校验 `verifiedLocalRunnerId`，使未验证或已降级为仅网关的执行器点击时稳定打开远端会话且不被预加载跳过，同时保留已验证本机直连会话的原生移交与缓存保护。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
+- 拆分 Web 网关首屏泄漏的静态导入与提前加载分块：在 `App` 右栏首次打开侧聊时加载 `Sidechat`，同一会话关闭再打开保留历史和草稿，切换会话或账号时重置。将远端输入框引用与交接状态抽离至 `remoteComposerDockState.ts` 并保留租户重置清理，在 `vite.config.ts` 隔离 `packages/protocol` 与 `osmat-plugins` 并为 `@osmat/plugins`、`@osmat/harness` 增加轻量浏览器子路径导出，按需动态导入会话导出器与非首屏样式（`diff-viewer-split.css`、`compare-cards.css`、`prompt-library.css`），并拆分 `storeToastMessages.ts` 在网关启动时仅加载当前语言包。
 - 修复诊断包和前端错误报告中以连字符结尾的令牌漏脱敏或遗留后缀的问题，保留令牌外的标点。
 - 将诊断文本凭据脱敏管线抽离至零依赖共享模块 `packages/protocol/src/diagnostics-redaction.ts`（由 `@osmat/protocol` 导出 `redactDiagnosticSecrets` 并复用 `REDACTED_SECRET_PLACEHOLDER`），移除 `apps/server/src/diagnostics-bundle.ts` 与 `apps/web/src/components/errorBoundaryDiagnostics.ts` 中的重复正则副本；Web 崩溃诊断报告同步获得 `Cookie`/`Set-Cookie` 多项请求头脱敏与仅限水平空白的无引号键值匹配，并补充协议层与 Web 回归单测。
 - 修复 `LocalOsmatRunnerDirectClient.enrichRemoteRunnerHelloResponse` 在拉取实时快照期间本机执行器完成绑定或切换 `deviceId` 时未复检 `live.runnerId` 导致响应覆写 `runner_id`、混入新旧工作区/候选会话或在云端非 2xx 错误下伪造 `ok: true` 的问题：在 `fetchLiveSnapshot` 返回后复验 `live.runnerId.trim() === cleanRunnerId`，不一致时直接回退未合并的云端响应 `{ status: cloudStatus, body: cloudBody }`，并补充行为回归测试。
