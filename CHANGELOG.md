@@ -5,6 +5,10 @@
 ## [Unreleased]
 
 - 修复 Web Push 通知点击或远端会话深链在当前工作区不可用时静默丢弃的问题：为 `useWebPushDeepLink` 增加可选 `onToast` 回调并接入 `App.tsx` 的 `store.pushToast`，在快照刷新仍无法解析目标会话时弹出单次中英文提示（`toastRemoteDeepLinkUnavailable`），保持冷开 URL 参数清理、防重复刷新与主动切工作区静默行为不变。
+- 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
+- 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
+- 本机及工作站的进度圈按当前回合的实际操作显示检索、读取、修改、Git、构建、测试、回复等状态。工具输出不再替换原命令，后台任务不抢占前台图标。
+- 侧栏移除常驻的分组加号与批量入口。长按会话或按 `Shift+Space` 进入多选，松手不会误点归档。会话菜单按可用空间上下展开并可滚动，置顶项排在分组前；工作站会话的置顶按连接、账号和工作站在本机保存。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
@@ -34,6 +38,7 @@
 - 加固 `@osmat/harness` 协作模式 Git 解析器与 Shell 写范围守卫（`collab-git-parser.ts`、`collab-shell-guard.ts`）：在 `parseGitInvocation` 中将 `--git-dir` / `--git-dir=` 纳入 `cwdOverrideInvalid` 校验，在 `readonly` / `scoped_shared` / `isolated_worktree` 全模式拦截写入型 `git config`（含 Git 2.46+ `set`/`unset`/`edit`/`rename-section`/`remove-section` 与 `-e` 组合短参）及非 `list` 的 `git worktree` 子命令，在 `readonly` / `scoped_shared` 拦截带 refspec 目标或 `--refmap` 的 `git fetch`，并在 `scoped_shared` 与 `inspectCommandMutation` 中对 `git am` 与 `git apply`（除 `--help`/`-h`）采取 fail-closed 拦截，同时保留只读查询与 `isolated_worktree` 槽位内 `git fetch`。
 - 修复桌面与 Web 端提醒提示音与系统横幅静音协同：启动时即绑定首次交互解锁 `AudioContext` 以避免首条提醒丢音（同时保持挂起期间丢弃过期提示音不补播），在静音、免打扰或 Web Audio 已播音时向浏览器 `Notification` 传入 `silent: true` 并向 Windows 原生 Toast 写入 `<audio silent="true"/>`，消除静音漏响与未静音双响。
 - 修复 `parseAnthropicMessagesSse` 在 `message_delta` 携带 `0`（或非正）提示词/缓存 token 计数时覆盖 `message_start` 正数用量的问题：为 `message_delta` 的 `applyUsage` 启用正数保护，保留既有正数 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens` 与 `totalInputTokens` / `cacheInputTokens`（避免纯零 `message_delta` 覆写或发出降级 `usage` 事件），同时继续应用正数更新、`output_tokens` 及省略 `message_start` 用量时的 `reported: true` 标记，并补充回归单元测试。
+- 本机和工作站输入栏都能通过提示词库的"管理"按钮打开已保存的提示词列表，修复了本机跳到技能库、网关跳到变更审查的问题。
 - Android 端保存、读取及公开序列化 AgentHub 网关地址（`/v1/config`、`/v1/agenthub/status` 与超时错误文案）时统一剥离 URL 内嵌凭据，防止回环接口暴露明文凭据并确保已存地址通过 `AgentHubGatewayClient` 校验。
 - 修复 Android 外链移交校验（`OverlayExternalLinkHandoff.isAllowedExternalUrl`）可被变体 IPv4/IPv6 回环与未指定地址字面量绕过的问题：复用 `DovetGuards.canonicalizeHost` 与 `DovetGuards.parseIpv6Words` 并补充纯 Kotlin 数值型 IPv4（1~4 段十进制/八进制/十六进制）解析，无 DNS 阻塞拦截 `127.0.0.0/8`、`0.0.0.0/8`、`::`/`::1` 及内嵌回环或未指定 IPv4 的 `::ffff:0:0/96`、`::/96`、SIIT `::ffff:0:0:0/96` 与畸形冒号/方括号主机，同时保持公网域名、公网 IP 与 `mailto:` 外链放行。
 - 右侧上下文侧栏（`OsmatContextSidebar`）与变更审查面板（`ContextReviewPanel`）复用 `diffAggregationCache.ts`（新增 `aggregateParsedDiffsCached` 与跳过非工具项的 `aggregateSessionDiffsCached`，并为 `extractNativeFallbackToolDiffs` 增加可选缓存参数），在流式文本/思考增量期间保持远端与原生差异数组及未变更文件 `lines` 引用稳定，避免重复克隆与审查面板及 `UnifiedDiffViewer` 无效重渲染。
