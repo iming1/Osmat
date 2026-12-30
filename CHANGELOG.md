@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
 - 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
 - 本机及工作站的进度圈按当前回合的实际操作显示检索、读取、修改、Git、构建、测试、回复等状态。工具输出不再替换原命令，后台任务不抢占前台图标。
