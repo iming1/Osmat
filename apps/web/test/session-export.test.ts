@@ -381,6 +381,18 @@ describe('sessionExport formatting & sanitization', () => {
     }
   });
 
+  it.each(['\r', '\n', '\r\n'])('preserves %j in fenced examples and separates following reasoning', newline => {
+    for (const marker of ['```', '~~~~']) {
+      for (const prefix of ['', '> ', '- ', '> - ']) {
+        const continuation = prefix.replace('- ', '  ');
+        const code = [`${prefix}${marker}xml`, `${continuation}<thinking>Literal</thinking>`, continuation + marker].join(newline);
+        const text = `${code}${newline}<thought>Check</thought>Answer`;
+        const out = formatRemoteSessionExport({ session: makeRemoteSession(), items: [{ id: 'reply', kind: 'assistant', text }] });
+        expect(out.document.transcript[0]).toMatchObject({ content: `${code}${newline}Answer`, thinking: 'Check' });
+      }
+    }
+  });
+
   it.each(['\u2028', '\u2029'])('keeps %j inside a list fence info string', separator => {
     for (const prefix of ['', '> ']) {
       for (const marker of ['```', '~~~~']) {

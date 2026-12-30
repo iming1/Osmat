@@ -319,10 +319,10 @@ function splitExportThinking(text: string) {
     if (paragraph) blocks.push(paragraph.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, protect));
     paragraph = '';
   };
-  for (const line of text.replaceAll('&', '&amp;').split(/(?<=\n)/)) {
+  for (const line of text.replaceAll('&', '&amp;').split(/(?<=\n)|(?<=\r)(?!\n)/)) {
     const prefix = /^(?: {0,3}>[ \t]?)*/.exec(line)![0];
     const quoteDepth = prefix.split('>').length - 1;
-    const body = line.slice(prefix.length).replace(/\r?\n$/, '');
+    const body = line.slice(prefix.length).replace(/(?:\r\n?|\n)$/, '');
     const blank = /^[ \t]*$/.test(body);
     if (fence && (quoteDepth < fence.depth || (!blank && !body.startsWith(' '.repeat(fence.indent))))) fence = undefined;
     if (fence) {
