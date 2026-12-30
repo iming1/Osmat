@@ -10,7 +10,7 @@ import {
   sidebarGroupedEntryKey,
   toggleVisibleBatchSelection,
 } from '../src/lib/sidebarSessionGroups';
-import { conversationSelectionKey } from '../src/lib/conversationList';
+import { conversationSelectionKey, partitionConversationsByTab } from '../src/lib/conversationList';
 
 function makeLocal(id: string, title: string, groupId?: string | null): Conversation {
   const session: PersistentChatSession = {
@@ -79,6 +79,26 @@ const GROUPS: SessionGroup[] = [
 ];
 
 describe('buildGroupedSidebarEntries', () => {
+  it('lifts pinned local and remote sessions above collapsed groups exactly once and excludes archived pins', () => {
+    const local = makeLocal('native', 'Local', 'g_front');
+    if (local.kind === 'local') local.session.pinned = true;
+    const remote = makeRemote('remote', 'Remote');
+    const archived = makeRemote('archived', 'Archived');
+    const normal = makeLocal('normal', 'Normal');
+    const tabs = partitionConversationsByTab([normal, local, remote, archived], item => item === archived, () => true);
+    expect(tabs.pinned).toEqual([local, remote]);
+    expect(tabs.archived).toEqual([archived]);
+    const grouped = buildGroupedSidebarEntries({
+      items: tabs.active,
+      pinned: new Set(tabs.pinned),
+      groups: GROUPS, collapsedGroupIds: new Set(['g_front']),
+      getRemoteGroupId: () => 'g_infra',
+      batchMode: false, searchQuery: '', showArchived: false, isEn: true,
+    });
+    expect(grouped.entries.slice(0, 2)).toEqual([local, remote]);
+    expect(grouped.entries.filter(item => item.kind !== 'group-header')).toEqual([local, remote, normal]);
+  });
+
   it('returns flat list when no groups exist or when viewing Archived tab', () => {
     const items = [makeLocal('s1', 'One', 'g_front'), makeRemote('r1', 'Two')];
     const noGroups = buildGroupedSidebarEntries({

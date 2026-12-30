@@ -5,12 +5,15 @@
  */
 import { getMessages, type OsmatLocale } from '../i18n/messages';
 import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
+import { createBoundedAbort, raceWithAbortSignal } from '../utils/boundedAbort';
 import { OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 import type {
   DesktopOsmatRunnerStatus,
   DesktopRunnerActionOutcome,
   DesktopRunnerIpcResult,
 } from '../utils/tauriHostBridge';
+
+export { createBoundedAbort, raceWithAbortSignal };
 
 export const RUNNER_STATUS_TIMEOUT_MS = 8_000;
 export const RUNNER_ACTION_TIMEOUT_MS = 15_000;
@@ -128,51 +131,6 @@ export function resolveRunnerBindAction(
     return { forceRebind: true, idleLabel: m.ahRunnerRebindIdle, busyLabel: m.ahRunnerRebindBusy };
   }
   return null;
-}
-
-export function createBoundedAbort(timeoutMs: number, parentSignal?: AbortSignal) {
-  const ctrl = new AbortController();
-  let timedOut = false;
-  const onParentAbort = () => ctrl.abort();
-  if (parentSignal) {
-    if (parentSignal.aborted) ctrl.abort();
-    else parentSignal.addEventListener('abort', onParentAbort, { once: true });
-  }
-  const timer = globalThis.setTimeout(() => {
-    timedOut = true;
-    ctrl.abort();
-  }, timeoutMs);
-  return {
-    ctrl,
-    isTimedOut: () => timedOut,
-    cleanup: () => {
-      globalThis.clearTimeout(timer);
-      parentSignal?.removeEventListener('abort', onParentAbort);
-    },
-  };
-}
-
-export function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    void promise.catch(() => undefined);
-    return Promise.reject(new DOMException('Aborted', 'AbortError'));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
 }
 
 export function subscribeWakeRefresh(onResume: () => void): () => void {
