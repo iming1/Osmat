@@ -218,9 +218,18 @@ export class MagpiePluginLifecycleHost {
     lifecycle: MagpiePluginLifecycleStatus;
     config: PublicMagpiePluginConfig;
   } {
+    const isFreshInstall = !this.isInstalled();
+    if (isFreshInstall) {
+      if (this.legacyConfigFile && existsSync(this.legacyConfigFile)) {
+        rmSync(this.legacyConfigFile, { force: true });
+      }
+      this.store = null;
+      this.adapter = null;
+      this.migratedFromLegacy = false;
+    }
     const store = this.ensureStore();
     const targetEnabled = options?.enabled === true;
-    if (options?.enabled !== undefined && store.getRawConfig().enabled !== targetEnabled) {
+    if (isFreshInstall || (options?.enabled !== undefined && store.getRawConfig().enabled !== targetEnabled)) {
       store.updateConfig({ enabled: targetEnabled });
     }
     const effectiveEnabled = store.getRawConfig().enabled;
