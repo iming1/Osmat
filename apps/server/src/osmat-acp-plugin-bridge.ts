@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  buildAcpBridgeHubErrorSnippet,
   buildAcpBridgeSessionFetchSnippet,
   buildAcpBridgeStreamHelpersSnippet,
 } from './acp-bridge-stream-helpers.js';
@@ -158,6 +159,8 @@ function bumpCancelGeneration(sid) {
 
 ${buildAcpBridgeHubDiscoverySnippet()}
 
+${buildAcpBridgeHubErrorSnippet()}
+
 ${buildAcpBridgeExternalCancelSnippet()}
 
 async function hubFetch(path, init = {}, timeoutMs = 4000) {
@@ -278,12 +281,7 @@ async function registerSessionWorkspace(cwd) {
   }, 3000);
   const data = await r.json().catch(() => null);
   if (!r.ok || !data?.ok) {
-    const msg = typeof data?.message === 'string' && data.message.trim()
-      ? data.message.trim()
-      : typeof data?.error === 'string' && data.error.trim()
-        ? data.error.trim()
-        : 'Failed to register workspace (HTTP ' + r.status + ')';
-    return { ok: false, message: msg };
+    return { ok: false, message: formatHubError(data, r.status, 'Failed to register workspace') };
   }
   const resolvedPath = typeof data?.workspace?.path === 'string' && data.workspace.path.trim()
     ? data.workspace.path.trim()
@@ -368,16 +366,17 @@ async function handleRequest(req) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: 'Osmat 对话', ...(workspacePath ? { workspacePath } : {}), ...(modelId ? { modelId } : {}), agentId: 'osmat' }),
     }, 5000);
-    const data = r.ok ? await r.json().catch(() => null) : null;
+    if (!r.ok) { sendErr(id, -32000, await readHubErrorMessage(r, 'Failed to create Osmat session')); return; }
+    const data = await r.json().catch(() => null);
     const sid = data?.session?.sessionId;
-    if (!sid) { sendErr(id, -32000, 'Failed to create Osmat session'); return; }
+    if (!sid) { sendErr(id, -32000, formatHubError(data, r.status, 'Failed to create Osmat session')); return; }
     sendRes(id, { sessionId: addPrefix(sid), cwd: workspacePath || '', model: data?.session?.modelId || modelId || '' });
     return;
   }
   if (method === 'session/load') {
     const sid = stripPrefix(params.sessionId || params.session_id || '');
     if (!sid) { sendErr(id, -32602, 'sessionId is required'); return; }
-    const fetched = await fetchHubActiveSession(sid, 4000);
+    const fetched = await fetchHubActiveSession(sid, 4000, 'Failed to load Osmat session');
     if (!fetched.ok) { sendErr(id, fetched.code, fetched.message); return; }
     const s = fetched.session;
     const entries = Array.isArray(s.entries) ? s.entries : [];
@@ -483,7 +482,8 @@ async function handleRequest(req) {
         sendRes(id, { stopReason: 'cancelled', sessionId: addPrefix(sid) });
         return;
       }
-      if (!r.ok || !r.body) { sendErr(id, -32000, 'Osmat stream failed (HTTP ' + r.status + ')'); return; }
+      if (!r.ok) { sendErr(id, -32000, await readHubErrorMessage(r, 'Osmat stream failed')); return; }
+      if (!r.body) { sendErr(id, -32000, 'Osmat stream failed (HTTP ' + r.status + ')'); return; }
       const decoder = new TextDecoder();
       let buf = '';
       let evName = '';
