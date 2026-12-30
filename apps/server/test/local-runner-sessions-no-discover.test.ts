@@ -272,9 +272,9 @@ describe('fast status+snapshot sessions polling (no /api/discover)', () => {
 
     const abortA = new AbortController();
     const abortB = new AbortController();
-    const callA = client.enrichRemoteSessionsResponse(200, { ok: true, runners: [], sessions: [] }, false, undefined, abortA.signal);
+    const callA = client.enrichRemoteSessionsResponse(200, { ok: true, runners: [], sessions: [] }, false, undefined, undefined, abortA.signal);
     await started;
-    const callB = client.enrichRemoteSessionsResponse(200, { ok: true, runners: [], sessions: [] }, false, undefined, abortB.signal);
+    const callB = client.enrichRemoteSessionsResponse(200, { ok: true, runners: [], sessions: [] }, false, undefined, undefined, abortB.signal);
 
     abortA.abort();
     const resA = await callA;

@@ -7,26 +7,14 @@
 import type { DesktopRunnerStatus } from './agenthub-runner-sidecar.js';
 import {
   asObj,
-  buildGatewayDegradationMeta,
-  buildLocalDirectDiscovery,
-  buildLocalSessionEnvelope,
-  buildWorkspacePathToIdMap,
   localWorkspaces,
-  mergeDedupedRemoteSessions,
-  mergeLocalRunnerHelloCapabilities,
-  mergeRunnerWorkspaces,
-  projectLocalRunnerCapabilities,
-  sanitizeCloudWorkspaceLabels,
   unwrapDaemonResult,
 } from './local-runner-merge.js';
-import { mergeModelCatalogs, normalizeModelsPayload } from './local-runner-models.js';
+import { normalizeModelsPayload } from './local-runner-models.js';
 import {
   detectBindingHostGenerationMismatch,
-  isLocalBindingTurnActive,
   LOCAL_UNBOUND_RUNNER_ID,
-  type LocalDirectHttpResult,
 } from './local-runner-protocol.js';
-import { buildRunnerHostGenerationMap } from './local-runner-session-dedup.js';
 
 export const LOCAL_SNAPSHOT_TTL_MS = 2_000;
 
@@ -113,6 +101,11 @@ export async function raceWithAbortSignal<T>(
   } finally {
     if (onAbort) signal.removeEventListener('abort', onAbort);
   }
+}
+
+export async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  const res = await raceWithAbortSignal(promise, signal);
+  return res === ABORT_RACE_SIGNAL ? null : res;
 }
 
 export function buildLocalRunnerIdentity(
@@ -416,7 +409,7 @@ async function reconcileStatusSnapshotCore<T extends LocalRunnerLightSnapshot>(p
     detectBindingHostGenerationMismatch(retryParsed.hostGeneration, retryParsed.sessions);
   if (retryDrifted || retryMismatch) {
     const sessions = filterOnPersistentMismatch
-      ? filterBindingsMatchingHostGeneration(refreshed.hostGeneration, retryParsed.sessions)
+      ? filterBindingsMatchingHostGeneration(retryParsed.hostGeneration, retryParsed.sessions)
       : retryParsed.sessions;
     return { snapshot: { ...retryParsed, sessions }, stable: false };
   }
@@ -570,223 +563,13 @@ export async function reconcileLocalLiveCatalogMismatch(params: {
   };
 }
 
-export function syncCachedCloudWorkspaceLabels(
-  cache: Map<string, string>,
-  cloudWorkspaces: unknown,
-  cloudLabels?: Record<string, string> | null,
-): Record<string, string> | null {
-  if (Array.isArray(cloudWorkspaces)) {
-    const activeIds = new Set<string>();
-    for (const item of cloudWorkspaces) {
-      if (typeof item !== 'string') continue;
-      const ws = item.trim();
-      if (ws) activeIds.add(ws);
-    }
-    for (const [pathKey, wsId] of cache.entries()) {
-      if (!activeIds.has(wsId)) cache.delete(pathKey);
-    }
-  }
-  const sanitized = sanitizeCloudWorkspaceLabels(cloudWorkspaces, cloudLabels);
-  for (const [pathKey, wsId] of buildWorkspacePathToIdMap(sanitized)) {
-    cache.set(pathKey, wsId);
-  }
-  return sanitized;
-}
-
-export function upsertLocalRunnerEntry(params: {
-  baseRunners: Array<Record<string, unknown>>;
-  live: LocalRunnerLightSnapshot;
-  local?: LocalRunnerWorkspaceMeta;
-  fresh?: LocalRunnerLiveSnapshot;
-}): { prevCloudLabels: Record<string, string> | null; prevCloudWorkspaces: string[] | null } {
-  const { baseRunners, live, local, fresh } = params;
-  const existingRunnerIdx = baseRunners.findIndex((r) => String(r.runner_id ?? r.id ?? '') === live.runnerId);
-  const localCaps = projectLocalRunnerCapabilities(local?.codexTurnSteer);
-  if (existingRunnerIdx >= 0) {
-    const prev = baseRunners[existingRunnerIdx]!;
-    const prevHello = asObj(prev.hello);
-    const prevCloudWorkspaces = Array.isArray(prevHello?.workspaces)
-      ? prevHello.workspaces.filter((w): w is string => typeof w === 'string')
-      : null;
-    const prevLabels = asObj(prevHello?.workspace_labels) as Record<string, string> | null;
-    const prevCloudLabels = sanitizeCloudWorkspaceLabels(prevCloudWorkspaces, prevLabels);
-    const mergedWs = local
-      ? mergeRunnerWorkspaces(prevHello?.workspaces, prevCloudLabels, local.workspaces, local.workspaceLabels)
-      : null;
-    baseRunners[existingRunnerIdx] = {
-      ...prev,
-      online: true,
-      local_direct: true,
-      ...localCaps,
-      host_generation: live.hostGeneration,
-      device_name: prev.device_name ?? live.deviceName,
-      hello: {
-        ...mergeLocalRunnerHelloCapabilities(prevHello, local?.codexTurnSteer),
-        host_generation: live.hostGeneration,
-        pending_approvals: live.pendingApprovals,
-        pending_questions: live.pendingQuestions,
-        ...(mergedWs ? { workspaces: mergedWs.workspaces, workspace_labels: mergedWs.workspaceLabels } : {}),
-        ...(local?.availableAgents?.length ? { available_agents: local.availableAgents } : {}),
-      },
-    };
-    return { prevCloudLabels, prevCloudWorkspaces };
-  }
-
-  baseRunners.unshift({
-    runner_id: live.runnerId,
-    online: true,
-    local_direct: true,
-    host_generation: live.hostGeneration,
-    device_name: live.deviceName,
-    ...localCaps,
-    hello: {
-      host_generation: live.hostGeneration,
-      device_name: live.deviceName,
-      workspaces: local?.workspaces,
-      workspace_labels: local?.workspaceLabels,
-      available_agents: local?.availableAgents,
-      pending_approvals: live.pendingApprovals,
-      pending_questions: live.pendingQuestions,
-      ...(fresh?.candidates ? { discovery: { candidates: fresh.candidates, has_more: fresh.discoveryPartial } } : {}),
-    },
-  });
-  return { prevCloudLabels: null, prevCloudWorkspaces: null };
-}
-
-export function buildEnrichedRemoteSessionsResponse(params: {
-  cloudStatus: number;
-  cloudBody: Record<string, unknown>;
-  mode: boolean | 'live' | 'catalog';
-  cloudRetryAfterMs?: number;
-  baseRunners: Array<Record<string, unknown>>;
-  live: LocalRunnerLightSnapshot;
-  local?: LocalRunnerWorkspaceMeta;
-  fresh?: LocalRunnerLiveSnapshot;
-  cachedPathToWsId: Map<string, string>;
-}): { status: number; body: Record<string, unknown> } {
-  const { cloudStatus, cloudBody, mode, cloudRetryAfterMs, baseRunners, live, local, fresh, cachedPathToWsId } = params;
-  const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
-  const baseSessions = cloudOk && Array.isArray(cloudBody.sessions)
-    ? (cloudBody.sessions as Array<Record<string, unknown>>).map((session) => ({
-        ...session,
-        gateway_history: session.runner_id === live.runnerId,
-      }))
-    : [];
-  const { prevCloudLabels, prevCloudWorkspaces } = upsertLocalRunnerEntry({ baseRunners, live, local, fresh });
-  if (prevCloudWorkspaces !== null) {
-    syncCachedCloudWorkspaceLabels(cachedPathToWsId, prevCloudWorkspaces, prevCloudLabels);
-  }
-  const pathToWsId = new Map([...buildWorkspacePathToIdMap(local?.workspaceLabels), ...cachedPathToWsId]);
-  // Sidebar deduplication can hide a busy binding behind an idle preview of the same thread.
-  const runnerHostGenerations = buildRunnerHostGenerationMap(baseRunners);
-  const sessions = fresh
-    ? fresh.sessions.map((binding) =>
-        buildLocalSessionEnvelope(fresh.runnerId, fresh.hostGeneration, binding, pathToWsId),
-      )
-    : mergeDedupedRemoteSessions(baseSessions, live.runnerId, live.hostGeneration, live.sessions, pathToWsId, runnerHostGenerations);
-  const localOnly = mode === true || mode === 'live';
-  const gatewayMeta = buildGatewayDegradationMeta(cloudStatus, cloudBody, localOnly, cloudRetryAfterMs);
-  const cloudCursor = cloudOk && typeof cloudBody.cursor === 'number' ? cloudBody.cursor : 0;
-  const localCursor = Number.isSafeInteger(live.cursor) && live.cursor >= 0 ? live.cursor : 0;
-  return {
-    status: 200,
-    body: {
-      ...(cloudOk ? cloudBody : {}),
-      ok: true,
-      local_direct: true,
-      local_cursor: localCursor,
-      ...(gatewayMeta ?? { cursor: cloudCursor }),
-      runners: baseRunners,
-      sessions,
-    },
-  };
-}
-
-export function buildLocalConversationSnapshotResponse(params: {
-  localId: string;
-  cleanHub: string;
-  matchedBinding: Record<string, unknown> | null;
-  liveCursor: number;
-  items: unknown[];
-}): LocalDirectHttpResult {
-  const { localId, cleanHub, matchedBinding, liveCursor, items } = params;
-  const snapshotCursor = isLocalBindingTurnActive(matchedBinding) ? 0 : liveCursor;
-  const snapshotEnvelope = {
-    cursor: snapshotCursor,
-    runner_id: localId,
-    payload: {
-      type: 'event',
-      event: {
-        kind: 'history/snapshot',
-        hub_session_id: cleanHub,
-        ...(matchedBinding ? { binding: matchedBinding } : {}),
-        raw: { params: { items } },
-      },
-    },
-  };
-  return {
-    handled: true,
-    status: 200,
-    body: {
-      ok: true,
-      local_direct: true,
-      events: [snapshotEnvelope],
-      cursor: snapshotCursor,
-      server_cursor: snapshotCursor,
-      has_more: false,
-    },
-  };
-}
-
-export function buildEnrichedRunnerHelloResponse(params: {
-  cloudStatus: number;
-  cloudBody: Record<string, unknown>;
-  cloudHello: Record<string, unknown>;
-  cloudDiscovery: Record<string, unknown> | null;
-  live: LocalRunnerLiveSnapshot;
-  mergedWorkspaces: string[];
-  mergedLabels: Record<string, string>;
-  mergedCandidates: Array<Record<string, unknown>> | undefined;
-  osmatModels: Array<Record<string, unknown>>;
-  localOnly: boolean;
-  cloudRetryAfterMs?: number;
-}): { status: number; body: Record<string, unknown> } {
-  const {
-    cloudStatus, cloudBody, cloudHello, cloudDiscovery, live,
-    mergedWorkspaces, mergedLabels, mergedCandidates, osmatModels, localOnly, cloudRetryAfterMs,
-  } = params;
-  const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
-  const cloudAgents = Array.isArray(cloudHello.available_agents)
-    ? cloudHello.available_agents.map((a) => asObj(a)).filter((a): a is Record<string, unknown> => Boolean(a))
-    : [];
-  const availableAgents = live.availableAgents.length ? [...live.availableAgents] : cloudAgents;
-  if (!availableAgents.some((a) => String(a.id ?? '').toLowerCase() === 'osmat')) {
-    availableAgents.push({ id: 'osmat', label: 'Osmat', kind: 'plugin', available: true, launchable: true });
-  }
-  const mergedModels = mergeModelCatalogs(normalizeModelsPayload(cloudHello.models), live.models, osmatModels);
-  const gatewayMeta = buildGatewayDegradationMeta(cloudStatus, cloudBody, localOnly, cloudRetryAfterMs);
-  return {
-    status: 200,
-    body: {
-      ...(cloudOk ? cloudBody : {}),
-      ok: true,
-      local_direct: true,
-      ...(gatewayMeta ?? {}),
-      runner_id: live.runnerId,
-      online: true,
-      ...projectLocalRunnerCapabilities(live.codexTurnSteer),
-      hello: {
-        ...mergeLocalRunnerHelloCapabilities(cloudHello, live.codexTurnSteer),
-        host_generation: live.hostGeneration,
-        device_name: typeof cloudHello.device_name === 'string' && cloudHello.device_name ? cloudHello.device_name : live.deviceName,
-        workspaces: mergedWorkspaces,
-        workspace_labels: mergedLabels,
-        available_agents: availableAgents,
-        ...(mergedModels ? { models: mergedModels } : {}),
-        pending_approvals: live.pendingApprovals,
-        pending_questions: live.pendingQuestions,
-        discovery: buildLocalDirectDiscovery(cloudDiscovery, live, mergedCandidates),
-      },
-    },
-  };
-}
+export {
+  accountSwitchedEnrichmentResult,
+  buildEnrichedRemoteSessionsResponse,
+  buildEnrichedRunnerHelloResponse,
+  buildLocalConversationSnapshotResponse,
+  resolveConversationHintFromLight,
+  resolveConversationHintFromLive,
+  syncCachedCloudWorkspaceLabels,
+  upsertLocalRunnerEntry,
+} from './local-runner-enrichment.js';
