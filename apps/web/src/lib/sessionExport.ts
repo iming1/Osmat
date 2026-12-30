@@ -333,12 +333,13 @@ function splitExportThinking(text: string) {
       blocks.push(protect(line));
       continue;
     }
-    if (depth !== quoteDepth) flush();
-    depth = quoteDepth;
+    const standalone = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*)$)/.test(body);
+    if (quoteDepth > depth || standalone || /^ {0,3}(?:[-+*]|0{0,8}1[.)])[ \t]+[^ \t]/.test(body)) flush();
+    if (!paragraph) depth = quoteDepth;
     const opening = /^( {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})? {0,3}(`{3,}|~{3,})(.*)$/s.exec(body);
     if (opening && (opening[2]![0] === '~' || !opening[3]!.includes('`'))) {
       flush();
-      fence = { marker: opening[2]!, depth, indent: opening[1]?.length ?? 0 };
+      fence = { marker: opening[2]!, depth: quoteDepth, indent: opening[1]?.length ?? 0 };
       blocks.push(protect(line));
     } else if (blank) {
       flush();
@@ -347,6 +348,7 @@ function splitExportThinking(text: string) {
       blocks.push(protect(line));
     } else {
       paragraph += line;
+      if (standalone) flush();
     }
   }
   flush();
