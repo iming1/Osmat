@@ -151,15 +151,50 @@ function advanceMathCursor(
   return { pos: lineEnd, unmatched: 0 };
 }
 
+export type MathSuffixMemo = Map<number, number>;
+
+function countSuffixUnmatched(
+  text: string,
+  start: number,
+  lineEnd: number,
+  memo: MathSuffixMemo,
+): number {
+  const cached = memo.get(start);
+  if (cached !== undefined) return cached;
+
+  const trail: Array<{ pos: number; delta: number }> = [];
+  let pos = start;
+  let total = 0;
+
+  while (pos < lineEnd) {
+    const hit = memo.get(pos);
+    if (hit !== undefined) {
+      total = hit;
+      break;
+    }
+    const next = advanceMathCursor(text, pos, lineEnd);
+    trail.push({ pos, delta: next.unmatched });
+    pos = next.pos;
+  }
+
+  for (let i = trail.length - 1; i >= 0; i -= 1) {
+    total += trail[i]!.delta;
+    memo.set(trail[i]!.pos, total);
+  }
+  return total;
+}
+
 /**
  * Returns true when a digit-space single-dollar match (`$5 ... $`) would steal the opening `$`
  * of a subsequent paired inline math span (e.g. `A $5 B2B plan; formula ($x$).`), while
  * preserving real digit-starting formulas (e.g. `$2 x + 1$`, `$2 x-1$`, `$2 x + 1$,$3 a = 6$`).
+ * Uses iterative memoized suffix pairing so arbitrarily long lines stay exact in O(N) time.
  */
 export function isCurrencyStealingSubsequentMath(
   text: string,
   matchEnd: number,
   raw: string,
+  memo?: MathSuffixMemo,
 ): boolean {
   if (raw.startsWith('$$') || !DIGIT_SPACE_MATH_PREFIX_RE.test(raw)) {
     return false;
@@ -178,21 +213,10 @@ export function isCurrencyStealingSubsequentMath(
     return false;
   }
 
-  let p1 = INLINE_MATH_SPAN_STICKY_RE.lastIndex;
-  let p2 = closeDollarIdx + 1;
-  let u1 = 0;
-  let u2 = 0;
-  for (let step = 0; step < 32 && p1 !== p2 && (p1 < lineEnd || p2 < lineEnd); step += 1) {
-    if (p1 < p2) {
-      const next = advanceMathCursor(text, p1, lineEnd);
-      p1 = next.pos;
-      u1 += next.unmatched;
-    } else {
-      const next = advanceMathCursor(text, p2, lineEnd);
-      p2 = next.pos;
-      u2 += next.unmatched;
-    }
-  }
+  const stolenEnd = INLINE_MATH_SPAN_STICKY_RE.lastIndex;
+  const cache = memo ?? new Map<number, number>();
+  const u1 = countSuffixUnmatched(text, stolenEnd, lineEnd, cache);
+  const u2 = countSuffixUnmatched(text, closeDollarIdx + 1, lineEnd, cache);
   return u1 < u2;
 }
 
@@ -217,11 +241,21 @@ export function splitInlineMathSegments(
 ): Array<{ type: 'text' | 'math'; value: string }> | null {
   if (!text.includes('$')) return null;
   const segments: Array<{ type: 'text' | 'math'; value: string }> = [];
+  let mathSuffixMemo: MathSuffixMemo | undefined;
   INLINE_MATH_RE.lastIndex = 0;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_MATH_RE.exec(text)) !== null) {
-    if (isCurrencyStealingSubsequentMath(text, INLINE_MATH_RE.lastIndex, match[0])) {
+    if (
+      match[0].startsWith('$') &&
+      !match[0].startsWith('$$') &&
+      isCurrencyStealingSubsequentMath(
+        text,
+        INLINE_MATH_RE.lastIndex,
+        match[0],
+        (mathSuffixMemo ??= new Map()),
+      )
+    ) {
       INLINE_MATH_RE.lastIndex = match.index + 1;
       continue;
     }

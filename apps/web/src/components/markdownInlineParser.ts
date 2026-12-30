@@ -19,6 +19,7 @@ import {
   INLINE_MATH_SPAN_SOURCE,
   INLINE_MATH_TOKEN_SOURCE,
   isCurrencyStealingSubsequentMath,
+  type MathSuffixMemo,
 } from './MarkdownMath';
 
 const BARE_URL_CJK_STOP =
@@ -223,6 +224,7 @@ export function scanInlineMarkdown(
 
   let lastIndex = 0;
   const italicMathState = { noClosingDollarBefore: -1 };
+  let mathSuffixMemo: MathSuffixMemo | undefined;
   const regex = INLINE_TOKEN_POOL[depth]!;
   regex.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -231,9 +233,15 @@ export function scanInlineMarkdown(
     const raw = match[0];
     if (
       raw.startsWith('$') &&
+      !raw.startsWith('$$') &&
       raw.endsWith('$') &&
       raw.length >= 3 &&
-      isCurrencyStealingSubsequentMath(text, regex.lastIndex, raw)
+      isCurrencyStealingSubsequentMath(
+        text,
+        regex.lastIndex,
+        raw,
+        (mathSuffixMemo ??= new Map()),
+      )
     ) {
       regex.lastIndex = match.index + 1;
       continue;
