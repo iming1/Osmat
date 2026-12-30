@@ -94,7 +94,7 @@ pub(crate) fn request_app_quit(app: &AppHandle) {
         power_wake::unregister_system_power_listener();
         stop_managed_runner();
         stop_managed_hub_child();
-        power_wake::notify_watchdog_wake();
+        power_wake::notify_all_watchdogs_wake();
         QUIT_CLEANUP_DONE.store(true, Ordering::SeqCst);
         handle.exit(0);
     });
@@ -749,7 +749,7 @@ pub fn run_desktop_host() {
                     power_wake::unregister_system_power_listener();
                     stop_managed_runner();
                     stop_managed_hub_child();
-                    power_wake::notify_watchdog_wake();
+                    power_wake::notify_all_watchdogs_wake();
                     QUIT_CLEANUP_DONE.store(true, Ordering::SeqCst);
                 }
                 window_lifecycle::ExitRequestedAction::AllowExit => {
@@ -765,7 +765,7 @@ pub fn run_desktop_host() {
             if !QUIT_CLEANUP_STARTED.swap(true, Ordering::SeqCst) {
                 stop_managed_runner();
                 stop_managed_hub_child();
-                power_wake::notify_watchdog_wake();
+                power_wake::notify_all_watchdogs_wake();
                 QUIT_CLEANUP_DONE.store(true, Ordering::SeqCst);
             }
         }

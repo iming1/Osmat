@@ -3,6 +3,53 @@
 
 use super::*;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LegacyTakeoverPrepError {
+    Precondition(&'static str, String),
+    Lifecycle(StartupCommitOutcome),
+}
+
+/// Validates shutdown, legacy takeover preconditions, and `op_gen` right before terminating
+/// legacy processes, then clears any stale `RUNNER_STOP_REQUESTED` flag from an earlier stop.
+pub(super) fn prepare_legacy_takeover(
+    live: &osmat_runner::LocalRunnerLiveProbe,
+    op_gen: u64,
+    shutting_down: &AtomicBool,
+    stop_requested: &AtomicBool,
+    lifecycle_gen: &AtomicU64,
+) -> Result<Vec<osmat_runner::DetectedRunnerProcess>, LegacyTakeoverPrepError> {
+    if shutting_down.load(Ordering::SeqCst) {
+        return Err(LegacyTakeoverPrepError::Lifecycle(
+            StartupCommitOutcome::ShuttingDown,
+        ));
+    }
+    let legacy_procs = validate_legacy_takeover_preconditions(live)
+        .map_err(|(code, msg)| LegacyTakeoverPrepError::Precondition(code, msg))?;
+    if shutting_down.load(Ordering::SeqCst) {
+        return Err(LegacyTakeoverPrepError::Lifecycle(
+            StartupCommitOutcome::ShuttingDown,
+        ));
+    }
+    if lifecycle_gen.load(Ordering::SeqCst) != op_gen {
+        return Err(LegacyTakeoverPrepError::Lifecycle(
+            StartupCommitOutcome::Superseded,
+        ));
+    }
+    stop_requested.store(false, Ordering::SeqCst);
+    if shutting_down.load(Ordering::SeqCst) {
+        stop_requested.store(true, Ordering::SeqCst);
+        return Err(LegacyTakeoverPrepError::Lifecycle(
+            StartupCommitOutcome::ShuttingDown,
+        ));
+    }
+    if lifecycle_gen.load(Ordering::SeqCst) != op_gen {
+        return Err(LegacyTakeoverPrepError::Lifecycle(
+            StartupCommitOutcome::Superseded,
+        ));
+    }
+    Ok(legacy_procs)
+}
+
 /// Safely cuts over this machine from an external standalone `agenthub-runner.exe` to
 /// Osmat-managed `osmat-runner.exe` using the unified `~/.Osmat/runner/` store.
 pub fn takeover_legacy_runner(disable_legacy_autostart: bool) -> RunnerActionOutcome {
@@ -10,7 +57,7 @@ pub fn takeover_legacy_runner(disable_legacy_autostart: bool) -> RunnerActionOut
         return outcome;
     }
     WATCHDOG_RESET_GEN.fetch_add(1, Ordering::SeqCst);
-    notify_watchdog_wake();
+    notify_runner_watchdog_wake();
     let _guard = runner_op_lock().lock().unwrap_or_else(|e| e.into_inner());
     let op_gen = RUNNER_LIFECYCLE_GEN.load(Ordering::SeqCst);
     if let Some(outcome) = check_shutdown_guard(&APP_SHUTTING_DOWN) {
@@ -38,12 +85,26 @@ pub fn takeover_legacy_runner(disable_legacy_autostart: bool) -> RunnerActionOut
     let osmat_dir = osmat_runner_home_dir();
     let legacy_dir = legacy_agenthub_home_dir();
     let live = probe_local_runner_live(port, &osmat_dir, &legacy_dir);
-    if let Some(outcome) = check_shutdown_guard(&APP_SHUTTING_DOWN) {
-        return outcome;
-    }
-    let legacy_procs = match validate_legacy_takeover_preconditions(&live) {
+    let legacy_procs = match prepare_legacy_takeover(
+        &live,
+        op_gen,
+        &APP_SHUTTING_DOWN,
+        &RUNNER_STOP_REQUESTED,
+        &RUNNER_LIFECYCLE_GEN,
+    ) {
         Ok(procs) => procs,
-        Err((code, msg)) => return runner_err_refresh(code, msg),
+        Err(LegacyTakeoverPrepError::Precondition(code, msg)) => {
+            return runner_err_refresh(code, msg);
+        }
+        Err(LegacyTakeoverPrepError::Lifecycle(abort)) => {
+            return outcome_for_startup_abort(abort).unwrap_or_else(|| {
+                runner_err(
+                    "RUNNER_STOP_REQUESTED",
+                    "接管过程中已收到停止请求，已中止接管旧版 Runner".to_string(),
+                    get_osmat_runner_status(),
+                )
+            });
+        }
     };
 
     let terminated_pids: Vec<u32> = legacy_procs.iter().map(|p| p.pid).collect();
