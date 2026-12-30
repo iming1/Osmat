@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 拆分分页客户端与时间线渲染回归，共用分支会话数据，分开核验运行后历史补全和加载、重试状态。
 - 横屏抽屉冒烟在独立场景内创建 15 条会话，常规四组视口测试不再负责准备横屏数据。
 - 关闭设置页时校验原触发控件是否仍可聚焦。若已卸载、禁用、隐藏或有 `inert`/`aria-hidden` 祖先，手机回到菜单、返回键或主区域，不自动拉起输入法；桌面优先当前舞台输入框、侧栏设置或展开键。已有其他弹窗接管焦点时不抢焦点。
 - 修复命令面板工作站消息检索遇到单个已删除（404/410）、本地快照不可用或绑定失配会话时卡死整个批次的问题：为 `readRemoteHistory` 增加可选的 `onReadFailure` 回调，在 `searchSyncedMessages.ts` 中区分单会话跳过与全局暂停（中止、401/403/429、5xx 与网络错误），并在每轮迭代前通过 `latest()` 检查离线、缓存态与作用域切换以避免静默丢弃未检索目标，补充回归单元测试。
@@ -34,6 +35,8 @@
 - 侧栏运行圈不再随子代理数量偏移，移除红色待处理数字和红边，保留审批状态。模型和思考强度分别展开，选完模型直接收起，模型搜索聚焦改用细下划线。
 - 修复移动端横屏抽屉（`844x390`）会话列表被裁切且无法滚动的问题：移除 `apps/web/src/styles/remote-shell.css` 中在横屏下将 `.remote-session-tree` 设为 `flex: 1 0 auto` 与 `overflow: visible` 的冲突规则，保持 `.remote-session-tree` 在常规横屏高度下作为 `.ah-sb-panel` 内唯一纵向滚动容器以维持 `SidebarVirtualList` 虚拟窗口更新，同时保留外层抽屉 `.remote-sidebar.is-drawer` 的 `overflow-y: auto` 回退，确保在极矮横屏视口（如 `640x170` 且待审批队列填满）下仍可纵向滚动访问底部操作区；在 `@media (orientation: landscape) and (max-height: 500px)` 下紧凑收拢抽屉顶栏、筛选控制区与底栏高度，并补充单元测试与真实视口布局回归检查。
 - 修复网关模式设置页在缓存隐藏后重新打开时不刷新设备、审计记录与 Web 会话的问题，以及撤销工作站期间切换设置页签导致残留远端目标与漏弹确认提示的问题：为 `PlatformAccountPanel`、`PlatformDevicesPanel` 与 `PlatformSystemAuditPanel` 传入 `settingsOpen` 并复用 `useSettingsReopenRefresh` 仅在关闭到打开切换时刷新（首次挂载不重复请求），将 `PlatformDevicesPanel` 撤销成功后的工作站状态清理与提示提前到卸载守卫之前（卸载后仍跳过陈旧列表拉取），同时将 `PlatformAuditEventRow` 抽离至独立子模块并补充回归单元测试。
+- 修复后台会话结束并取回完整历史时，误丢弃当前会话正在加载的上一页；只忽略已补全会话自己的过期分页。
+- 修复长会话在尾页分页加载后完成新一轮对话对账（`settlePostRunSession` / 断线重连收尾）时未重置分页状态的问题：由 `useProductSessionPagination` 暴露 `markSessionHistoryComplete` 在全量规范历史替换 `session.entries` 时将分页状态重置为 `loadedOffset: 0` 与 `hasMoreOlder: false`（解除 `deferInitialPreview` 卡滞），并在 `loadOlderHistory` 与 `prependOlderSessionEntries` 补充防重复前置提升守卫，避免上滑加载更早消息时顺序错乱。
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
 - 修复本机 MCP 配置发现（`local-mcp-discovery.ts`）漏掉同源不同命名别名或不同 `timeoutMs` 变体及漏检顶层映射格式 `mcp.json` 冲突的问题：将 `timeoutMs` 纳入 stdio/http 指纹、将指纹去重收敛为仅跨来源生效以保留单配置内的不同命名服务，并让 `readExistingServerNames` 回退识别无 `mcpServers` 包裹的顶层服务映射（同时忽略非对象元数据键）。
 - Web 与 Server Hub FCM 推送通道新增 `question` 与 `cancel_question` 类型并透传 `questionId` / `turnId`（输出 `question_id`、`questionId`、`turn_id` 与确定性 `event_id`），使远端提问提醒与 Android 轮询准确去重，并在提问于桌面端或其他设备处理后静默撤回（绕过活跃电脑免打扰）。

@@ -73,7 +73,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
-    setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
+    setSessions, markSessionHistoryComplete, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, onOpenModelSettings, refreshAgentHub,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
@@ -432,7 +432,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
           await settlePostRunSession({
             connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef, captureRunPage,
             liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError, userEntry,
-            adoptedUserEntryId, preRunEntryIds, runAgentId, setSessions, refreshAgentHub, refreshBootstrap,
+            adoptedUserEntryId, preRunEntryIds, runAgentId, setSessions, markSessionHistoryComplete, refreshAgentHub, refreshBootstrap,
           });
         }
       } finally {
@@ -449,7 +449,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath, selectedAgentId, strengthProfile,
     selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams, connectionMode, settings, hostCapabilities, models,
-    setActiveSessionId, setActivePageState, setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome,
+    setActiveSessionId, setActivePageState, setSessions, markSessionHistoryComplete, setStreamingRun, setLastRunAborted, setLastRunOutcome,
     clearRunApproval, upsertApproval, refreshAgentHub, refreshBootstrap, createStreamEventProcessor,
     activeSessionIdRef, sessionsRef, streamingRunRef, runAbortRef, manualAbortedRef, startingRunRef, runEpochRef,
     fetchPromptSuggestion, activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef, captureRunPage,
@@ -603,6 +603,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
               setSessions((prev) => sortSessionsList(
                 prev.some((s) => s.sessionId === cleanId) ? prev.map((s) => (s.sessionId === cleanId ? canonical : s)) : [canonical, ...prev],
               ));
+              if (!captureRunPage && !canonical.entries[0]?.parentId) {
+                markSessionHistoryComplete?.(cleanId, canonical.entries.length);
+              }
             }
             if (processor.getState().mutatedStateTools) void refreshBootstrap();
           }
@@ -618,7 +621,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     return true;
   }, [
     activeSessionIdRef, approvalSnapshotRef, clearRunApproval, clearSessionApproval, connectionMode, createStreamEventProcessor, deletedSessionIdsRef, dequeueAndSendNext, executionPlane, harnessMode, pushToast,
-    fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setLastRunOutcome, setPendingApprovals, setSessions,
+    fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setLastRunOutcome, setPendingApprovals, setSessions, markSessionHistoryComplete,
     queuedBySessionRef, setQueuedBySession, setStreamingRun, startingRunRef, streamingRunRef, strengthProfile, upsertApproval, activeRunSettledRef, manualAbortedRef, captureRunPage,
   ]);
 

@@ -197,7 +197,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
 
   const {
     selectSessionAbortRef, hydratedSessionLruRef, paginationBySession,
-    loadHistory, loadFullHistory, loadOlderHistory, resetPagination, captureRunPage,
+    loadHistory, loadFullHistory, loadOlderHistory, markSessionHistoryComplete, resetPagination, captureRunPage,
   } = useProductSessionPagination({
     sessionsRef, setSessions, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
     deletedSessionIdsRef, streamingRunRef, getLiveEntries: () => liveEntriesRef.current, setHistory,
@@ -608,7 +608,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
-    deletedSessionIdsRef, sendPromptRef, commandsRef, suggestedReplies: options?.suggestedReplies,
+    deletedSessionIdsRef, sendPromptRef, commandsRef, markSessionHistoryComplete, suggestedReplies: options?.suggestedReplies,
   });
 
   const { resetCompareRun, reconcileCompareModels, ...compareActions } = useCompareRunActions({

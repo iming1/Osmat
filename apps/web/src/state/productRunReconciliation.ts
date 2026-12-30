@@ -121,6 +121,7 @@ export async function settlePostRunSession(params: {
   preRunEntryIds: ReadonlySet<string>;
   runAgentId: string;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
+  markSessionHistoryComplete?: (sessionId: string, entryCount: number) => void;
   refreshAgentHub: (force?: boolean) => Promise<void>;
   refreshBootstrap: () => Promise<unknown>;
 }): Promise<void> {
@@ -128,7 +129,7 @@ export async function settlePostRunSession(params: {
     connectionMode, sessionId, myEpoch, runEpochRef, deletedSessionIdsRef,
     liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError,
     userEntry, adoptedUserEntryId, preRunEntryIds, runAgentId,
-    setSessions, refreshAgentHub, refreshBootstrap,
+    setSessions, markSessionHistoryComplete, refreshAgentHub, refreshBootstrap,
   } = params;
   if (connectionMode === 'server-hub') {
     const canonical = await fetchRunSnapshot(params);
@@ -139,6 +140,9 @@ export async function settlePostRunSession(params: {
         });
         if (nextSess.entries.length > 0) {
           setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sessionId ? nextSess : s))));
+          if (!params.captureRunPage && !nextSess.entries[0]?.parentId) {
+            markSessionHistoryComplete?.(sessionId, nextSess.entries.length);
+          }
         }
       }
       if (runAgentId !== 'osmat') void refreshAgentHub(false);
@@ -151,6 +155,7 @@ export async function settlePostRunSession(params: {
       if (!deletedSessionIdsRef.current.has(sessionId) && canonical && canonical.entries.length > 0) {
         syncAndroidSessionOverlay(canonical);
         setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sessionId ? canonical : s))));
+        markSessionHistoryComplete?.(sessionId, canonical.entries.length);
       }
       if (mutatedStateTools) void refreshBootstrap();
     }
