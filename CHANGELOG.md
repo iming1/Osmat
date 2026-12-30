@@ -44,6 +44,8 @@
 - 修复隔离浏览器 `ControlBrowser.perform` 在 `open` 导航失败后残留孤儿标签页且未分类导航错误的问题：新增 `NAVIGATION_FAILED` 错误码，在 `page.goto` 捕获块开头先记录浏览器断连态，对失败的 `open` 自动回滚移除并关闭新建或复用的空白标签页（无剩余标签页时同步调用 `close()` 重置空上下文并吞掉次级清理异常），同时保留 `navigate` 失败时的原标签页与 `retryAction: "snapshot"` 契约、将 `open` 超时与导航失败统一返回 `retryAction: "none"` 且不再经 `formatControlError` 误发 `retry: "control_status"`，并补充回归测试。
 
 - 修复 `cross-device-pc-actions.ts` 与 `cross-device-bridge.ts` 边界守卫：离线或中途断连的虚拟 `local-osmat-runner` 在 `read_session`、`cancel_session`/`interrupt` 与 `dispatch_session` 路径上改为直接返回 `503 runner_offline` 且零 Cloud 代理调用；`sanitizeRemoteControlUrl` 在 `public` 作用域拒绝回环、RFC 1918 内网、`*.ts.net` 与 IPv6 ULA 主机，`isStrictPrivateOrTailnetHost` 补充识别合法 RFC 4193 IPv6 ULA（`fc00::/7`，含 Tailscale IPv6 `fd7a:115c:a1e0::/48`）并拒绝公网与畸形 IPv6。
+- Windows 驱动诊断要求正常退出并明确报告可用。超时、非零退出、空对象或字符串形式的布尔值不再被当成成功；FloorJob 验证还要求明确启用关闭回收、禁止逃逸且无存活子进程。
+- 修复 Windows 原生驱动健康检查与 OpenUU 运行态误报：`DesktopNativeBridge.doctor()` 在驱动返回 `ok: false` 或非零退出且未确认 `ok: true` 时改为 fail-closed 并保留真实错误（不再伪造 `driverAvailable: true` 与健康能力），`verifyFloorJob()` 在失败时保留 `json.error` / `errorMessage`；`GET /v1/desktop/host-status` 与诊断包 `buildHostDriverSummary()` 同步校验 `report.ok`（异常时返回 503 与 `unavailable` + `null` 能力）；`DeviceRemoteDesktopHostInfo['openuu'].running` 放宽为 `boolean | null`，`probeOpenUuConfigMetadata()`、`systemStatus()` 与缓存命中的 `getRemoteControlHostInfo()` 对未实测的 OpenUU 进程状态保持 `null`（避免远控通告误报 `host_running: false`），并补充回归单测。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
