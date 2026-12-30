@@ -51,6 +51,11 @@ export const STORE_TOAST_MESSAGES_EN = {
   toastGatewayUrlReset: 'Restored default local auto-connect',
   toastRollbackFailed: 'Rollback failed',
   toastCheckpointRestored: (filePath: string) => `Restored file ${filePath}`,
+  turnRestoreRequiresServerHub: 'Connect to the local server hub to restore by turn.',
+  turnRestoreRequestFailed: 'Restore request failed',
+  toastTurnRestoredConversation: 'Restored conversation to the selected step',
+  toastTurnRestoredFiles: (count: number) => `Restored ${count} file ${count === 1 ? 'change' : 'changes'}`,
+  toastTurnRestoredBoth: (count: number) => `Restored conversation and ${count} file ${count === 1 ? 'change' : 'changes'}`,
   toastSettingsSaved: 'Settings saved',
   toastSettingsSaveFailed: 'Failed to save settings. Please check the service connection.',
 
