@@ -20,6 +20,7 @@ import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
 import type { OsmatProductStore } from '../types/product';
 import { formatLocalizedConnectionLabel } from '../utils/copyLabels';
+import { restoreFocusWithFallback } from '../utils/restoreFocusTarget';
 import { handleDesktopDragMouseDown, isMobilePlatformContext, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { DesktopWindowControls } from './DesktopWindowControls';
 import { DetailTitleSlot } from './DetailTitle';
@@ -208,14 +209,10 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setHeaderScrolled(false);
       const restoreTarget = prevFocusRef.current;
       prevFocusRef.current = null;
-      if (restoreTarget) {
-        const raf = window.requestAnimationFrame(() => {
-          if (restoreTarget.isConnected) {
-            restoreTarget.focus({ preventScroll: true });
-          }
-        });
-        return () => window.cancelAnimationFrame(raf);
-      }
+      const raf = window.requestAnimationFrame(() => {
+        restoreFocusWithFallback(restoreTarget, { isMobile, container: pageRef.current });
+      });
+      return () => window.cancelAnimationFrame(raf);
     }
     return undefined;
   }, [isOpen]);
