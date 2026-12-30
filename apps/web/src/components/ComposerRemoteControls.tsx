@@ -444,6 +444,7 @@ export interface AgentHubComposerProps {
   nativeCommands?: ReadonlyArray<NativeSlashCommand>;
   customCommands?: ReadonlyArray<SlashCommandDocument>;
   promptSnippets?: ReadonlyArray<PromptSnippet>;
+  onOpenLibrary?: () => void;
   isMobile: boolean;
   isEn: boolean;
   stageVisible?: boolean;
