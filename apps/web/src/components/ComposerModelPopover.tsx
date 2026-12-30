@@ -39,7 +39,7 @@ export interface PopoverRectInput {
   vpOffsetTop?: number;
   windowInnerH: number;
   isMobile: boolean;
-  triggerRect: { left: number; top: number; width: number; right?: number } | null;
+  triggerRect: { left: number; top: number; width: number; right?: number; bottom?: number } | null;
   cardRect: { left: number; top: number; width: number; right?: number; bottom?: number } | null;
   desiredDesktopWidth?: number;
   align?: 'start' | 'center' | 'end';
@@ -71,14 +71,15 @@ export function computeComposerPopoverBounds(input: PopoverRectInput): {
   const centered = input.align === 'center';
   const gap = input.isMobile ? 8 : 10;
   const viewportTop = (input.vpOffsetTop ?? 0) / z;
-  const top = input.isMobile && input.cardRect?.bottom != null ? input.cardRect.bottom / z
-    : centered && card ? card.top : trigger.top;
+  const top = !input.isMobile && centered && card ? card.top : trigger.top;
   const viewportBottom = viewportTop + input.vpH / z;
   const constrained = top - viewportTop - 64 - gap < 136;
-  const anchorTop = constrained ? viewportBottom : Math.min(top, viewportBottom);
-  const availAbove = Math.floor(anchorTop - viewportTop - (constrained ? VIEWPORT_GUTTER : 64) - gap);
-  const maxHeight = Math.min(520, Math.max(0, availAbove));
-  const bottom = Math.max(VIEWPORT_GUTTER, Math.round(windowInnerH - anchorTop + gap));
+  const above = Math.min(top, viewportBottom) - viewportTop - (constrained ? VIEWPORT_GUTTER : 64) - gap;
+  const below = viewportBottom - VIEWPORT_GUTTER - (input.triggerRect?.bottom ?? input.cardRect?.bottom ?? Infinity) / z - gap;
+  const flip = constrained && below > above;
+  const maxHeight = Math.min(520, Math.max(0, Math.floor(flip ? below : above)));
+  const edge = flip ? viewportBottom - VIEWPORT_GUTTER : Math.min(top, viewportBottom) - gap;
+  const bottom = Math.max(VIEWPORT_GUTTER, Math.round(windowInnerH - edge));
 
   if ((input.isMobile || vpW <= 700) && !centered && !input.desiredDesktopWidth) {
     return {
@@ -91,8 +92,9 @@ export function computeComposerPopoverBounds(input: PopoverRectInput): {
   }
 
   const width = Math.max(0, Math.min(input.desiredDesktopWidth ?? 320, Math.floor(vpW - VIEWPORT_GUTTER * 2)));
+  const center = input.isMobile && card ? card : trigger;
   const idealLeft = centered
-    ? trigger.left + (trigger.width - width) / 2
+    ? center.left + (center.width - width) / 2
     : input.align === 'end' ? trigger.right - width : trigger.left;
   const left = Math.max(VIEWPORT_GUTTER, Math.min(Math.round(idealLeft), Math.floor(vpW - width - VIEWPORT_GUTTER)));
   return {
@@ -123,13 +125,6 @@ export interface WorkspacePopoverLayoutResult {
   style: CSSProperties;
 }
 
-/**
- * Computes IME-safe, header-safe coordinates for `ComposerWorkspaceMenu`.
- * - Mobile (`isMobile || vpW <= 700`): renders as a bottom sheet anchored to the visible
- *   `visualViewport` bottom (right above the soft keyboard when IME is open), strictly clamped
- *   below top header + safe-area clearance so it never covers the header or detaches mid-air.
- * - Desktop: anchors above trigger with automatic downward flip if space above is tight.
- */
 export function computeWorkspacePopoverLayout(
   input: WorkspacePopoverLayoutInput,
 ): WorkspacePopoverLayoutResult | null {
@@ -141,19 +136,27 @@ export function computeWorkspacePopoverLayout(
   const topClearance = Math.max(64, Math.round((input.safeTop ?? 0) / z) + 56);
   const safeBottom = Math.max(0, Math.round((input.safeBottom ?? 0) / z));
 
+  const anchor = input.triggerRect ?? input.cardRect;
+  if (!anchor) return null;
+  const anchorTop = anchor.top / z;
+  const anchorBottom = anchor.bottom / z;
   if (input.isMobile || vpW <= 700) {
-    const keyboardInset = Math.max(0, Math.round(winH - (vpOffsetTop + vpH)));
-    const bottom = keyboardInset > 0 ? keyboardInset + 8 : Math.max(8, safeBottom + 8);
-    const maxAvail = Math.max(140, Math.floor(vpH - topClearance - 16));
-    const maxHeight = Math.min(Math.round(vpH * 0.72), maxAvail);
+    const start = vpOffsetTop + topClearance;
+    const end = vpOffsetTop + vpH - (vpOffsetTop + vpH < winH ? 0 : safeBottom) - 8;
+    const upperEdge = Math.min(end, anchorTop - 8);
+    const lowerEdge = Math.max(start, anchorBottom + 8);
+    const above = upperEdge - start;
+    const below = end - lowerEdge;
+    const flip = above < 220 && below > above;
+    const maxHeight = Math.max(0, Math.floor(Math.min(vpH * 0.72, flip ? below : above)));
     return {
       isMobileSheet: true,
       style: {
         position: 'fixed',
-        left: '8px',
-        right: '8px',
-        bottom: `${bottom}px`,
-        top: 'auto',
+        left: '12px',
+        right: '12px',
+        bottom: flip ? 'auto' : `${winH - upperEdge}px`,
+        top: flip ? `${lowerEdge}px` : 'auto',
         width: 'auto',
         maxWidth: 'none',
         maxHeight: `${maxHeight}px`,
@@ -161,21 +164,14 @@ export function computeWorkspacePopoverLayout(
     };
   }
 
-  const scale = (r: { left: number; top: number; bottom: number; width: number } | null) =>
-    r ? { left: r.left / z, top: r.top / z, bottom: r.bottom / z, width: r.width / z } : null;
-  const trig = scale(input.triggerRect);
-  const card = scale(input.cardRect);
-  const refRect = trig ?? card;
-  if (!refRect) return null;
-
   const gap = 10;
   const width = Math.min(input.desiredDesktopWidth, Math.max(200, vpW - VIEWPORT_GUTTER * 2));
-  const left = Math.max(VIEWPORT_GUTTER, Math.min(Math.round(refRect.left), vpW - width - VIEWPORT_GUTTER));
-  const availAbove = Math.floor(refRect.top - topClearance - gap);
-  const availBelow = Math.floor(winH - refRect.bottom - gap - VIEWPORT_GUTTER);
+  const left = Math.max(VIEWPORT_GUTTER, Math.min(Math.round(anchor.left / z), vpW - width - VIEWPORT_GUTTER));
+  const availAbove = Math.floor(anchorTop - topClearance - gap);
+  const availBelow = Math.floor(winH - anchorBottom - gap - VIEWPORT_GUTTER);
 
   if (availAbove >= 180 || availAbove >= availBelow) {
-    const bottom = Math.max(VIEWPORT_GUTTER, Math.round(winH - refRect.top + gap));
+    const bottom = Math.max(VIEWPORT_GUTTER, Math.round(winH - anchorTop + gap));
     const maxHeight = Math.max(120, Math.min(480, availAbove));
     return {
       isMobileSheet: false,
@@ -191,7 +187,7 @@ export function computeWorkspacePopoverLayout(
     };
   }
 
-  const top = Math.max(topClearance, Math.round(refRect.bottom + gap));
+  const top = Math.max(topClearance, Math.round(anchorBottom + gap));
   const maxHeight = Math.max(120, Math.min(480, availBelow));
   return {
     isMobileSheet: false,
