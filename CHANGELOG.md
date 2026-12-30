@@ -53,6 +53,7 @@
 
 - 修复配置备份合并恢复（`merge`）覆盖本机 `autoApprove` 限制项并补齐 `sessionGroups` 与 `promptSnippets` 备份还原：`validateConfigBackupBundle` 返回显式提供的 `providedAutoApproveKeys` 并在合并模式下仅更新显式字段（保留其余本机 `false` 限制，替换模式保持默认回填）；将 `sessionGroups` 与 `promptSnippets` 纳入备份导出、单叶双语校验、按 `id` 合并/替换恢复（含分组名大小写不敏感去重与上限校验）及写盘失败回滚，并补充回归单测。
 - 修复 `mergeDedupedRemoteSessions` 在基线会话去重未替换胜出槽位时遗漏注册 `hubKey` 与 `provKey` 别名的问题：当匹配已有槽位但落选的重复行携带新的 `provider_session_id` 或备用 `hub_session_id` 时，仍无条件将双键索引到胜出槽位，避免后续仅凭该别名到达的会话行追加为重复条目，并补充双向回归测试。
+- 修复 `reconcileLocalLiveCatalogMismatch` 持续代次漂移重试分支按旧 `refreshed.hostGeneration` 过滤 `retryParsed.sessions` 导致新代次活跃会话被误丢弃并在 `mergeDedupedRemoteSessions` 中被降级为 `idle` 的问题：改为按 `retryParsed.hostGeneration` 过滤以与返回的 `hostGeneration` 对齐，保持漂移重试快照不入缓存且 `retryParsed` 为空时沿用原有回退过滤逻辑，并补充回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
