@@ -13,6 +13,7 @@ export const STORE_TOAST_MESSAGES_EN = {
   toastConnectionInterrupted: (detail: string) => `Connection interrupted: ${detail}`,
   toastDisconnectedBackgroundRunning: 'Connection lost. The task is still running in the background and will resume automatically when reconnected.',
   toastSteerKeptInQueue: 'Could not send immediately. Your message remains in the queue.',
+  toastSteerConfigChangedQueued: 'Settings changed for this run. Your message has been queued to run next with the new settings.',
   toastGenerationStopped: 'Generation stopped',
   toastGenerationStopUnconfirmed: 'Could not confirm the task stopped. Refresh the conversation to check.',
   toastRunAlreadyActive: 'A conversation is already running. Please wait or stop it first.',
