@@ -288,6 +288,15 @@ describe('local-direct readback reset eviction, synthetic runner ID guards, and 
       status: 503,
       message: 'Local osmat-runner is offline.',
     };
+    const expectedReadSessionOffline = {
+      ...expectedOffline,
+      data: {
+        status: 503,
+        code: 'runner_offline',
+        error: 'runner_offline',
+        message: 'Local osmat-runner is offline.',
+      },
+    };
 
     // 1. Offline / absent localRunnerDirect across dispatch_session, cancel_session, read_session, system_status
     for (const input of [
@@ -301,7 +310,7 @@ describe('local-direct readback reset eviction, synthetic runner ID guards, and 
         resolveRemoteControl: noopResolveRemoteControl,
         input,
       });
-      expect(res).toEqual(expectedOffline);
+      expect(res).toEqual(input.action === 'read_session' ? expectedReadSessionOffline : expectedOffline);
     }
 
     // 2. Local runner goes offline between resolveOnlineRunnerTarget and submitRunnerCommand (handled: false)
@@ -343,7 +352,7 @@ describe('local-direct readback reset eviction, synthetic runner ID guards, and 
       resolveRemoteControl: noopResolveRemoteControl,
       input: { runnerId: LOCAL_UNBOUND_RUNNER_ID, action: 'read_session', hubSessionId: 'hub-1', after: 0 },
     });
-    expect(readMidOffline).toEqual(expectedOffline);
+    expect(readMidOffline).toEqual(expectedReadSessionOffline);
     expect(cloudCalls).toEqual([]);
   });
 

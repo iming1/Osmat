@@ -53,13 +53,15 @@ function parseValidCursor(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function syntheticLocalRunnerOfflineResult(): CrossDeviceToolResult {
+function syntheticLocalRunnerOfflineResult(includeData = false): CrossDeviceToolResult {
+  const message = 'Local osmat-runner is offline.';
   return {
     ok: false,
     code: 'runner_offline',
     error: 'runner_offline',
     status: 503,
-    message: 'Local osmat-runner is offline.',
+    message,
+    ...(includeData ? { data: { status: 503, code: 'runner_offline', error: 'runner_offline', message } } : {}),
   };
 }
 
@@ -290,6 +292,9 @@ async function resolveOnlineRunnerTarget(params: {
   const targetRaw = runners.find((r) => String(r.runner_id ?? r.id ?? '') === runnerId);
   const target = targetRaw ? extractRunnerMeta(targetRaw) : null;
   if (!target || !target.online) {
+    if (isSyntheticLocalRunnerId(runnerId)) {
+      return { ok: false, result: syntheticLocalRunnerOfflineResult() };
+    }
     return {
       ok: false,
       result: { ok: false, code: 'RUNNER_OFFLINE', message: `Target PC "${runnerId}" is offline or unreachable.` },
@@ -532,8 +537,11 @@ export async function executePcControlAction(params: {
         return validateAndEnrichReadSessionPage({ runnerId, hubSessionId: hub, after, commandId, body: localPage.body });
       }
     }
+    if (signal?.aborted) {
+      return { ok: false, code: 'CLIENT_ABORTED', status: 499, message: 'Client disconnected.' };
+    }
     if (isSyntheticLocalRunnerId(runnerId)) {
-      return syntheticLocalRunnerOfflineResult();
+      return syntheticLocalRunnerOfflineResult(true);
     }
     const path = `/v3/remote/sessions/${encodeURIComponent(runnerId)}/${encodeURIComponent(hub)}`;
     const query = new URLSearchParams({ after: String(after) });
