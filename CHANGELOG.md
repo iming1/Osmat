@@ -4,8 +4,8 @@
 
 ## [Unreleased]
 
-- 修复 `@osmat/harness` Windows 子代理 Shell 守卫（`collab-shell-windows.ts`、`collab-shell-find.ts`）四处 fail-open 绕过：`inspectCmdInterpreter` 支持紧凑拼接与带引号的 `/c`、`/k`、`/r` 开关并保留动态与通配元数据递归审查；`parsePowerShellArgs` 与 `hasPowerShellNamedPathParam` 解析 `-OutFile`（`-outf`..）、`-FilePath`（`-file`..，其中 `Tee-Object` 支持 `-f`..）、`-LiteralPath`（`-lit`..）、`-Destination`/`-DestinationPath`（`-dest`..）、`-NewName`（`-new`..）与 `-Variable`（`-var`..）无歧义前缀且不误判 `-Force`/`-Filter`；`robocopy` 独立剥离多字母开关并在带 `/MOV`、`/MOVE` 时同时校验源与目标路径；`find -exec` 复用 `isOpaqueInterpreterRule` 并将 `cmd`/`powershell`/`pwsh` 纳入 `isOpaqueShellSpawn`，补充回归测试。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
+
 - 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
 - 修复 `@osmat/plugins` 端点归一化与路由拼接忽略非 `/v1` 版本前缀（如火山引擎 Ark `/api/v3`、智谱 BigModel `/api/paas/v4`、百度千帆 `/v2`）的问题：在 `wire-protocol-helpers.ts` 抽离 `hasVersionedEndpointBase` 并泛化 `normalizeWireEndpointBase`、`resolveModelListUrl` 与 `wire-client.ts` 中的 `resolveWireEndpointUrl`，保留路径级 `/v<N>` 前缀并剥离其后完整端点后缀，同时保持主机名（如 `https://v2`）、`/v1`、原生 Gemini `/v1beta` 与 `/openai` 行为不变，补充回归单元测试。
 - 创建工作树时，显式或默认的本地基线分支如与标签同名，预检直接提示改用完整提交号，不再等到创建工作树才报错。分离 HEAD 仍使用当前提交。
