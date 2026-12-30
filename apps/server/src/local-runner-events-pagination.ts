@@ -91,10 +91,13 @@ export async function fetchLocalEventsPaginated(
       return translated;
     }
     if (nextCursor <= pageAfter || page + 1 >= MAX_EMPTY_FILTERED_EVENT_PAGES) {
+      onSnapshotRequired?.();
       return {
         ...translated,
         body: {
           ...translated.body,
+          truncated: true,
+          snapshot_required: true,
           has_more: false,
         },
       };
