@@ -490,8 +490,8 @@ export function App() {
     agentHubConfigured: agentHub.configured, agentHubFcmEnabled: Boolean(prefs.notifications.agentHubFcmEnabled),
     agentHubSessions: agentHub.sessions, agentHubHydrated: agentHub.lastSyncedAt !== null && !agentHub.loading && !agentHub.fromCache,
     onOpenRemoteSession: openRemoteSessionWithTransition, onOpenAgentHubLobby: openAgentHubSidebar,
-    onOpenLocalSession: openLocalSessionWithTransition,
-    onCloseSettings: closeSettingsAndOverlays,
+    onOpenLocalSession: openLocalSessionWithTransition, onCloseSettings: closeSettingsAndOverlays,
+    onRefreshSnapshot: agentHub.refreshSnapshot,
   });
   useWebPushDeepLink({
     connectionMode: store.connectionMode,
