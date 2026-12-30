@@ -332,7 +332,8 @@ async function loadCachedProjectSkillsAsync(
   projectSkillsDir: string,
   forceRefresh = false,
 ): Promise<SkillDocument[]> {
-  if (globalSkillsDir && resolve(globalSkillsDir) === projectSkillsDir) {
+  if (await sameRealPathAsync(globalSkillsDir, projectSkillsDir)) {
+    projectSkillCache.delete(projectSkillsDir);
     return [];
   }
   const now = Date.now();
@@ -350,9 +351,6 @@ async function loadCachedProjectSkillsAsync(
   }
 
   const task = (async (): Promise<SkillDocument[]> => {
-    if (await sameRealPathAsync(globalSkillsDir, projectSkillsDir)) {
-      return [];
-    }
     let snapshot: DiskSkillScanSnapshot | null = null;
     const signature = await computeDiskSkillsSignatureAsync(projectSkillsDir, 'project', {
       onSnapshot: (scanned) => {
