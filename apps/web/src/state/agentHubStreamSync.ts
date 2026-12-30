@@ -17,6 +17,7 @@ import {
 import { toCoreRemoteEvent } from '../lib/agenthubRemoteFold';
 import { terminalFailure, type FailedRemoteTurn } from '../lib/remoteTurnRetry';
 import { bindRateLimitCooldown, type RateLimitCooldownTracker } from '../lib/rateLimitCooldown';
+import { clearDirectPromptCmdIdById } from '../lib/remoteInFlightJournal';
 import type { AuthPauseGuard } from '../lib/remoteStreamGuard';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import {
@@ -42,6 +43,7 @@ import { isAppInBackground } from './notificationsBridge';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
 
 export const WAKE_RESYNC_GATE_WINDOW_MS = 5_000;
+const SETTLED_RECEIPT_STATUSES = new Set(['accepted', 'running', 'succeeded', 'queued', 'rejected', 'failed', 'cancelled', 'canceled']);
 
 export interface AgentHubStreamSyncDeps {
   endpointKey: string;
@@ -152,7 +154,13 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
         if (disposed) return;
         if (frame.cursor > globalCursorRef.current) globalCursorRef.current = frame.cursor;
         const receipt = frame.payload.receipt ? toCoreRemoteEvent(frame).payload.receipt : undefined;
-        if (receipt) setOptimisticPrompts((prev) => applyPromptReceipt(prev, frame.runner_id, receipt));
+        if (receipt) {
+          const receiptStatus = receipt.status?.trim().toLowerCase();
+          if (receipt.client_cmd_id && receiptStatus && SETTLED_RECEIPT_STATUSES.has(receiptStatus)) {
+            clearDirectPromptCmdIdById(frame.runner_id, receipt.client_cmd_id);
+          }
+          setOptimisticPrompts((prev) => applyPromptReceipt(prev, frame.runner_id, receipt));
+        }
         applyGlobalStreamFrameToInterventions(
           frame,
           setGlobalApprovals,
