@@ -185,6 +185,7 @@
 - 优化工作区记忆面板（`WorkspaceMemoryPanel`）与设置导航项（`SettingsChatAndNotifPanels`）文案及编辑交互：将"自动梦游"/"Automatic dreaming"统一为"自动整理记忆"/"Auto-summarize memory"，将面向用户的 `USER.md` 文案改为"通用偏好"/"shared preferences"（保持 `store.mutateMemory` 的 `target: 'USER.md'` 契约不变）；允许保存清空后的摘要，编辑"取消"改为本地还原草稿且不再触发网络读取，编辑期间保持自动整理与引用记忆开关可用且不覆写未保存草稿，加载失败改为复用 `InlineErrorBanner` 提供行内重试，并将"设为通用偏好"确认项改为在对应细节行内展开。
 - 修复浏览器 `localStorage` 配额恢复（`localStorageRecovery.ts`）仅执行单轮 35% 压缩即提前返回 `quota_exceeded` 的问题：将 `writeLocalJsonWithRecovery` 与 `tryCompactAuxiliaryStorageForQuota` 升级为有界多轮压缩（上限 32 轮，含无进展与序列化长度严格下降守卫），跨轮按 `sessionId` 去重累计压缩计数并持续保护 pinned 与 active 会话；辅助键写入先在内存构建候选并在目标不可写入时完整恢复原会话缓存（成功时二分回填最小压缩候选），配额真正耗尽时保留已有键值并派发 `OSMAT_LOCAL_STORAGE_QUOTA_EVENT`。
 - 扩展真浏览器插件迁移冒烟（`scripts/smoke-plugin-migration.mjs`）覆盖真实 `not_installed` 冷启动、设置页实时安装与两步确认卸载流程：移除启动前 HTTP 预安装步骤，校验冷启动 `GET /v1/plugins/magpie/lifecycle` 为 `not_installed` 且隐藏 Magpie 顶栏与工作台入口，通过设置页生命周期卡片点击"安装插件"并等待懒加载表单出现后完成启用、只读 `:3425` 配额/模型遥测与零 `:3430` 校验，停用回退并验证非 Magpie 设置连续性后执行"卸载插件"->"确认卸载"两步确认，并在整页刷新后校验 `not_installed` 状态与 `osmat.v24.ui-prefs` 持久化。
+- 修复已结束运行命中 HTTP 410 `replay_gap` 时客户端重复空重连并误报断连错误的问题：Node 服务端与 Android 回环在 `replay_gap` 响应中返回 `finished` 标志，Web 端在完成快照水合后若 `finished: true` 则直接以完成态退出附着循环（快照水合失败仍 fail-closed，兼容省略 `finished` 的旧服务端）。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
