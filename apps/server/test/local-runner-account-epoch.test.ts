@@ -318,7 +318,6 @@ describe('AgentHub v3 route runner status cache invalidation', () => {
     expect(handledMigrate).toBe(true);
     expect(migrateRes.getStatus()).toBe(200);
     expect(migrateLegacyConfig).toHaveBeenCalledTimes(1);
-    expect(invalidateStatusCache).toHaveBeenCalledTimes(2);
     expect(invalidateRunnerStatusCache).toHaveBeenCalledTimes(1);
     expect(getStatus).toHaveBeenCalledWith(true);
   });

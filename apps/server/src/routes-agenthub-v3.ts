@@ -207,7 +207,6 @@ export async function handleEmbeddedAgentHubRoute(
     (pathname === '/v1/desktop/osmat-runner/migrate-legacy' || pathname === '/v1/desktop/agenthub-runner/migrate-legacy')
   ) {
     const migrated = runnerSidecar.migrateLegacyConfig();
-    runnerSidecar.invalidateStatusCache();
     ctx.localRunnerDirect?.invalidateRunnerStatusCache();
     const status = enrichRunnerAccountBindingStatus(await runnerSidecar.getStatus(true), ctx);
     sendJson(res, 200, {
