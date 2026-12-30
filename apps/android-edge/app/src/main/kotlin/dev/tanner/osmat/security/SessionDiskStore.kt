@@ -1,6 +1,7 @@
 package dev.tanner.osmat.security
 
 import android.util.Log
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -21,6 +22,7 @@ internal class SessionDiskStore(
     private val json: Json,
     private val syncFd: (FileDescriptor) -> Unit = { it.sync() },
     private val deleteFile: (File) -> Boolean = { Files.deleteIfExists(it.toPath()) },
+    private val readFileText: (File) -> String = { it.readText(StandardCharsets.UTF_8) },
 ) {
     val sessionsDir: File get() = File(storageDir, SESSIONS_DIR_NAME)
     val legacyFile: File get() = File(storageDir, LEGACY_SESSIONS_FILE)
@@ -137,21 +139,18 @@ internal class SessionDiskStore(
     }
 
     private fun loadPendingEvictions() {
-        pendingEvictionIds.clear()
-        if (!pendingEvictionsFile.isFile) return
-        val ids = runCatching {
-            json.decodeFromString<List<String>>(
-                pendingEvictionsFile.readText(StandardCharsets.UTF_8),
-            )
-        }.getOrElse { err ->
-            AtomicFileSupport.quarantineCorruptFile(
-                pendingEvictionsFile,
-                describeDecodeError("pending evictions", err),
-                LOG_TAG,
-            )
+        if (!pendingEvictionsFile.isFile) {
+            pendingEvictionIds.clear()
             return
         }
-        pendingEvictionIds.addAll(ids)
+        val ids = readAndDecodeOrQuarantine<List<String>>(
+            pendingEvictionsFile,
+            "pending evictions",
+        )
+        pendingEvictionIds.clear()
+        if (ids != null) {
+            pendingEvictionIds.addAll(ids)
+        }
     }
 
     private fun persistPendingEvictionsOrThrow() {
@@ -180,18 +179,10 @@ internal class SessionDiskStore(
         readExistingSessions(byId)
 
         if (legacyFile.isFile) {
-            val legacyRecords = runCatching {
-                json.decodeFromString<List<SecureConfigStore.StoredSessionRecord>>(
-                    legacyFile.readText(StandardCharsets.UTF_8),
-                )
-            }.getOrElse { err ->
-                AtomicFileSupport.quarantineCorruptFile(
-                    legacyFile,
-                    describeDecodeError("legacy sessions.json", err),
-                    LOG_TAG,
-                )
-                null
-            }
+            val legacyRecords = readAndDecodeOrQuarantine<List<SecureConfigStore.StoredSessionRecord>>(
+                legacyFile,
+                "legacy sessions.json",
+            )
 
             if (legacyRecords != null) {
                 val eligibleLegacy = if (pendingEvictionIds.isEmpty()) {
@@ -241,18 +232,10 @@ internal class SessionDiskStore(
         cleanSessionIds.clear()
         val files = sessionsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return
         for (file in files) {
-            val record = runCatching {
-                json.decodeFromString<SecureConfigStore.StoredSessionRecord>(
-                    file.readText(StandardCharsets.UTF_8),
-                )
-            }.getOrElse { err ->
-                AtomicFileSupport.quarantineCorruptFile(
-                    file,
-                    describeDecodeError("session file", err),
-                    LOG_TAG,
-                )
-                continue
-            }
+            val record = readAndDecodeOrQuarantine<SecureConfigStore.StoredSessionRecord>(
+                file,
+                "session file",
+            ) ?: continue
             if (file.name == sessionFileName(record.id)) {
                 cleanSessionIds.add(record.id)
             }
@@ -264,17 +247,33 @@ internal class SessionDiskStore(
     }
 
     private fun quarantineIfCorruptSessionFile(file: File, context: String) {
-        val decoded = runCatching {
-            json.decodeFromString<SecureConfigStore.StoredSessionRecord>(
-                file.readText(StandardCharsets.UTF_8),
-            )
-        }
-        decoded.onFailure { err ->
+        readAndDecodeOrQuarantine<SecureConfigStore.StoredSessionRecord>(
+            file,
+            "session file ($context)",
+        )
+    }
+
+    private inline fun <reified T> readAndDecodeOrQuarantine(
+        file: File,
+        kind: String,
+    ): T? {
+        val raw = readFileText(file)
+        return try {
+            json.decodeFromString<T>(raw)
+        } catch (err: SerializationException) {
             AtomicFileSupport.quarantineCorruptFile(
                 file,
-                describeDecodeError("session file ($context)", err),
+                describeDecodeError(kind, err),
                 LOG_TAG,
             )
+            null
+        } catch (err: IllegalArgumentException) {
+            AtomicFileSupport.quarantineCorruptFile(
+                file,
+                describeDecodeError(kind, err),
+                LOG_TAG,
+            )
+            null
         }
     }
 

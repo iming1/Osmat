@@ -24,11 +24,15 @@ type SqliteEngineInternals = {
   transientRetryCount: number;
 };
 
-type AsyncWriterInternals = {
-  timer: ReturnType<typeof setTimeout> | null;
+type AsyncSchedulerInternals = {
+  debounceTimer: ReturnType<typeof setTimeout> | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
   drainPromise: Promise<void> | null;
   consecutiveFailures: number;
+};
+
+type AsyncWriterInternals = {
+  scheduler: AsyncSchedulerInternals;
   dirtySettings: boolean;
   dirtySessionIds: Set<string>;
 };
@@ -246,8 +250,8 @@ describe('ProductStoreAsyncWriter failed flush retry re-arming', () => {
 
     // Dirty state must remain queued and retryTimer must be armed
     expect(internals.dirtySessionIds.has(session.sessionId)).toBe(true);
-    expect(internals.retryTimer).not.toBeNull();
-    expect(internals.consecutiveFailures).toBe(1);
+    expect(internals.scheduler.retryTimer).not.toBeNull();
+    expect(internals.scheduler.consecutiveFailures).toBe(1);
 
     // Restore sessions/ directory; background retry must persist without another flush()
     rmSync(sessionsDir, { force: true });
@@ -262,8 +266,8 @@ describe('ProductStoreAsyncWriter failed flush retry re-arming', () => {
       }
     });
 
-    expect(internals.consecutiveFailures).toBe(0);
-    expect(internals.retryTimer).toBeNull();
+    expect(internals.scheduler.consecutiveFailures).toBe(0);
+    expect(internals.scheduler.retryTimer).toBeNull();
   });
 
   it('does not double-count consecutiveFailures on concurrent flush() calls or when awaiting a background drain', async () => {
@@ -297,30 +301,30 @@ describe('ProductStoreAsyncWriter failed flush retry re-arming', () => {
     const [r1, r2] = await Promise.allSettled([writer.flush(), writer.flush()]);
     expect(r1.status).toBe('rejected');
     expect(r2.status).toBe('rejected');
-    expect(internals.consecutiveFailures).toBe(1);
-    expect(internals.retryTimer).not.toBeNull();
+    expect(internals.scheduler.consecutiveFailures).toBe(1);
+    expect(internals.scheduler.retryTimer).not.toBeNull();
 
     // Clear retryTimer and test Case 2: flush() joins an in-flight triggerBackgroundDrain()
-    if (internals.retryTimer) {
-      clearTimeout(internals.retryTimer);
-      internals.retryTimer = null;
+    if (internals.scheduler.retryTimer) {
+      clearTimeout(internals.scheduler.retryTimer);
+      internals.scheduler.retryTimer = null;
     }
-    internals.consecutiveFailures = 0;
+    internals.scheduler.consecutiveFailures = 0;
 
     // Schedule debounced background drain and wait until it starts (drainPromise !== null)
     writer.markSessionDirty(session.sessionId);
-    await waitUntil(() => internals.drainPromise !== null, 1_000, 1);
+    await waitUntil(() => internals.scheduler.drainPromise !== null, 1_000, 1);
     // Join the in-flight background drain via flush()
     await expect(writer.flush()).rejects.toMatchObject({ code: 'ENOTDIR' });
     // Wait one macrotask so triggerBackgroundDrain()'s .catch() has settled
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(internals.consecutiveFailures).toBe(1);
-    expect(internals.retryTimer).not.toBeNull();
+    expect(internals.scheduler.consecutiveFailures).toBe(1);
+    expect(internals.scheduler.retryTimer).not.toBeNull();
 
     // Clean up pending timer before afterEach
-    if (internals.retryTimer) {
-      clearTimeout(internals.retryTimer);
-      internals.retryTimer = null;
+    if (internals.scheduler.retryTimer) {
+      clearTimeout(internals.scheduler.retryTimer);
+      internals.scheduler.retryTimer = null;
     }
   });
 });
