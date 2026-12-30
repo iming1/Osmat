@@ -8,6 +8,8 @@
 - Android 独立模式保存记忆期间切换账号或重载记忆时，旧请求的成功和失败回执均不再替换当前内容，也不会清除新账号的缓存。
 - 修复 Web Push 通知点击或远端会话深链在当前工作区不可用时静默丢弃的问题：为 `useWebPushDeepLink` 增加可选 `onToast` 回调并接入 `App.tsx` 的 `store.pushToast`，在快照刷新仍无法解析目标会话时弹出单次中英文提示（`toastRemoteDeepLinkUnavailable`），保持冷开 URL 参数清理、防重复刷新与主动切工作区静默行为不变。
 - 修复活跃会话提示词预览（`resolvePreviewPrompt` / `/v1/prompt/compile`）在 `invalidate: true` 下绕过冻结记忆与运行时能力快照的问题：`previewSessionPrompt` 新增可选 `forceRecompile` 参数以保留会话代次内的 `frozenMemorySnapshot` 与 `frozenRuntimeSnapshot`，仅在显式传入 `unfreezeSnapshots: true` 时只读编译未冻结的下一代次快照；同步将设置页工具范围标签切换改为只读刷新 `refreshCompiledPrompt(false)`，并将记忆标签的工作区根路径优先级对齐为 `selectedWorkspacePath` 优先，切换工作区后立即重载对应项目记忆。
+- 全局命令面板从移动端"操作"模式拉宽到桌面端时立即退出仅操作模式并恢复会话与跨会话消息搜索，切回移动端或重新打开时也从默认模式开始；搜索框非空（含预填和纯空白）时显示清空按钮，点击后清空搜索词、中止在途检索并归还输入焦点，不改写侧栏筛选词。
+- 工作区 MCP 配置变更后，原有授权不再有效。跨主目录回归覆盖旧进程回收、单独重新授权及未授权目录重载不干扰已授权进程。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
@@ -29,7 +31,6 @@
 - 模型流式客户端（`@osmat/plugins`）现对 HTTP 408、首段增量前的空流/提前断开（`Unexpected EOF`）及 SSE 空闲超时自动按退避重试并隔离新连接；首段输出后中断仍保持 `streamInterrupted: true` 不重放，Chat Completions 的 `finish_reason: "error"` 明确按失败终止而非误判正常完成。
 - 修复 Codex 接管与释放控制权在 HTTP 202 排队轮询期间忽略绑定漂移与指令丢失的问题：`controlCommand` 每次轮询校验 `detail.data.binding` 的 `host_generation`、`hub_session_id` 及空绑定状态并在漂移或解绑时立即以未知结果退出（不重复提交指令），同时对连续 3 次未找到对应 `client_cmd_id` 的排队指令快速终止，避免前端最长卡死 90 秒。
 - 修复 ACP 服务端（`OsmatAcpServer.handlePromptRequest`）与插件桥接脚本（`buildOsmatAcpBridgeScript`）遗漏透传执行策略与协作字段的问题：ACP 服务端复用 `parseRequestedPermissionPolicy` 解析 `params.permissionPolicy`（显式传入非法值时以 JSON-RPC `-32602` 快速失败）、透传 `permissionPolicy` 与非空 `prep.coordinationContext` 并尊重 `params.tieredTools !== false`；插件桥接脚本在 `POST /v1/runs/stream` 中按需转发 `slotId`、`permissionPolicy`、`harnessMode`、`maxTurns` 与 `tieredTools`，同时保留缺省调用兼容性与 fail-closed 审批围栏。
-- 工作区 MCP 配置变更后，原有授权不再有效。跨主目录回归覆盖旧进程回收、单独重新授权及未授权目录重载不干扰已授权进程。
 - 修复 Dovet Web 端在实时流重连与远端删除频道/撤回消息后的状态漂移：断线重连收到 `connected(ws)` 时静默回补频道列表、`osmat` 与当前活跃房间（跳过首次挂载连接）；远端 `channelRemoved` 移除当前房间时同步清零 `osmat` 未读并静默刷新；输入框 Dovet 选择器与工作台弹窗（撤回确认、图片灯箱、删除频道确认）在目标消失、切房或 `serviceRevision` 变化时自动对账回退或关闭。
 - 统一 Antigravity Swarm 服务端与面板成员状态分类（`RUNNING`/`ACTIVE` 为执行中、`WAITING`/`IDLE`/`READY` 为待命中并计入 `activeCount`，`KILLED`/`ENDED` 为已结束，其余为已停止），为当前成员补充 `aria-current="true"`，补齐面板内嵌焦点环、粗指针 44px 触控热区、非活跃状态点对比度及刷新/切换失败的行内重试提示。
 - 修复侧聊滚动跟随与阅读位丢失问题：抽离 `useSidechatScrollStage` 复用对话视口滚动原语，上翻、展开折叠项或在纵向溢出代码块内滚动时暂停自动跟随并保留阅读位置，待回答与新回复到达、右栏切标签或关开抽屉不再强制拉底；在 `.sidechat-log-wrap` 内接入共享 `JumpToLatest` 按钮（保留胶囊尺寸与 `scrollbar-gutter: stable`），支持 `prefers-reduced-motion` 与滚轮/点按打断，点击后无滚动偏移地将键盘焦点交回侧聊输入框，清空侧聊或切主会话时自动重置。
