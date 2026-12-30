@@ -55,6 +55,7 @@
 - 设备页隐藏 Android 屏幕区时递增屏幕与媒体请求序号并清空忙态、错误与媒体回执，防止隐藏前的迟到响应在重新展开后回写；导航录制或回放点击发生回执漂移时，先刷新返回的新界面再停止录制/回放并提示漂移。
 - 远端会话在首条指令回执到达前或接管检测期间点击停止时，立即中止该会话的自动恢复检测并清理待恢复队列，避免收到 `session_not_bound` / `session_control_lost` 拒收后继续发起意外回合；已启动或已排队回合的正常停止保持不变。
 - 右侧栏看板（`ContextBoardPanel`）与团队（`ContextTeamPanel`）面板补齐恢复控制：侧栏顶栏为 `board` 与 `team` 标签接入手动刷新按钮并透传 `refresh` 触发即时可中止重载；首次加载改为 `.osmat-skeleton-card` 占位，加载失败改用带重试按钮的 `InlineErrorBanner`；变更错误改为带 `IconClose` 的可关闭 `.ctx-collab-alert.is-danger` 横幅；看板卡片删除确认新增"取消"按钮并在刷新移除卡片时自动重置；空看板显示引导卡片，当前会话无团队但存在未结束团队时列出可直接"打开会话"的入口，空留言板以简短提示替代空 `<ol>`，并补充行为单元测试。
+- 修复 `@osmat/protocol` 中 `indexSiblingBranches` 在对比分支或重新生成轮次调用工具后返回空 `siblingBranches` 的问题：从助手节点向上跨越 `tool_call`、`tool_result`、`system_delta`、`compaction`、`context_edit` 等中间非对话条目及同链中间助手节点追溯归属 `user` 祖先（带环路保护），同时过滤同线性工具循环内的严格祖先助手节点以避免误报同级分支，确保重载后 `GET /v1/sessions/:id?branch=active` 返回完整可切换的分支描述符。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 升级前含常驻助手来源的工作区摘要不再展示、注入普通对话或传给下一轮归纳。助手更换会话或删除前先清理关联摘要，保留工作区的自动归纳和召回偏好。
 - 将常驻助手（Bot）会话从共享工作区梦境（`WorkspaceDreams`）中隔离：运行时对助手会话关闭 `useDreams`（不注入共享梦境、用户轮次写入 `memoryWorkspace: null` 且不调度梦境归纳），在 `WorkspaceDreams` 中接入基于 `BotService.forSession` 的会话排除谓词以跳过自动与手动归纳中的旧轮次，并在删除助手（`DELETE /v1/bots/:id`）时调用 `purgeSession` 中止在途归纳并原子清除含该会话来源的 `workspace-summaries.json` 摘要，补充隔离与删除清理回归测试。
