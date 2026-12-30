@@ -592,10 +592,9 @@ internal object OnDeviceAgentHelpers {
         }
         "termux_exec" -> {
             val cmd = args["command"].strOrNull().orEmpty()
-            val workdir = args["workdir"].strOrNull()?.trim().orEmpty()
+            val workdir = args["workdir"].strOrNull()
             val timeoutMs = args["timeout_ms"].longOrNull() ?: EmbeddedPosixShell.DEFAULT_TIMEOUT_MS
-            val effectiveCmd = if (workdir.isNotEmpty() && !workdir.contains('\n') && !workdir.contains('\r')) "cd '${workdir.replace("'", "'\"'\"'")}' && $cmd" else cmd
-            val res = deps.posixShell.execute(effectiveCmd, sessionId, EmbeddedPosixShell.ENGINE_EMBEDDED_TERMUX, timeoutMs, onShellDelta, onActiveProcess)
+            val res = deps.posixShell.execute(cmd, sessionId, EmbeddedPosixShell.ENGINE_EMBEDDED_TERMUX, timeoutMs, onShellDelta, onActiveProcess, workdir = workdir)
             res.ok to res.toJson().toString()
         }
         "phone_screen_launch" -> {
