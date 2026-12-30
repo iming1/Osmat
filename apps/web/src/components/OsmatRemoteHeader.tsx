@@ -12,6 +12,7 @@ import { buildRunnerDeviceLabelMap } from '../lib/agenthubRunnerLabels';
 import { getAgentBrandMeta, isRemoteSessionRunning, sameProviderSessionId } from '../lib/agenthubSessionTree';
 import { humanizeToolStatusLabel } from '../lib/liveTurnProgress';
 import { toolActivity } from '../lib/turnActivity';
+import { useStreamingReply } from '../state/ephemeralStores';
 import { SessionUnreadDot } from '../state/sessionReadState';
 import { programLabel } from './TurnProgressIndicator';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
@@ -44,6 +45,7 @@ import { useRealElapsedLabel, useStabilizedStatusLabel } from './LiveTurnProgres
 import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
 import { SessionExportMenu } from './SessionExportMenu';
 import { SessionActionsMenu } from './SessionActionsMenu';
+import { supportsSidechat } from './Sidechat';
 
 export interface OsmatRemoteHeaderProps {
   store: OsmatProductStore;
@@ -107,22 +109,24 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
   const remoteSession = !inPluginStage ? agentHub?.activeSession ?? null : null;
   const activeSession = remoteSession || inPluginStage ? null : store.activeSession;
   const hasActiveChat = Boolean(activeSession || remoteSession);
+  const canSidechat = hasActiveChat && supportsSidechat(store.connectionMode);
   const chatKey = JSON.stringify([store.connectionMode, store.gatewayBaseUrl, agentHub?.endpointKey, store.settings?.agentHubAuthFingerprint,
     remoteSession?.runnerId, remoteSession?.hubSessionId, activeSession?.sessionId]);
   const sidechatOpen = store.rightSidebarOpen && store.rightSidebarTab === 'sidechat';
   const openSidechat = () => sidechatOpen ? store.setRightSidebarOpen(false) : store.openContextSidebar('sidechat');
   useEffect(() => {
-    if (!hasActiveChat && sidechatOpen) store.setRightSidebarOpen(false);
-  }, [hasActiveChat, sidechatOpen, store.setRightSidebarOpen]);
+    if (!canSidechat && sidechatOpen) store.setRightSidebarOpen(false);
+  }, [canSidechat, sidechatOpen, store.setRightSidebarOpen]);
   const sessionCheckpointCount = activeSession
     ? store.checkpoints.filter((c) => c.sessionId === activeSession.sessionId).length
     : 0;
   const resolvedTheme = resolveOsmatTheme(themeMode);
   const nativeApprovals = getNativeApprovalsList(store);
   const primaryNativeApproval = selectPrimaryNativeApproval(nativeApprovals, store.activeSession?.sessionId);
+  const suppressRemoteBannerForMobileNative = isMobile && Boolean(primaryNativeApproval);
   const remotePendingCount = (agentHub?.allPendingApprovals.length ?? 0) + (agentHub?.allPendingQuestions.length ?? 0);
   const totalBadgeCount = nativeApprovals.length + remotePendingCount;
-  const bannerRemoteApproval = !primaryNativeApproval
+  const bannerRemoteApproval = !suppressRemoteBannerForMobileNative
     ? agentHub?.allPendingApprovals.find(
         (a) =>
           !remoteSession ||
@@ -130,7 +134,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           (a.runnerId && a.runnerId !== remoteSession.runnerId),
       ) ?? null
     : null;
-  const bannerRemoteQuestion = !primaryNativeApproval && !bannerRemoteApproval
+  const bannerRemoteQuestion = !suppressRemoteBannerForMobileNative && !bannerRemoteApproval
     ? agentHub?.allPendingQuestions.find(
         (q) =>
           !remoteSession ||
@@ -144,6 +148,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
       ? store.streamingRun
       : null;
 
+  const replying = useStreamingReply(liveRunForSession?.sessionId);
   const rawLiveRunStatusText = (() => {
     if (!liveRunForSession) return '';
     const todos = liveRunForSession.todos;
@@ -155,6 +160,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
     }
     const runningTool = liveRunForSession.activeTools.findLast((item) => item.status === 'running');
     if (runningTool) return programLabel(toolActivity(runningTool), isEn) ?? humanizeToolStatusLabel(runningTool.name, isEn);
+    if (replying) return isEn ? 'Writing a reply' : '正在回复';
     return isEn ? 'Thinking…' : '正在思考…';
   })();
   const liveRunStatusText = useStabilizedStatusLabel(
@@ -436,10 +442,12 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
                 <span>{t.findInChat}</span>
               </button>
 
-              <button type="button" className={`header-action-pill${sidechatOpen ? ' active' : ''}`}
-                aria-expanded={sidechatOpen} aria-controls="osmat-context-sidebar" onClick={openSidechat}>
-                <IconChat size={15} /><span>{isEn ? 'Sidechat' : '侧聊'}</span>
-              </button>
+              {canSidechat && (
+                <button type="button" className={`header-action-pill${sidechatOpen ? ' active' : ''}`}
+                  aria-expanded={sidechatOpen} aria-controls="osmat-context-sidebar" onClick={openSidechat}>
+                  <IconChat size={15} /><span>{isEn ? 'Sidechat' : '侧聊'}</span>
+                </button>
+              )}
               <SessionExportMenu variant="pill" onSelectAction={handleHeaderExport} />
             </>
           ) : null}
@@ -471,6 +479,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
             key={chatKey}
             store={store}
             agentHub={agentHub}
+            activeRemoteSession={remoteSession}
             isMobile={isMobile}
             hasActiveChat={hasActiveChat}
             dark={resolvedTheme === 'dark'}
@@ -478,7 +487,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
             onTheme={onToggleQuickTheme}
             onFind={() => store.setFindInChatOpen(!store.findInChatOpen)}
             onExport={handleHeaderExport}
-            onSidechat={openSidechat}
+            onSidechat={canSidechat ? openSidechat : undefined}
             onOpenDesktop={onOpenDesktop}
             onManageRemote={onManageRemote}
           />
