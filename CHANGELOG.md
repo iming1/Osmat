@@ -105,6 +105,7 @@
 - 移动端侧聊右栏和上下文面板按可视高度避让软键盘，侧聊在输入法组词时不误发，手机普通 Enter 换行、桌面 Enter 发送。关闭面板时恢复入口焦点，已移到其他控件时不抢焦；紧凑桌面浮层保留非模态语义。
 
 - 修复远端历史快照仅按 `itemId` 确认已完成消息导致部分快照截断完整回复的问题：`analyzeConfirmedEvents`（经 `agentHubEventCompare.ts` 抽离的 `completedMessageEntryMatches`）要求 `entry.kind !== 'tool'`、角色兼容及非空正文完整覆盖（保留纯图片 `userMessage` 与无 `role` 旧快照兼容），`missingStreamContent` 在无 `turn_id` 分支跳过未确认消息 ID 避免部分快照自我确认，并补充回归测试。
+- 收紧远端会话终态守卫 `preserveFinishedCodexTurn` 的生效范围至 Codex 且 `bindingCursor` 未严格递增的场景：通过 `normalizeAgentProviderId` 同时校验 `incoming.agent` 与 `previous.agent`，并在双方 `bindingCursor` 均为正数且严格递增时放行新轮次 `running` 状态，修复受控非 Codex 会话（`claude`、`gemini`、`antigravity`、`osmat`、`acp`）及游标推进后的新轮次在 SSE 与快照轮询下被压回 `completed` 的问题，同时保留未携带游标或游标未推进的旧 Codex 快照防回弹保护并补充回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
