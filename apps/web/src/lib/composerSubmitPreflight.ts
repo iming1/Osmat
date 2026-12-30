@@ -6,7 +6,12 @@
  */
 import type { MutableRefObject } from 'react';
 import { expandSlashCommandPrompt } from '@osmat/harness';
-import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
+import {
+  MAX_IMAGE_FILE_BYTES,
+  MAX_IMAGE_TOTAL_BYTES,
+  MAX_REMOTE_ATTACHMENT_BYTES,
+  MAX_REMOTE_COMMAND_BYTES,
+} from '@osmat/protocol';
 import { DEFAULT_PERMISSION, isComposerPermission, remotePermissionSettings, type ComposerPermission } from './composerPermissions';
 import { buildRemoteReservedSlashCommandIds, isCodexGoalCommand } from './agentSlashCommands';
 import { resolveWireWorkspaceId } from './agenthubSessionTree';

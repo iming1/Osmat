@@ -5,7 +5,7 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { getActiveStoreMessages } from '../i18n/storeToastMessages';
+import { getActiveStoreMessages, resolveActiveLocale } from '../i18n/storeToastMessages';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord,
   HarnessMode, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, PermissionPolicy,
@@ -45,7 +45,7 @@ import {
   createModelEffortMemory, resolveRestoredSessionModelAndEffort,
 } from './composerPreferences';
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
-import { estimateBase64DecodedBytes } from '../lib/composerSubmitPreflight';
+import { prepareLocalQueuedEdit } from '../lib/composerQueueEdit';
 import {
   mergeBootstrapSessionsPreservingEntries,
   registerWakeFreshnessListeners, resolveActiveQueuedPrompt, resolveBootstrapLocalSession, resolveInitialProductBootDefaults,
@@ -577,20 +577,21 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     queuedBySessionRef.current = next;
     setQueuedBySession(next);
   }, []);
-  const editQueuedPrompt = useCallback((itemId: string) => {
+  const editQueuedPrompt = useCallback((itemId: string): boolean => {
     const { next, removed } = removeQueuedItemFromRecord(queuedBySessionRef.current, itemId);
     if (!removed || removed.sessionId !== activeSessionIdRef.current || removed.sessionId !== activeSessionId ||
-        (removed.steerRunId && !removed.paused)) return;
+        (removed.steerRunId && !removed.paused)) return false;
+    const prepared = prepareLocalQueuedEdit(
+      removed, imagesByScopeRef.current, documentsByScopeRef.current, resolveActiveLocale() === 'en',
+    );
+    if (!prepared.ok) { pushToast(prepared.errorMessage); return false; }
     setComposerTextValue([getComposerText(), removed.text].filter(Boolean).join('\n\n'));
-    addImageAttachments((removed.images ?? []).map((file, index) => ({
-      ...file, id: `${itemId}-img-${index}`, name: file.name || `image-${index + 1}`, sizeBytes: estimateBase64DecodedBytes(file.dataBase64),
-    })));
-    addDocumentAttachments((removed.documents ?? []).map((file, index) => ({
-      ...file, id: `${itemId}-doc-${index}`, name: file.name || `document-${index + 1}.pdf`, sizeBytes: estimateBase64DecodedBytes(file.dataBase64),
-    })));
+    addImageAttachments(prepared.images);
+    addDocumentAttachments(prepared.documents);
     queuedBySessionRef.current = next;
     setQueuedBySession(next);
-  }, [activeSessionId, addImageAttachments, addDocumentAttachments]);
+    return true;
+  }, [activeSessionId, addImageAttachments, addDocumentAttachments, documentsByScopeRef, imagesByScopeRef, pushToast]);
 
   const {
     liveEntriesRef, promptSuggestion, clearPromptSuggestion, sendPrompt,

@@ -12,6 +12,7 @@
 - 优化远端快照对账守卫（`agentHubSnapshotGuard.ts`）在大历史会话下的时间复杂度：抽离无跨调用缓存的每调用临时索引子模块 `apps/web/src/state/agentHubSnapshotIndex.ts`，在 `agentHubEventCompare.ts` 导出纯函数 `getToolArgsSignature` 与 `getToolNameTokens` 并按次记忆化，将 `analyzeConfirmedEvents`、`snapshotConfirmsStreamingTail` 与 `collectEventMarkers` / `shouldRejectRegressiveBackgroundSnapshot` 中的嵌套线性扫描替换为基于 `Map`/`Set` 的按需索引查询，保持全部既有导出签名与 1-to-1 工具认领及轮次隔离语义不变，并补充回归与 2,000 条线性扩展测试。
 - 修复服务端 PDF 追问字节上限校验与流前失败回退元数据遗漏：`ProductRunRegistry.enqueueSteer` 将 `item.documents` 的 `dataBase64.length` 与 UTF-8 `extractedText` 字节数纳入 `MAX_RUN_BODY_BYTES` 队列上限统计（超限时返回 `413 payload_too_large`），同时 `POST /v1/runs/stream` 流前异常回退落盘保留 `attachedDocuments` 与解析后的 `harnessMode`（路由前 `auto` 映射为 `pi-sovereign`），并补充单元与 HTTP 回归测试。
 - 工作区 MCP 配置变更后，原有授权不再有效。跨主目录回归覆盖旧进程回收、单独重新授权及未授权目录重载不干扰已授权进程。
+- 修复本机与远端队列"追加到草稿编辑"绕过附件字节预算及关闭菜单丢焦点的问题：在移除排队项前预校验本机图片（单张 5 MiB / 合计 20 MiB）、本机 PDF（单份 10 MiB / 合计 20 MiB）与远端消息信封（单文件 6 MiB / 合计 10 MiB），超限时保留排队项与当前草稿并弹出本地化提示；补齐本机发送与运行中引导的 PDF 总量前置校验；接受编辑后在桌面端将键盘焦点移至输入框末尾，超限拒绝时恢复焦点到队列菜单按钮。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
