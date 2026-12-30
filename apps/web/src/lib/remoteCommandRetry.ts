@@ -16,6 +16,7 @@ import {
 } from './agenthubRemoteClient';
 import type { AgentHubControlPhase, ControlFsmEvent, OptimisticRemotePrompt } from '../state/agentHubFsm';
 import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
+import { clearDirectPromptCmdId } from './remoteInFlightJournal';
 import {
   applyAcceptedTurnStartToSessions,
   applyDispatchOutcomeToOptimisticPrompt,
@@ -30,6 +31,7 @@ import {
   findRemoteSession,
   getSendPromptBlockReason,
   hasPendingAsyncStart,
+  hasTerminalCommandReceipt,
   isNonAtomicConnectOnlyRetry,
   isTerminalFailureReceiptStatus,
   isTerminalTurnMismatchResult,
@@ -57,6 +59,7 @@ export {
   findRemoteSession,
   getSendPromptBlockReason,
   hasPendingAsyncStart,
+  hasTerminalCommandReceipt,
   isNonAtomicConnectOnlyRetry,
   isTerminalFailureReceiptStatus,
   isTerminalTurnMismatchResult,
@@ -297,14 +300,6 @@ function recordPendingApprovalCmdId(cmdIds: Map<string, string>, decisionKey: st
   pending.set(decisionKey, clientCmdId);
 }
 
-function hasTerminalApprovalReceipt(res: ApprovalDispatchResult, activeCmdId?: string): boolean {
-  const receipt = extractRemoteCommandReceipt(res);
-  return (
-    isTerminalFailureReceiptStatus(receipt?.status) &&
-    (!receipt?.client_cmd_id || !activeCmdId || receipt.client_cmd_id === activeCmdId)
-  );
-}
-
 export function getOrCreateApprovalCmdId(
   cmdIds: Map<string, string>,
   key: string,
@@ -373,7 +368,7 @@ export function settleApprovalDispatch(
     return { outcome, succeeded: true, tactile: approved ? 'confirm' : 'light', removeApproval: true };
   }
   const hasPendingAttempt = Boolean(activeCmdId && pendingApprovalCmdIds.get(cmdIds)?.get(decisionKey) === activeCmdId);
-  if (!hasPendingAttempt || hasTerminalApprovalReceipt(res, activeCmdId)) {
+  if (!hasPendingAttempt || hasTerminalCommandReceipt(res, activeCmdId)) {
     clearApprovalCmdIds(cmdIds, key, approved);
   }
   return { outcome: false, succeeded: false, tactile: 'reject', removeApproval: false };
@@ -468,6 +463,7 @@ export async function executeUnknownOutcomeRetry(
     if (!isConnectionCurrent()) return 'resent_failed';
     const decision = resolveRemoteCommandRetryStatus(detail.ok ? detail.data : null, prompt.clientCmdId, prompt.hubSessionId);
     if (decision.action === 'reconcile') {
+      clearDirectPromptCmdId(prompt.runnerId, prompt.hubSessionId, prompt.clientCmdId);
       setOptimisticPrompts((prev) =>
         prev.map((item) =>
           item.id === prompt.id && canReconcileActiveRetryPrompt(item, activeClientCmdId)
@@ -526,6 +522,7 @@ export async function executeUnknownOutcomeRetry(
       decision.reason === 'indeterminate' ||
       decision.reason === 'not_found';
     if (decision.reason === 'terminal_failure') {
+      clearDirectPromptCmdId(prompt.runnerId, prompt.hubSessionId, prompt.clientCmdId);
       activeClientCmdId = makeCmdId();
       setOptimisticPrompts((prev) =>
         prev.map((item) =>
@@ -560,6 +557,9 @@ export async function executeUnknownOutcomeRetry(
     const preserveUnknownOutcome =
       isUnknownOutcomeError(result.errorCode) ||
       (unreconciledPriorAttempt && !hasTerminalReceipt && !hasTerminalTurnMismatch);
+    if (result.ok || !preserveUnknownOutcome) {
+      clearDirectPromptCmdId(prompt.runnerId, prompt.hubSessionId, activeClientCmdId);
+    }
     setOptimisticPrompts((prev) =>
       prev.map((item) => {
         if (item.id !== prompt.id || !canReconcileActiveRetryPrompt(item, activeClientCmdId)) return item;

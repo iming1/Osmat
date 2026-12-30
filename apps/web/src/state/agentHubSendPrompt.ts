@@ -9,6 +9,7 @@ import {
   retainUnreconciled,
 } from '../lib/remoteCommandRetry';
 import { acquireDirectPromptCmdId, clearDirectPromptCmdId } from '../lib/remoteInFlightJournal';
+import { rebindPendingRemoteSubmitDraft } from '../lib/remoteComposerDraftHandoff';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import type { SendRemotePromptOptions, UseAgentHubActionsParams } from './agentHubActionTypes';
 import { remoteUserKey, transitionControlFsm, type OptimisticRemotePrompt } from './agentHubFsm';
@@ -57,7 +58,7 @@ export async function dispatchRemotePrompt(params: PromptDispatch) {
     const rejected = res.outcome === 'failed' && receipt?.status === 'rejected' && receipt.client_cmd_id === clientCmdId &&
       (!envelope?.client_cmd_id || envelope.client_cmd_id === clientCmdId) &&
       (!envelope?.hub_session_id || envelope.hub_session_id === hubSessionId) && matchesPromptReceipt(entry, receipt);
-    if (params.sameConnection() && (res.ok || res.outcome === 'not_delivered' || rejected)) {
+    if (params.sameConnection() && (res.ok || res.outcome !== 'indeterminate')) {
       clearDirectPromptCmdId(runnerId, hubSessionId, clientCmdId);
     }
     return { res, command, acquireControl, startedAt, rejection: rejected ? receipt.code : undefined, cancelled: false };
@@ -91,7 +92,7 @@ export async function dispatchRemotePrompt(params: PromptDispatch) {
   if (params.signal?.aborted) return first ? { ...first, cancelled: true } : undefined;
   const { runner, binding } = confirmed;
   const current = findRemoteSession(params.sessionsRef.current, runnerId, hubSessionId);
-  if (!params.isCurrent() || (unbound && !runner.connectInitialPrompt) || !current?.online ||
+  if (!params.isCurrent() || (unbound && runner.connectInitialPrompt === false) || !current?.online ||
       current.hostGeneration !== hostGen || binding.hubSessionId !== hubSessionId ||
       !sameProviderSessionId(current.providerSessionId, target.providerSessionId) || current.desktopActive ||
       (current.currentTurnId && current.currentTurnId !== options.expectedTurnId) ||
@@ -100,10 +101,15 @@ export async function dispatchRemotePrompt(params: PromptDispatch) {
     ...item, currentTurnId: null, controlConnected: false, executionState: binding.executionState, bindingStateAtMs: confirmed.snapshotStartedAt,
   }));
   if (!unbound) return send();
+  const cleanModel = options.model?.trim() ?? '';
   return send(undefined, {
     ...buildTakeControlCommand(binding, runner), ...permissions,
-    ...(options.model ? { model: options.model } : {}),
-    initial_prompt: { text, permission_mode: permissions.permission_mode, model: options.model, effort: options.effort || undefined, attachments: options.attachments },
+    ...(cleanModel ? { model: cleanModel } : {}),
+    initial_prompt: {
+      text, permission_mode: permissions.permission_mode,
+      ...(cleanModel ? { model: cleanModel } : {}),
+      effort: options.effort || undefined, attachments: options.attachments,
+    },
   });
 }
 
@@ -162,6 +168,7 @@ export function settleRemotePromptDispatch(params: {
     setControlPhase(p => transitionControlFsm(p, { type: 'CMD_FAIL', action: 'prompt', fallbackControlled: Boolean(current?.controlConnected) }));
   }
   onToastRef.current(errMsg);
-  options.onOptimisticFailed?.();
+  if (options.replaceOptimisticId) rebindPendingRemoteSubmitDraft(options.replaceOptimisticId, optId);
+  options.onOptimisticFailed?.(optId);
   return false;
 }
