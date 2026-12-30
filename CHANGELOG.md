@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 同轮密钥都被限流时，在既有等待上限内按可重试密钥中最长的等待时间重新开始，避免较短的 `Retry-After` 让其他密钥提前重试。已耗尽额度或认证失败的密钥不参加下一轮。
 - 备份已恢复但配置或命令列表刷新返回失败时，提示手动刷新，不再报告全部成功。取消或被新请求替代的命令刷新不触发错误提示。
 - Windows 旧 Runner 迁移测试使用有效的同设备身份，确保解绑后重启不会恢复旧绑定，避免因无效身份被拒而漏测迁移标记。
 - 独立模式的提示词预览、工具目录和运行开始事件共享模式判定。弱模型显式选择 DAG 时不再误报为普通守卫模式，规划预览仍只读。
@@ -17,6 +18,7 @@
 - 修复本机与远端队列"追加到草稿编辑"绕过附件字节预算及关闭菜单丢焦点的问题：在移除排队项前预校验本机图片（单张 5 MiB / 合计 20 MiB）、本机 PDF（单份 10 MiB / 合计 20 MiB）与远端消息信封（单文件 6 MiB / 合计 10 MiB），超限时保留排队项与当前草稿并弹出本地化提示；补齐本机发送与运行中引导的 PDF 总量前置校验；接受编辑后在桌面端将键盘焦点移至输入框末尾，超限拒绝时恢复焦点到队列菜单按钮。
 - 本机冷开长会话的对话内查找（Find-in-Chat）接入分页状态与完整历史按需加载：在存在未加载的更早消息时显示未加载条数与 "加载完整历史" 按钮（加载中标示 `aria-busy`，失败时保留已渲染消息并展示可无障碍播报的重试提示），在 `0 / 0` 时按回车可触发单次完整历史补载并在加载后自动重索引与定位命中；`loadFullHistory` 在已有内容时改为非破坏式加载，`handleLoadOlderHistory` 改为等待拉取成功后再推进 `windowLimit`。
 - 修复配置备份恢复卡片（`SettingsBackupCard`）将网络断开或 `5xx` 异常误判为“备份校验未通过（未修改任何文件）”的问题：抽离纯函数模块 `apps/web/src/components/settingsBackupRestoreState.ts` 区分 `validation`、`transport`、`uncertain_apply` 与 `refresh_partial` 四类双语提示（应用阶段断网/异常显示结果未确认警告并清理确认流），补充 `ConfigRestorePreview` 运行时字段校验防畸形响应崩溃，并在提交恢复后以 `Promise.allSettled` 结算刷新调用确保清理状态与提示完整执行。
+- 为模型服务商配置新增带标签的多 API Key 密钥池（`apiKeys`）、轮询分配与自动故障切换：单个配置可维护多把带可选标签与独立启用开关的密钥并兼容旧版单密钥自动迁移；服务端通过单调本地时钟（`ProviderKeyPoolRuntime`）按配置与源站轮询已启用密钥并在首个输出前遇到 HTTP 401 或 429（含额度耗尽）时自动冷却故障密钥并切换至下一把可用密钥，修改端点源站或跨源复制时严格阻断旧密钥复用；默认配置备份与错误文案统一脱敏全部池内密钥且合并恢复仅在配置 ID、密钥 ID 与源站一致时保留本地密钥；同步提供 Web 设置页密钥池编辑器（`SettingsProviderApiKeyPool`）与 Android 端 `GatewayModelProfiles` 协议兼容。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复多模型并行对比（`POST /v1/runs/compare`）在运行中触发守卫提醒或自动压缩时截断会话历史的问题：`remapAndPersistEntries` 改为仅剥离本轮初始合成 `user` 与前置合成 `system_delta`，保留运行中插入的 `user` 守卫提醒与 `system_delta`，并按完整 `droppedId -> replacementId` 映射重绑 `parentId`、`compaction.firstKeptEntryId` 与 `context_edit.targetEntryId`，确保持久化节点无悬空引用。
