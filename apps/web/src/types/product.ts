@@ -19,7 +19,7 @@ import type { WebSearchSettingsPatch } from '../state/webSearchSettings';
 export type { QueuedFollowUpItem, ModelProviderProfile, ModelProviderProfilePatch, WebSearchSettingsPatch };
 
 export type MainPageId = 'chat' | 'terminal' | 'prompts' | 'devices';
-export type RightSidebarTabId = 'host' | 'collab' | 'team' | 'board' | 'review' | 'files' | 'prompts' | 'devices' | 'steps' | 'sidechat' | 'subagents';
+export type RightSidebarTabId = 'host' | 'collab' | 'team' | 'board' | 'review' | 'files' | 'prompts' | 'snippets' | 'devices' | 'steps' | 'sidechat' | 'subagents';
 export type SessionFilterKind = 'all' | 'pinned' | 'archived';
 export type ConnectionRuntimeMode = 'server-hub' | 'android-standalone' | 'browser-local' | 'platform-gateway';
 export type ProductEffortLevel = ReasoningEffort | '';

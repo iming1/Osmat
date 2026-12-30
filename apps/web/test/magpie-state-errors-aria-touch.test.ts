@@ -566,10 +566,11 @@ describe('Magpie state, errors, ARIA, and touch target hardening', () => {
 
   it('expands header icon, stage tab, and header pill touch targets to >= 44px on coarse pointer and narrow viewports', () => {
     const stageCss = readFileSync(resolve(process.cwd(), 'apps/web/src/styles/magpie-stage.css'), 'utf8');
+    const headerCss = readFileSync(resolve(process.cwd(), 'apps/web/src/styles/ux-v269.css'), 'utf8');
     const pluginCss = readFileSync(resolve(process.cwd(), 'apps/web/src/styles/magpie-plugin.css'), 'utf8');
 
     expect(stageCss).toContain('@media (pointer: coarse), (max-width: 700px)');
-    expect(stageCss).toMatch(/\.mp-header-icon-btn[\s\S]*?min-width:\s*44px;[\s\S]*?min-height:\s*44px;/);
+    expect(headerCss).toMatch(/\.remote-icon-btn,[^{}]*\.mp-header-icon-btn\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/);
     expect(stageCss).toMatch(/\.mp-stage-tab\s*\{\s*min-height:\s*44px;/);
     expect(pluginCss).toContain('@media (pointer: coarse), (max-width: 700px)');
     expect(pluginCss).toMatch(/\.mp-header-pill\s*\{\s*min-height:\s*44px;/);

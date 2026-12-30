@@ -760,6 +760,10 @@ export class ProductStore {
     this.runRegistry.abortAllActiveRuns();
   }
 
+  abortAndDrainActiveRuns(timeoutMs?: number) {
+    return this.runRegistry.abortAndDrainActiveRuns(timeoutMs);
+  }
+
   async flush(): Promise<void> {
     if (this.sqlite) this.sqlite.flushSync();
     if (this.writer) await this.writer.flush();
