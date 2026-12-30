@@ -58,7 +58,7 @@ export async function readSyncedTranscript(hub: AgentHubGlobalStore, session: Re
 }
 
 function messageMatcher(query: string, signal: AbortSignal) {
-  const needle = query.toLowerCase();
+  const needle = query.replace(/\s+/g, ' ').toLowerCase();
   let deadline = performance.now() + 6;
   return async (items: readonly RemoteTranscriptItem[]) => {
     for (const item of items) {
@@ -68,7 +68,8 @@ function messageMatcher(query: string, signal: AbortSignal) {
       }
       if (signal.aborted) return;
       if (item.kind !== 'user' && item.kind !== 'assistant') continue;
-      const text = splitThinkingContent(item.text, true).cleanText.replace(/\s+/g, ' ');
+      const visible = item.kind === 'user' ? item.text : splitThinkingContent(item.text, true).cleanText;
+      const text = visible.replace(/\s+/g, ' ');
       const pos = text.toLowerCase().indexOf(needle);
       if (pos !== -1) return text.slice(Math.max(0, pos - 32), pos + needle.length + 70);
     }
