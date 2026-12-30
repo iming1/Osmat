@@ -130,6 +130,7 @@ internal object SessionStoreSupport {
         titleHint: String? = null,
         activeAccount: PcSessionContextSupport.AgentHubAccountScope? = null,
         allowedTools: List<String>? = null,
+        harnessMode: String? = null,
     ): Pair<SecureConfigStore.StoredSessionRecord, List<SecureConfigStore.StoredSessionRecord>> {
         val now = System.currentTimeMillis()
         val mutable = existing.toMutableList()
@@ -174,7 +175,7 @@ internal object SessionStoreSupport {
             messages = trimmedMsgs,
             pinned = current?.pinned ?: false,
             archived = current?.archived ?: false,
-            harnessMode = current?.harnessMode ?: "pi-sovereign",
+            harnessMode = harnessMode?.trim()?.takeIf { it.isNotEmpty() } ?: current?.harnessMode ?: "pi-sovereign",
             executionPlane = current?.executionPlane ?: "phone-direct-api",
             strengthProfile = current?.strengthProfile.orEmpty(),
             effort = current?.effort.orEmpty(),
@@ -642,7 +643,7 @@ internal object SessionStoreSupport {
                         }
                         refs.add(ProjectedEntryRef(tcEntryId, listOf(legacyTcId, "${baseId}_tc_$tcIdx"), "tool_call", idx, rawTcId))
                         if (collectJson != null) {
-                            val status = if (errorByCallId?.get(rawTcId) == true) "failed" else "completed"
+                            val status = if (errorByCallId?.get(rawTcId) == false) "completed" else "failed"
                             val parentSnap = prevEntryId
                             collectJson.add(buildJsonObject {
                                 put("id", tcEntryId)
