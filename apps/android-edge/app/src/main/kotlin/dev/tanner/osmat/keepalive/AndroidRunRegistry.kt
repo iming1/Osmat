@@ -1,6 +1,7 @@
 package dev.tanner.osmat.keepalive
 
 import dev.tanner.osmat.privilege.ProcessTreeReaper
+import dev.tanner.osmat.security.PcSessionContextSupport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -345,42 +346,11 @@ class AndroidRunRegistry(
                     if (entry.cancelled.get()) throw CancellationException("Run aborted.")
                     block(handle)
                 } catch (e: CancellationException) {
-                    if (!entry.terminalEmitted) {
-                        val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
-                        publishEventInternal(
-                            entry,
-                            "run_error",
-                            buildJsonObject {
-                                put("type", "run_error")
-                                put("ok", false)
-                                put("runId", entry.runId)
-                                put("sessionId", entry.sessionId)
-                                put("turn", 0)
-                                put("code", "RUN_ABORTED")
-                                put("aborted", true)
-                                put("message", msg)
-                                put("error", msg)
-                            }.toString(),
-                        )
-                    }
+                    val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
+                    publishTerminalRunError(entry, "RUN_ABORTED", msg, aborted = true)
                 } catch (t: Throwable) {
-                    if (!entry.terminalEmitted) {
-                        val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
-                        publishEventInternal(
-                            entry,
-                            "run_error",
-                            buildJsonObject {
-                                put("type", "run_error")
-                                put("ok", false)
-                                put("runId", entry.runId)
-                                put("sessionId", entry.sessionId)
-                                put("turn", 0)
-                                put("code", "RUN_INTERNAL_ERROR")
-                                put("message", msg)
-                                put("error", msg)
-                            }.toString(),
-                        )
-                    }
+                    val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+                    publishTerminalRunError(entry, "RUN_INTERNAL_ERROR", msg)
                 } finally {
                     releaseRunWakeLock(entry)
                 }
@@ -590,6 +560,26 @@ class AndroidRunRegistry(
         )
     }
 
+    fun rejectPendingRemotePcApprovals(
+        reason: String = "AgentHub account changed or signed out.",
+    ): Int {
+        val rejected = synchronized(lock) {
+            activeRuns.values.mapNotNull { entry ->
+                val pending = entry.pendingApproval?.takeIf { PcSessionContextSupport.isRemotePcToolName(it.toolName) }
+                    ?: return@mapNotNull null
+                entry.pendingApproval = null
+                entry.status = STATUS_RUNNING
+                entry to pending
+            }
+        }
+        for ((entry, pending) in rejected) {
+            dismissApprovalNotification(pending.approvalId)
+            acquireRunWakeLock(entry)
+            pending.deferred.complete(ApprovalDecision(approved = false, reason = reason))
+        }
+        return rejected.size
+    }
+
     override fun close() {
         val snapshot: List<ActiveRunEntry>
         val subscribersToClose = ArrayList<RunSubscriber>()
@@ -608,6 +598,30 @@ class AndroidRunRegistry(
         }
         notifySubscribersClosed(subscribersToClose)
         scope.cancel()
+    }
+
+    private fun publishTerminalRunError(
+        entry: ActiveRunEntry,
+        code: String,
+        msg: String,
+        aborted: Boolean = false,
+    ) {
+        if (entry.terminalEmitted) return
+        publishEventInternal(
+            entry,
+            "run_error",
+            buildJsonObject {
+                put("type", "run_error")
+                put("ok", false)
+                put("runId", entry.runId)
+                put("sessionId", entry.sessionId)
+                put("turn", 0)
+                put("code", code)
+                if (aborted) put("aborted", true)
+                put("message", msg)
+                put("error", msg)
+            }.toString(),
+        )
     }
 
     private fun publishEventInternal(entry: ActiveRunEntry, event: String, dataJson: String): Long {

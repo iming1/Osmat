@@ -551,6 +551,7 @@ class OnDeviceAgentRunner(
                             }
                         else -> runGuardedToolCall(
                             params, runControl, sessionAllowedTools, grantedAllowedToolsInRun, sessionEpoch, turn, call,
+                            expectedPcAccount = pcAccountBefore, activeAgentHubAccount = ::activeAgentHubAccount,
                             onTodoUpdated = { todos ->
                                 currentTodos = todos
                                 emit("todo_update", buildJsonObject { put("type", "todo_update"); put("runId", params.runId); put("sessionId", params.sessionId); put("todos", todos) })
@@ -699,6 +700,8 @@ class OnDeviceAgentRunner(
         sessionEpoch: Long,
         turn: Int,
         call: PhoneDirectWireClient.AgentToolCall,
+        expectedPcAccount: AgentHubAccountScope?,
+        activeAgentHubAccount: () -> AgentHubAccountScope?,
         onTodoUpdated: (JsonArray) -> Unit,
         onShellDelta: (String, String) -> Unit,
         checkCancelled: suspend () -> Unit,
@@ -713,6 +716,7 @@ class OnDeviceAgentRunner(
                 val denied = dec.reason?.takeIf { it.isNotBlank() } ?: "用户拒绝执行工具 ${call.name}。"
                 return Triple("blocked", false, buildJsonObject { put("ok", false); put("code", "USER_DENIED_APPROVAL"); put("error", "[USER_DENIED_APPROVAL] $denied") }.toString())
             }
+            OnDeviceToolPersistenceSupport.checkRemotePcAccountFence(call.name, expectedPcAccount, activeAgentHubAccount())?.let { return it }
             if (dec.allowInSession && approvalReq.code != "HIGH_RISK_SHELL_APPROVAL") {
                 sessionAllowedTools.add(call.name)
                 grantedAllowedToolsInRun.add(call.name)
@@ -723,6 +727,7 @@ class OnDeviceAgentRunner(
                 }
             }
         }
+        OnDeviceToolPersistenceSupport.checkRemotePcAccountFence(call.name, expectedPcAccount, activeAgentHubAccount())?.let { return it }
         val currentJob = currentCoroutineContext()[Job]
         val isCancelled: () -> Boolean = {
             runControl?.isCancelled?.invoke() == true ||
