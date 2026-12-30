@@ -16,6 +16,30 @@ export function getDovetResyncRooms(activeRoom: string): string[] {
   return activeRoom === 'osmat' ? ['osmat'] : ['osmat', activeRoom];
 }
 
+export function createDovetLiveResyncController(
+  getActiveRoom: () => string,
+  refreshChannels: () => unknown,
+  refreshRoom: (room: string, opts: { silent: boolean }) => unknown,
+) {
+  let needsReconnectResync = false;
+  return {
+    resyncNow() {
+      void refreshChannels();
+      for (const room of getDovetResyncRooms(getActiveRoom())) {
+        void refreshRoom(room, { silent: true });
+      }
+    },
+    markDisconnected() {
+      needsReconnectResync = true;
+    },
+    onConnected(mode: 'ws' | 'poll'): { streamState: 'live' | 'poll'; shouldResync: boolean } {
+      const shouldResync = shouldResyncOnDovetWsConnect(needsReconnectResync, mode);
+      needsReconnectResync = false;
+      return { streamState: mode === 'ws' ? 'live' : 'poll', shouldResync };
+    },
+  };
+}
+
 export function reconcileDovetPickerRoom(
   currentRoom: string,
   availableRoomIds: readonly string[],
