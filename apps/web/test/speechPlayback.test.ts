@@ -231,6 +231,18 @@ describe('speechPlayback utility', () => {
     expect(normalizeReadableText('~~~lang`name\nhidden\n~~~\nAfter')).toBe('After');
   });
 
+  it.each(['\n', '\r\n'])('skips multiline code spans within one paragraph with %j line endings', newline => {
+    for (const ticks of ['```', '````']) {
+      const lines = [`Intro ${ticks}foo`, `  bar${ticks} prose`];
+      expect(normalizeReadableText(lines.join(newline))).toBe('Intro prose');
+      for (const boundary of ['', '  ', '# Chapter', '- Item', '> Quote', '~~~\nhidden\n~~~']) {
+        const readable = normalizeReadableText([lines[0], boundary, lines[1]].join(newline));
+        expect(readable).toContain('foo');
+        expect(readable).toContain('bar');
+      }
+    }
+  });
+
   it.each(['\u3000', '\u00a0'])('does not treat %j as Markdown fence padding', (space) => {
     for (const fence of ['```', '~~~~']) {
       expect(normalizeReadableText(`Intro\n${space}${fence}literal\nConclusion`)).toContain('Conclusion');

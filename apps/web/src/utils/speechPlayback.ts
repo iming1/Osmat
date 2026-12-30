@@ -75,20 +75,23 @@ export function isSpeechPlaybackSupported(): boolean {
 export function normalizeReadableText(markdown: string): string {
   if (!markdown) return '';
   let fence = '';
-  let text = markdown.split(/\r\n?|\n/).filter((line) => {
+  const lines = markdown.split(/\r\n?|\n/).map((line) => {
     const match = /^[ \t]*(`{3,}|~{3,})/.exec(line);
-    if (!match) return !fence;
+    if (!match) return fence ? '' : line;
     const marker = match[1]!;
     const suffix = line.slice(match[0].length);
     if (!fence) {
-      if (marker[0] === '`' && suffix.includes('`')) return true;
+      if (marker[0] === '`' && suffix.includes('`')) return line;
       fence = marker;
     } else if (marker.startsWith(fence) && /^[ \t]*$/.test(suffix)) {
       fence = '';
     }
-    return false;
-  }).join('\n');
-  text = text.replace(/(?<!`)(`{3,})(?!`)[^\n]*?(?<!`)\1(?!`)/g, ' ');
+    return '';
+  });
+  let text = lines.join('\n')
+    .split(/\n(?=[ \t]*(?:\n|>|(?:#{1,6}|[-+*]|\d{1,9}[.)])[ \t]))/)
+    .map(block => block.replace(/(?<!`)(`{3,})(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' '))
+    .join('\n');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
