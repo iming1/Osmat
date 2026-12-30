@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
 - 优化移动端对话体验、横屏悬浮窗适配、统一分组操作与本机 Claude Code CLI 探测：
   - **Android 横屏悬浮窗适配**（`OsmatWorkOverlayView.kt`、`WorkOverlayControls.kt`、`FloatingSessionWindow.kt`、`remote-timeline-composer.css`）：横屏展开窗口改为宽屏比例与紧贴安全区高度，顶栏按钮自动紧凑化；贴边收起把手在横屏按安全区缩放并避开左右挖孔与导航栏；监听 `DisplayManager.DisplayListener` 与 `ComponentCallbacks`，后台横竖屏切换时实时重算尺寸并同步 WebView 安全区。
   - **输入框底部遮罩防漏字**（`chatViewportAnchors.ts`、`useChatViewportStage.ts`、`timelineFindIndex.ts`、`remote-timeline-composer.css`）：保留消息滚至输入框顶部与圆角后方的无断层体验，将 `--composer-overlap` 严格截断在顶层卡片圆角安全切入量之内，避免多卡片停靠区产生超大负边距并同步会话内查找居中高度，彻底消除输入框下方底部间距/安全区露出聊天文字的问题。
