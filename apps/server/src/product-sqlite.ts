@@ -44,7 +44,7 @@ import {
   type SessionSearchHit,
   type SessionSearchOptions,
 } from './product-sqlite-search.js';
-import { hasSessionBranches, parseSessionEntryRows } from './session-page-helpers.js';
+import { hasSessionBranches, parseSessionEntryRows, readColdBranchPage, type SessionPageOptions } from './session-page-helpers.js';
 import { clearCleanSqliteClose, closeSqliteWithWalTruncate, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export {
@@ -594,6 +594,11 @@ export class ProductSqliteEngine {
         : this.stSelectSessionEntriesFromSeq.all(sessionId, Math.max(0, opts.offset ?? 0), Math.max(1, opts.limit)))
       : this.stSelectSessionEntries.all(sessionId);
     return parseSessionEntryRows(sessionId, rows);
+  }
+
+  getBranchPage(meta: SessionSummaryRow, opts: SessionPageOptions) {
+    this.flushBeforeRead();
+    if (!this.closed) return readColdBranchPage(this.db, meta, opts);
   }
 
   getLatestSessionEntryId(sessionId: string): string | undefined {
