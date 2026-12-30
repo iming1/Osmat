@@ -7,7 +7,7 @@
  * Author: Tanner
  */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { analyzeTaskPrompt, buildHarnessToolSchemas, routeTaskAndModel } from '@osmat/harness';
+import { analyzeTaskPrompt, buildHarnessToolSchemas, initializeLoopToolSurface, isStrictReadonlyToolName, routeTaskAndModel } from '@osmat/harness';
 import { classifyModel } from '@osmat/plugins/model-catalog';
 import { DEFAULT_DIY_PROFILE } from '@osmat/plugins/registry';
 import type { CompiledPromptToolDescriptor, SkillCategory, SkillDocument } from '@osmat/protocol';
@@ -150,12 +150,16 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   };
 
   const useLiveAndroidCatalog = hasLiveAndroidToolCatalog(isAndroidStandalone, store.compiledPrompt);
+  const isPlanMode = store.permissionPolicy === 'plan';
 
   const allRegisteredTools = useMemo<ReadonlyArray<CompiledPromptToolDescriptor>>(() => {
     if ((store.connectionMode === 'server-hub' || isAndroidStandalone) && store.compiledPrompt?.registeredTools?.length) {
       return store.compiledPrompt.registeredTools;
     }
-    if (isAndroidStandalone) return getAndroidNativeToolSchemas(isEn);
+    if (isAndroidStandalone) {
+      const androidTools = getAndroidNativeToolSchemas(isEn);
+      return isPlanMode ? androidTools.filter((t) => isStrictReadonlyToolName(t.name)) : androidTools;
+    }
     const modelId = store.selectedModelId || store.models[0]?.id || 'default';
     const found = store.models.find((m) => m.id === modelId);
     const model = found?.modalities?.input ? found : classifyModel({ id: modelId });
@@ -166,8 +170,19 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
       DEFAULT_DIY_PROFILE,
       'pi-sovereign',
     );
+    if (isPlanMode) {
+      return initializeLoopToolSurface({
+        options: { tieredTools: false },
+        decision,
+        surface,
+        adbConnected: hasAdbDevices,
+        subagentDepth: 0,
+        readonlySubagent: false,
+        permissionPolicy: 'plan',
+      }).activeTools;
+    }
     return buildHarnessToolSchemas({ ...decision, selfCompactionEnabled: true });
-  }, [store.connectionMode, store.compiledPrompt?.registeredTools, isAndroidStandalone, isEn, store.selectedModelId, store.models, store.hostCapabilities.platform]);
+  }, [store.connectionMode, store.compiledPrompt?.registeredTools, isAndroidStandalone, isEn, isPlanMode, hasAdbDevices, store.selectedModelId, store.models, store.hostCapabilities.platform]);
 
   const toolDescriptionMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -245,10 +260,12 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   const activeToolSet = useMemo(
     () => new Set(
       isAndroidStandalone && !useLiveAndroidCatalog
-        ? getAndroidNativeToolSchemas(isEn).map((t) => t.name)
+        ? getAndroidNativeToolSchemas(isEn)
+            .filter((t) => !isPlanMode || isStrictReadonlyToolName(t.name))
+            .map((t) => t.name)
         : (store.compiledPrompt?.activeToolNames ?? []),
     ),
-    [isAndroidStandalone, isEn, useLiveAndroidCatalog, store.compiledPrompt?.activeToolNames],
+    [isAndroidStandalone, isEn, isPlanMode, useLiveAndroidCatalog, store.compiledPrompt?.activeToolNames],
   );
   const deferredToolSet = useMemo(() => {
     if (isAndroidStandalone && !useLiveAndroidCatalog) return new Set<string>();
@@ -634,6 +651,11 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
                     </strong>
                   </div>
                   <div style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    {isPlanMode ? (
+                      <span className="pill pill-muted" data-plan-mode-readonly="true">
+                        {isEn ? 'Plan Mode · Read-only' : '规划模式 · 只读'}
+                      </span>
+                    ) : null}
                     <span className="pill pill-ok tabular">
                       {isEn ? `${displayedActiveCount} active` : `当前分层已启用 ${displayedActiveCount} 项`}
                     </span>

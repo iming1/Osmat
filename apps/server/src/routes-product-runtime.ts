@@ -661,6 +661,7 @@ export async function handleProductRuntimeRoute(
         tieredTools: useTieredTools, webSearchMode, contextPolicy: parseContextPolicy(body.contextPolicy),
         permissionPolicy: effectivePermissionPolicy, autoApprove: settings.autoApprove,
         sessionAllowedTools: session.allowedTools,
+        getSessionAllowedTools: () => (isRunStillAuthoritative() ? productStore.getSession(session!.sessionId)?.allowedTools ?? [] : []),
         onAllowToolInSession: (toolName) => {
           if (isRunStillAuthoritative()) productStore.allowToolInSession(session!.sessionId, toolName, runEpoch);
         },

@@ -571,7 +571,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: reattachModelId,
         strengthProfile: reattachProfile,
         harnessMode: reattachHarness,
-        permissionPolicy,
+        permissionPolicy: permissionPolicy === 'plan' ? 'plan' : mapHarnessToPermissionPolicy(reattachHarness),
         executionPlane: reattachPlane,
         workspacePath: reattachWsPath,
       }),

@@ -73,12 +73,14 @@ interface CompiledPromptOrigin {
 const compiledPromptOrigins = new WeakMap<CompiledSystemPrompt, CompiledPromptOrigin>();
 
 export function buildCompiledPromptScopeKey(scope: CompiledPromptScope): string {
+  const harnessMode = scope.harnessMode ?? 'auto';
+  const effectivePermissionPolicy = scope.permissionPolicy ?? mapHarnessToPermissionPolicy(harnessMode);
   return JSON.stringify([
     scope.sessionId ?? '',
     scope.modelId ?? '',
     scope.strengthProfile ?? 'auto',
-    scope.harnessMode ?? 'auto',
-    scope.permissionPolicy === 'plan' ? 'plan' : '',
+    harnessMode,
+    effectivePermissionPolicy,
     scope.executionPlane ?? '',
     scope.workspacePath ?? '',
   ]);

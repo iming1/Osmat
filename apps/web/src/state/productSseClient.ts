@@ -314,7 +314,7 @@ export async function compileStandalonePrompt(params: {
   hostCapabilities: ProductHostCapabilities; models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt> {
   const [
-    { SessionPromptCache: CacheCtor, analyzeTaskPrompt, routeTaskAndModel, compileThreeTierSystemPrompt, initializeLoopToolSurface },
+    { SessionPromptCache: CacheCtor, analyzeTaskPrompt, routeTaskAndModel, compileThreeTierSystemPrompt, initializeLoopToolSurface, resolvePermissionPolicy },
     { DEFAULT_DIY_PROFILE },
   ] = await Promise.all([loadHarness(), import('@osmat/plugins/registry')]);
   if (!localPromptCache) localPromptCache = new CacheCtor();
@@ -323,14 +323,15 @@ export async function compileStandalonePrompt(params: {
   const diy = { ...DEFAULT_DIY_PROFILE, defaultExecutionPlane: params.executionPlane };
   const surface = params.hostCapabilities.platform === 'android' ? 'android' : 'desktop';
   const effectiveMode = resolveStandaloneHarnessMode(params.harnessMode, params.strengthProfile);
-  const permissionPolicy = params.permissionPolicy ?? undefined;
   const decision = routeTaskAndModel(model, analyzeTaskPrompt('Inspect workspace and execute task.', surface), diy, effectiveMode);
+  const effectivePolicy = resolvePermissionPolicy(params.permissionPolicy ?? undefined, decision);
   const { activeTools } = initializeLoopToolSurface({
-    decision, surface, adbConnected: false, subagentDepth: 0, readonlySubagent: false, permissionPolicy,
-    options: { tieredTools: true },
+    decision, surface, adbConnected: (params.hostCapabilities.adbDevicesCount ?? 0) > 0, subagentDepth: 0, readonlySubagent: false,
+    permissionPolicy: effectivePolicy, options: { tieredTools: true },
   });
   const args = {
-    model, decision, diy, strengthProfile: params.strengthProfile, permissionPolicy, capabilities: params.hostCapabilities, skills: params.skills,
+    model, decision, diy, strengthProfile: params.strengthProfile, permissionPolicy: effectivePolicy,
+    capabilities: params.hostCapabilities, skills: params.skills,
     memory: params.memory, startInstruction: params.startInstruction,
     activeToolNames: activeTools.map((t) => t.name), toolSchemas: activeTools,
   };
