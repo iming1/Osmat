@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 Web 端重跑回合与欢迎页新建会话丢失文档附件的问题：在 `productRunBranchActions.ts` 的 `regenerateFromEntry`、`editUserEntryAndRerun` 与 `retryLastTurn` 中保留并透传非空 `documents`；在 `useProductSessionActions.ts` 的 `createNewSession` 与 `useProductStore.ts` 中接入 `documentsByScopeRef` / `setDocumentsByScope`，无活跃会话时通过 `migrateScopedItemsInRecord` 将 `WELCOME_ATTACHMENT_SCOPE` 文档迁移至新建会话，并补充回归单元测试。
+
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
