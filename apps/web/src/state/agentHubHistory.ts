@@ -225,6 +225,24 @@ export function applyHistoryRetryDecision(
   return { outcome: decision.outcome, failureReason: decision.failureReason };
 }
 
+export function cancelPendingHistoryOnAuthPause(params: {
+  authGuard: { setPaused: (paused: boolean) => void };
+  pendingHistoryRetryRef: { current: PendingHistoryRetryState };
+  timers: { cancel: (key: string) => void };
+  hasActiveRequest: boolean;
+  activeEvents: readonly RemoteEventEnvelope[];
+  setHistoryState: (updater: (prev: 'loading' | 'ready' | 'failed') => 'loading' | 'ready' | 'failed') => void;
+}): void {
+  params.authGuard.setPaused(true);
+  if (params.pendingHistoryRetryRef.current.key) {
+    params.timers.cancel(`pending-hist:${params.pendingHistoryRetryRef.current.key}`);
+  }
+  params.pendingHistoryRetryRef.current = { key: '', count: 0 };
+  if (!params.hasActiveRequest && !hasLoadedHistory(params.activeEvents)) {
+    params.setHistoryState((prev) => (prev === 'loading' ? 'failed' : prev));
+  }
+}
+
 export type HistoryPageHandler = (events: RemoteEventEnvelope[], cursor: number) => void;
 
 export interface InFlightPreload {
