@@ -16,6 +16,7 @@ import {
   buildAcpBridgeHubDiscoverySnippet,
   buildAcpBridgePromptSnippet,
 } from './acp-session-helpers.js';
+import { buildAcpBridgeLiveBufferSnippet } from './osmat-acp-bridge-live-buffer.js';
 import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
 
@@ -182,6 +183,10 @@ ${buildAcpBridgeRedactionSnippet()}
 
 ${buildAcpBridgeHistoryFilterSnippet()}
 
+${buildAcpBridgeLiveBufferSnippet()}
+
+const liveBuffer = createAcpBridgeLiveBuffer();
+
 async function abortOwnedRun(runId, rec) {
   const cleanRunId = typeof runId === 'string' ? runId.trim() : '';
   if (!cleanRunId) return false;
@@ -336,7 +341,7 @@ async function handleRequest(req) {
       const r = await hubFetch('/v1/sessions/' + encodeURIComponent(sid) + '?branch=active', { method: 'GET' }, 3500);
       const data = r.ok ? await r.json().catch(() => null) : null;
       const entries = Array.isArray(data?.session?.entries) ? data.session.entries : [];
-      const items = projectEntriesToAcpHistory(entries);
+      const items = liveBuffer.mergeHistory(sid, projectEntriesToAcpHistory(entries));
       sendRes(id, { sessionId: addPrefix(sid), items });
     } catch {
       sendRes(id, { sessionId: addPrefix(sid), items: [] });
@@ -364,10 +369,12 @@ async function handleRequest(req) {
   }
   if (method === 'session/load') {
     const sid = stripPrefix(params.sessionId || params.session_id || '');
-    const r = await hubFetch('/v1/sessions/' + encodeURIComponent(sid), { method: 'GET' }, 4000);
+    const r = await hubFetch('/v1/sessions/' + encodeURIComponent(sid) + '?branch=active', { method: 'GET' }, 4000);
     if (!r.ok) { sendErr(id, -32004, 'Session not found: ' + sid); return; }
     const data = await r.json().catch(() => null);
-    sendRes(id, { sessionId: addPrefix(sid), cwd: data?.session?.workspacePath || '', model: data?.session?.modelId || '' });
+    const entries = Array.isArray(data?.session?.entries) ? data.session.entries : [];
+    const items = liveBuffer.mergeHistory(sid, projectEntriesToAcpHistory(entries));
+    sendRes(id, { sessionId: addPrefix(sid), cwd: data?.session?.workspacePath || '', model: data?.session?.modelId || '', items });
     return;
   }
   if (method === 'session/cancel') {
@@ -475,12 +482,20 @@ async function handleRequest(req) {
         let payload = null;
         try { payload = JSON.parse(line.slice(5).trim()); } catch { return; }
         const evType = evName || String(payload?.type || '');
-        if (evType === 'text_delta' || evType === 'delta') {
+        if (evType === 'turn_start') {
+          liveBuffer.startTurn(sid, runState, payload?.assistantEntryId);
+        } else if (evType === 'text_delta' || evType === 'delta') {
           const text = typeof payload?.delta === 'string' ? payload.delta : typeof payload?.text === 'string' ? payload.text : '';
-          if (text) pushUpdate('agent_message_chunk', { content: { type: 'text', text } });
+          if (text) {
+            liveBuffer.appendText(sid, runState, text);
+            pushUpdate('agent_message_chunk', { content: { type: 'text', text } });
+          }
         } else if (evType === 'thinking_delta' || evType === 'thinking') {
           const text = typeof payload?.delta === 'string' ? payload.delta : typeof payload?.text === 'string' ? payload.text : '';
-          if (text) pushUpdate('agent_thought_chunk', { content: { type: 'text', text } });
+          if (text) {
+            liveBuffer.appendThinking(sid, runState, text);
+            pushUpdate('agent_thought_chunk', { content: { type: 'text', text } });
+          }
         } else if (evType === 'tool_start' || evType === 'tool_end') {
           const rawCallId = payload.toolCallId || payload.callId || payload.id;
           const callKey = typeof rawCallId === 'string' ? rawCallId.trim() : '';
@@ -542,8 +557,10 @@ async function handleRequest(req) {
             }
           }
         } else if (evType === 'run_done') {
+          liveBuffer.clear(sid, runState);
           runDone = true;
         } else if (evType === 'run_error') {
+          liveBuffer.clear(sid, runState);
           if (payload?.aborted === true) {
             abortedExternally = true;
             runState.cancelled = true;
@@ -608,6 +625,7 @@ async function handleRequest(req) {
         sendErr(id, -32000, msg);
       }
     } finally {
+      liveBuffer.clear(sid, runState);
       if (runState.headerAbortTimer) { clearTimeout(runState.headerAbortTimer); runState.headerAbortTimer = null; }
       if (activeRuns.get(sid) === runState) activeRuns.delete(sid);
     }

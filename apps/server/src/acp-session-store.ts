@@ -222,6 +222,12 @@ function restoreAcpTurn(session: AcpSessionState, snap: AcpTurnPreSnapshot): voi
   session.history.length = snap.priorHistoryCount;
 }
 
+function hasAcpTurnOutput(entries: SessionTreeEntry[]): boolean {
+  return entries.some(
+    (entry) => entry.kind === 'assistant' || entry.kind === 'tool_call' || entry.kind === 'tool_result',
+  );
+}
+
 export function settleCompletedAcpTurn(params: {
   session: AcpSessionState;
   store: AcpSessionStore | null;
@@ -232,8 +238,22 @@ export function settleCompletedAcpTurn(params: {
   wasCancelled: boolean;
   partial?: SessionTreeEntry;
   settledAt: string;
-}): void {
+}): boolean {
   const { session, store, snap, loopEntries, resolvedMode, fallbackModelId, wasCancelled, partial, settledAt } = params;
+  const rawNewEntries = loopEntries.length > snap.priorEntryCount
+    ? loopEntries.slice(snap.priorEntryCount)
+    : session.entries.slice(snap.priorEntryCount);
+  if (wasCancelled && !partial && !hasAcpTurnOutput(rawNewEntries)) {
+    restoreAcpTurn(session, snap);
+    session.cancelled = true;
+    session.updatedAt = settledAt;
+    store?.updateSessionStatus(session.sessionId, {
+      cancelled: true,
+      updatedAt: settledAt,
+      lastAccessedAt: settledAt,
+    });
+    return false;
+  }
   if (loopEntries.length > snap.priorEntryCount) {
     session.entries = loopEntries;
   }
@@ -276,7 +296,9 @@ export function settleCompletedAcpTurn(params: {
       restoreAcpTurn(session, snap);
       throw error;
     }
-  } else if (wasCancelled) {
+    return true;
+  }
+  if (wasCancelled) {
     session.updatedAt = settledAt;
     store?.updateSessionStatus(session.sessionId, {
       cancelled: true,
@@ -286,6 +308,7 @@ export function settleCompletedAcpTurn(params: {
   } else {
     session.cancelled = snap.prevCancelled;
   }
+  return false;
 }
 
 export function recoverCaughtAcpTurn(params: {

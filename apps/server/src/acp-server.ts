@@ -679,7 +679,7 @@ export class OsmatAcpServer {
         session.cancelled ||
         abort.signal.aborted ||
         (this.cancelGenerations.get(session.sessionId) ?? 0) !== expectedCancelGen;
-      settleCompletedAcpTurn({
+      const persistedTurn = settleCompletedAcpTurn({
         session,
         store: this.sessionStore,
         snap: preTurnSnap,
@@ -695,7 +695,9 @@ export class OsmatAcpServer {
         return out;
       }
 
-      pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
+      if (!wasCancelled || persistedTurn) {
+        pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
+      }
 
       if (wasCancelled) {
         emit(formatRpcResult(reqId, { stopReason: 'cancelled', sessionId: session.sessionId }));
