@@ -700,11 +700,11 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
     selectedModelId, effortLevel, harnessMode, executionPlane,
     sessionsRef, activeSessionIdRef, pendingRestoreSessionIdRef, selectSessionSeqRef,
-    gatewayScopeSeqRef, deletedSessionIdsRef, quotesByScopeRef, imagesByScopeRef,
+    gatewayScopeSeqRef, deletedSessionIdsRef, quotesByScopeRef, imagesByScopeRef, documentsByScopeRef,
     queuedBySessionRef, streamingRunRef, runAbortRef, manualAbortedRef, runEpochRef,
     activeRunSettledRef, sendPromptRef, setSessions, setActiveSessionId,
     setPendingRestoreSessionId, setActivePageState, setDrawerOpen, setQuotesByScope,
-    setImagesByScope, setQueuedBySession, clearSessionApproval, setLastRunAborted,
+    setImagesByScope, setDocumentsByScope, setQueuedBySession, clearSessionApproval, setLastRunAborted,
     setStreamingRun, clearQuotes, clearImageAttachments, clearDocumentAttachments, pushToast,
   });
 
