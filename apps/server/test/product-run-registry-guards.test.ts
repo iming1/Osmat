@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { RunStreamSseEvent } from '@osmat/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOsmatServer } from '../src/index.js';
-import { ProductRunRegistry, RunIdConflictError } from '../src/product-run-registry.js';
+import { MAX_RUN_BODY_BYTES, ProductRunRegistry, RunIdConflictError } from '../src/product-run-registry.js';
 import { createDetachedRunEventSink, handleDetachedRunControlRoute } from '../src/product-run-stream.js';
 import { ProductStore } from '../src/product-store.js';
 import type { OsmatHubStore } from '../src/store.js';
@@ -561,6 +561,52 @@ describe('ProductRunRegistry controller-identity guards and immutable replay', (
     } finally {
       sub.unsubscribe();
     }
+  });
+
+  it('enforces MAX_RUN_BODY_BYTES across queued PDF document dataBase64 and UTF-8 extractedText bytes', () => {
+    const registry = new ProductRunRegistry();
+    const ctrl = registry.registerRun('run_pdf_cap', 'sess_pdf_cap');
+
+    const chunkBase64 = 'A'.repeat(8 * 1024 * 1024);
+    for (let i = 0; i < 3; i += 1) {
+      const ok = registry.enqueueSteer(ctrl.runId, {
+        role: 'user',
+        content: `pdf-${i}`,
+        documents: [{ mediaType: 'application/pdf', dataBase64: chunkBase64, name: `doc-${i}.pdf` }],
+      });
+      expect(ok).toEqual({ queuedCount: i + 1, sessionId: 'sess_pdf_cap' });
+    }
+
+    // 4th 8 MiB PDF plus prior 24 MiB + content bytes exceeds 32 MiB cap
+    const overCap = registry.enqueueSteer(ctrl.runId, {
+      role: 'user',
+      content: 'pdf-overflow',
+      documents: [{ mediaType: 'application/pdf', dataBase64: chunkBase64, name: 'doc-3.pdf' }],
+    });
+    expect(overCap).toEqual({ error: 'payload_too_large', status: 413 });
+    expect(ctrl.steerQueue).toHaveLength(3);
+
+    // Exact boundary and +1 byte overflow using multi-byte UTF-8 extractedText ('中文' = 6 UTF-8 bytes)
+    const content = 'hi';
+    const utf8Text = '中文';
+    const exactBase64 = 'B'.repeat(MAX_RUN_BODY_BYTES - Buffer.byteLength(content) - Buffer.byteLength(utf8Text));
+
+    const exactCtrl = registry.registerRun('run_pdf_exact', 'sess_pdf_exact');
+    const exactRes = registry.enqueueSteer(exactCtrl.runId, {
+      role: 'user',
+      content,
+      documents: [{ mediaType: 'application/pdf', dataBase64: exactBase64, name: 'exact.pdf', extractedText: utf8Text }],
+    });
+    expect(exactRes).toEqual({ queuedCount: 1, sessionId: 'sess_pdf_exact' });
+
+    const overUtf8Ctrl = registry.registerRun('run_pdf_utf8_over', 'sess_pdf_utf8_over');
+    const overUtf8Res = registry.enqueueSteer(overUtf8Ctrl.runId, {
+      role: 'user',
+      content,
+      documents: [{ mediaType: 'application/pdf', dataBase64: `${exactBase64}C`, name: 'over.pdf', extractedText: utf8Text }],
+    });
+    expect(overUtf8Res).toEqual({ error: 'payload_too_large', status: 413 });
+    expect(overUtf8Ctrl.steerQueue).toHaveLength(0);
   });
 
   it('rejects cross-session runId collision without aborting either session or evicting recentFinished', () => {
