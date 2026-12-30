@@ -686,8 +686,9 @@ class OnDeviceAgentRunner(
             })
             AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, usage = usageObj)
         } catch (e: CancellationException) {
-            flushPersistedMessages(abortOnFenced = false)
             val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
+            OnDeviceToolPersistenceSupport.appendAbortedToolResults(pendingPersist, msg)
+            flushPersistedMessages(abortOnFenced = false)
             emitLoopRunError(completedTurns, "RUN_ABORTED", msg, aborted = true)
             throw e
         } finally {
