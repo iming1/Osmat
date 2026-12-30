@@ -365,7 +365,10 @@ describe('Remote prompt queue hardening (N=20 behavioral probes)', () => {
                 hub_session_id: 'hub',
                 command: { action: 'send_prompt', text: `already sent ${i}` },
               },
-              receipt: { status: i % 2 === 0 ? 'accepted' : 'succeeded', result: { turn: { id: `turn-${i}` } } },
+              receipt: i % 5 === 0 ? null : {
+                status: ['accepted', 'succeeded', 'running', 'indeterminate'][i % 5 - 1],
+                ...(i % 5 <= 2 ? { result: { turn: { id: `turn-${i}` } } } : {}),
+              },
             }],
           });
         }
@@ -407,7 +410,7 @@ describe('Remote prompt queue hardening (N=20 behavioral probes)', () => {
       expect(toasts).toHaveLength(1);
     }
 
-    // Detail fetch succeeding with no accepted receipt confirms remove succeeded
+    // An empty command list confirms removal.
     {
       const scope: RemoteQueueScope = { key, revision: '11', loading: false, writing: false };
       const toasts: string[] = [];
