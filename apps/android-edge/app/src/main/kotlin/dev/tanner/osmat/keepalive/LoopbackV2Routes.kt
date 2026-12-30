@@ -48,6 +48,7 @@ internal class LoopbackV2Routes(
     private val crossDeviceBridge: AndroidCrossDeviceBridge? = null,
     private val magpieClient: MagpieCloudGatewayClient? = null,
     private val dovetClient: DovetGatewayClient? = null,
+    private val onQuiesceRemotePcApprovals: (() -> Unit)? = null,
 ) {
 
     private val historyReads = LoopbackHistoryReads(agentHubClient)
@@ -83,6 +84,7 @@ internal class LoopbackV2Routes(
     private fun quiesceAgentHubAccountState(
         previousHubConfig: SecureConfigStore.AgentHubGatewayConfig? = null,
     ) {
+        onQuiesceRemotePcApprovals?.invoke()
         crossDeviceBridge?.suspendRelayForAccountChange()
         agentHubClient.invalidateActiveTransport(accountSwitch = true)
         OsmatPushManager.resetAgentHubSyncState()
@@ -131,6 +133,7 @@ internal class LoopbackV2Routes(
                     crossDeviceBridge = crossDeviceBridge,
                     sessionId = req.query["sessionId"],
                     harnessMode = req.query["harnessMode"],
+                    permissionPolicy = req.query["permissionPolicy"],
                 )
                 respond(200, snapshot.toJsonString())
                 return true

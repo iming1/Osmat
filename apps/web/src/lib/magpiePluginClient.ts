@@ -17,7 +17,7 @@ import type {
   MagpieUsageRequestRow,
   PublicMagpiePluginConfig,
 } from '@osmat/protocol';
-import { normalizeQuotaWindow, normalizeRequestRow, resolveUsageTotalTokens } from '@osmat/plugins';
+import { normalizeQuotaWindow, normalizeRequestRow, resolveUsageTotalTokens } from '@osmat/plugins/magpie-cloud-normalizers';
 import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 
 export interface MagpieRequestOptions {
@@ -481,7 +481,12 @@ export async function refreshMagpieQuotasRemote(options?: MagpieRequestOptions):
     body: '{}',
     signal: options?.signal,
   });
-  return res.ok ? normalizeQuotaCards(res.data) : null;
+  if (!res.ok || !res.data || typeof res.data !== 'object') return null;
+  if (Array.isArray(res.data)) return normalizeQuotaCards(res.data);
+  const obj = asObj(res.data);
+  if (obj.ok === false) return null;
+  if (!Array.isArray(obj.cards) && !Array.isArray(obj.data)) return null;
+  return normalizeQuotaCards(res.data);
 }
 
 export async function fetchMagpieSessionRouteRemote(

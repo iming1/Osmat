@@ -20,7 +20,8 @@ import {
   type RunPayloadDocumentBudgetItem,
   type RunPayloadImageBudgetItem,
 } from '@osmat/protocol';
-import { modelSupportsPdfInput, protocolSupportsNativePdf } from '@osmat/plugins';
+import { protocolSupportsNativePdf } from '@osmat/plugins/wire-documents';
+import { modelSupportsPdfInput } from '@osmat/plugins/wire-protocol-helpers';
 import type { ComposerDocumentAttachment, ConnectionRuntimeMode } from '../types/product';
 import { resolveHubApiUrl } from '../state/productApiClient';
 import { fetchWithLoopbackTokenRetry } from '../state/productSseReplayRecovery';
