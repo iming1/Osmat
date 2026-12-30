@@ -246,7 +246,13 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     return (el.closest('.remote-scroll-area') as HTMLElement | null) ?? el.parentElement ?? el;
   }, []);
 
-  const contentVersion = `${entries.length}:${activeTodos.length}:${isStreamingSession ? 1 : 0}:${session?.activeLeafId ?? ''}:${windowPrefKey}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
+  const liveCompareSubmission = liveCompareRun
+    ? (liveCompareRun.compareGroupId || liveCompareRun.userEntryId || `compare:${liveCompareRun.startedAtMs}`)
+    : undefined;
+  const liveCompareStatusKey = liveCompareRun
+    ? `${liveCompareRun.compareGroupId}:${liveCompareRun.targets.map((t) => t.status).join(',')}`
+    : '';
+  const contentVersion = `${entries.length}:${activeTodos.length}:${isStreamingSession ? 1 : 0}:${liveCompareStatusKey}:${session?.activeLeafId ?? ''}:${windowPrefKey}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
 
   const viewportStage = useOsmatChatViewportStage({
     getScrollHost: getScrollContainer,
@@ -254,7 +260,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     hasItems: turns.length > 0 || isStreamingSession,
     isLoading: store.sessionHistory === 'loading' && !entries.length,
     contentVersion,
-    submission: liveRun?.submittedEntryId,
+    submission: liveRun?.submittedEntryId ?? liveCompareSubmission,
     historyStart: hiddenEarlierCount,
   });
   useBranchPagerFocusRestore(timelineRef, sessionId, session?.activeLeafId);
@@ -294,16 +300,33 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     setExpandClicks(count => count + 1);
   };
   const hasMoreOlder = Boolean(store.activeSessionPagination?.hasMoreOlder && store.loadOlderHistory);
+  const unloadedOlderCount = store.activeSessionPagination?.loadedOffset ?? 0;
   const loadingOlder = Boolean(store.activeSessionPagination?.loadingOlder);
+  const olderHistoryError = store.activeSessionPagination?.olderHistoryError ?? null;
   const loadOlderHistory = store.loadOlderHistory;
+  const loadFullHistory = store.loadFullHistory;
   const keepHistoryPosition = viewportStage.keepHistoryPosition;
-  const handleLoadOlderHistory = useCallback(() => {
+  const visibleBlocksLengthRef = useRef(visibleBlocks.length);
+  visibleBlocksLengthRef.current = visibleBlocks.length;
+  const handleLoadOlderHistory = useCallback(async () => {
     if (!sessionId || !loadOlderHistory || loadingOlder) return;
     windowPinRef.current = EMPTY_NATIVE_WINDOW_PIN;
     keepHistoryPosition(0);
-    setWindowLimit((prev) => Math.max(prev, visibleBlocks.length) + DEFAULT_SESSION_PAGE_LIMIT);
-    void loadOlderHistory(sessionId);
-  }, [keepHistoryPosition, loadOlderHistory, loadingOlder, sessionId, visibleBlocks.length]);
+    const loaded = await loadOlderHistory(sessionId);
+    if (!loaded) return;
+    setWindowLimit((prev) => Math.max(prev, visibleBlocksLengthRef.current) + DEFAULT_SESSION_PAGE_LIMIT);
+  }, [keepHistoryPosition, loadOlderHistory, loadingOlder, sessionId]);
+  const handleLoadFullHistory = useCallback(async (): Promise<boolean> => {
+    if (!sessionId || !loadFullHistory || loadingOlder) return false;
+    windowPinRef.current = EMPTY_NATIVE_WINDOW_PIN;
+    keepHistoryPosition(hiddenEarlierCount);
+    const loaded = await loadFullHistory(sessionId);
+    if (!loaded) return false;
+    if (hiddenEarlierCount === 0) {
+      setWindowLimit((prev) => Math.max(prev, loaded.entries.length));
+    }
+    return true;
+  }, [hiddenEarlierCount, keepHistoryPosition, loadFullHistory, loadingOlder, sessionId]);
 
   const switchSessionBranchLeaf = store.switchSessionBranchLeaf;
   const branchFromEntry = store.branchFromEntry;
@@ -423,6 +446,20 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     },
     [sessionId, retryCompareTarget],
   );
+  const handleStopCompareTarget = useCallback(
+    (runId: string) => {
+      void abortCompareTarget?.(runId);
+    },
+    [abortCompareTarget],
+  );
+  const stableStopCompareTarget = abortCompareTarget ? handleStopCompareTarget : undefined;
+  const handleStopCompareAll = useCallback(
+    (compareGroupId: string) => {
+      void abortCompareGroup?.(compareGroupId);
+    },
+    [abortCompareGroup],
+  );
+  const stableStopCompareAll = abortCompareGroup ? handleStopCompareAll : undefined;
 
   if (!session) return null;
 
@@ -461,9 +498,11 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           showReasoning={showReasoning}
           findQuery={findQuery}
           onPromoteEntry={handlePromoteCompareEntry}
-          onStopTarget={abortCompareTarget ? (rid) => { void abortCompareTarget(rid); } : undefined}
-          onStopAll={abortCompareGroup ? (gid) => { void abortCompareGroup(gid); } : undefined}
+          onStopTarget={stableStopCompareTarget}
+          onStopAll={stableStopCompareAll}
           onRetryTarget={handleRetryCompareTarget}
+          onStreamingFrame={viewportStage.notifyStreamingFrame}
+          onKeepAnchorPosition={viewportStage.keepAnchorPosition}
         />
       ) : null}
     </>
@@ -503,6 +542,11 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
             notifyStreamingFrame={viewportStage.notifyStreamingFrame}
             onExpandHistoryForMatch={expandHistoryForMatch}
             onFindStateChange={setFindState}
+            hasMoreOlder={Boolean(store.activeSessionPagination?.hasMoreOlder)}
+            unloadedOlderCount={unloadedOlderCount}
+            loadingOlderHistory={loadingOlder}
+            olderHistoryError={olderHistoryError}
+            onLoadFullHistory={loadFullHistory ? handleLoadFullHistory : undefined}
             onClose={closeFindInChat}
           />
         </Suspense>
@@ -545,16 +589,24 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
             )}
           </div>
         ) : hasMoreOlder ? (
-          <div style={{ display: 'flex', justifyContent: 'center', gap: 8, padding: '4px 0 8px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 8, padding: '4px 0 8px' }}>
+            {olderHistoryError ? (
+              <span className="timeline-find-history-status is-error" role="alert">
+                {locale === 'en' ? 'Could not load earlier messages.' : '更早消息加载失败'}
+              </span>
+            ) : null}
             <button
               type="button"
               className="btn btn-compact"
               disabled={loadingOlder}
-              onClick={handleLoadOlderHistory}
+              aria-busy={loadingOlder ? 'true' : undefined}
+              onClick={() => { void handleLoadOlderHistory(); }}
             >
               {loadingOlder
                 ? (locale === 'en' ? 'Loading earlier messages…' : '正在加载更早消息…')
-                : (locale === 'en' ? 'Load earlier messages' : '加载更早消息')}
+                : olderHistoryError
+                  ? (locale === 'en' ? 'Retry loading earlier messages' : '重试加载更早消息')
+                  : (locale === 'en' ? 'Load earlier messages' : '加载更早消息')}
             </button>
           </div>
         ) : null}
@@ -568,6 +620,8 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           compareSiblingMap={compareSiblingMap}
           onPromoteCompareEntry={handlePromoteCompareEntry}
           onRetryCompareTarget={retryCompareTarget ? handleRetryCompareTarget : undefined}
+          onKeepAnchorPosition={viewportStage.keepAnchorPosition}
+          onStreamingFrame={viewportStage.notifyStreamingFrame}
           isStreamingSession={isStreamingSession}
           isAnySessionStreaming={isAnySessionStreaming}
           isMobile={isMobile}
