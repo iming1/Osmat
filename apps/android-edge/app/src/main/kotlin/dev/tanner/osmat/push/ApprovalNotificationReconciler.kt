@@ -158,7 +158,7 @@ internal object ApprovalNotificationReconciler {
         approvalId: String,
         entries: List<AgentHubFcmPayloadHandler.ActiveNotificationEntry>,
         cancelNotification: (Context, Int) -> Boolean,
-        onResolvedRemoteCancel: (String, String?, String) -> Unit = { _, _, _ -> },
+        onResolvedRemoteCancel: (String, String?, String) -> Unit = InterventionNotificationReconciler.APPROVAL.onRemoteCancelled,
     ) {
         InterventionNotificationReconciler.reconcileAsync(
             config = InterventionNotificationReconciler.APPROVAL,
@@ -166,7 +166,7 @@ internal object ApprovalNotificationReconciler {
             targetId = approvalId,
             entries = entries,
             cancelNotification = cancelNotification,
-            onResolvedRemoteCancel = onResolvedRemoteCancel,
+            onRemoteCancelled = onResolvedRemoteCancel,
         )
     }
 }
