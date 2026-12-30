@@ -84,6 +84,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const [delegateRunner, setDelegateRunner] = useState<RemoteRunnerInfo | null>(null);
   const [launchingRemote, setLaunchingRemote] = useState<boolean>(false);
   const launchingRemoteRef = useRef<boolean>(false);
+  const docPreflightRef = useRef<boolean>(false);
   const [browseLaunchReq, setBrowseLaunchReq] = useState<{ runner: RemoteRunnerInfo; agentType: string } | null>(null);
   const isWelcomeComposer = store.activeSession === null;
   const isPlatformGateway = store.connectionMode === 'platform-gateway';
@@ -375,18 +376,14 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     if (!alreadyExpanded && promptControl.tryInterceptSlashVariables(rawText.trim(), store.commands ?? [], undefined, alternate)) return;
     submitMidRunPrompt({
       rawText, alternate, alreadyExpanded, runningSend, locale, store, attachedImages,
-      composerTextRef, draftScopeKey, draftScopeKeyRef,
+      composerTextRef, draftScopeKey, draftScopeKeyRef, activeModel: currentModel, docPreflightRef,
     });
   };
 
   const submitComposerText = (rawText: string, alternate = false, alreadyExpanded = false) => {
     imeGuard.reset();
-    if (voice.active) return;
-    if (isCurrentSessionRunning) {
-      if (canSendIdle) dispatchMidRunPrompt(rawText, alternate, alreadyExpanded);
-      return;
-    }
-    if (!canSendIdle) return;
+    if (voice.active || !canSendIdle) return;
+    if (isCurrentSessionRunning) return dispatchMidRunPrompt(rawText, alternate, alreadyExpanded);
     if (attachedDocuments.length && (activeRemoteLaunch || compareTargets.modelIds.length >= 2)) {
       store.pushToast(isEn ? 'Send documents to a single local model.' : '文档附件请使用本地单模型发送');
       return;
@@ -411,7 +408,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       store, compareModelIds: compareTargets.modelIds, cleanedPrompt: alreadyExpanded ? rawText : compareTargets.cleanedPrompt,
       expandedPrompt: alreadyExpanded ? rawText : undefined,
       composerText, submittedDraft: composerTextRef.current, submittedScopeKey: draftScopeKey,
-      draftScopeKeyRef, composerTextRef,
+      draftScopeKeyRef, composerTextRef, activeModel: currentModel, isEn, docPreflightRef,
     });
   };
 
