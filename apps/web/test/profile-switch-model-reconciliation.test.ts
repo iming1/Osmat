@@ -323,11 +323,15 @@ describe('profile switch model reconciliation', () => {
     }
     expect(renderStore().selectedModelId).toBe(next.id);
     expect(getSessionRunUsage(session.sessionId)).toBeUndefined();
-    expect(getLocalUsageAggregate()).toMatchObject({ runCount: 1, totalTokens: 12_000, totalCostUsd: 0.06 });
+    expect(getLocalUsageAggregate()).toMatchObject({
+      runCount: 1, reportedRunCount: 1, hasUnreportedRuns: false, totalTokens: 12_000, totalCostUsd: 0.06,
+    });
 
     recordSessionRunUsage(session.sessionId, { turnsExecuted: 1, usage, price: { input: 1, output: 5 } });
     expect(getSessionRunUsage(session.sessionId)?.sessionUsage?.totalCostUsd).toBeCloseTo(0.08);
-    expect(getLocalUsageAggregate()).toMatchObject({ runCount: 2, totalTokens: 24_000 });
+    expect(getLocalUsageAggregate()).toMatchObject({
+      runCount: 2, reportedRunCount: 2, hasUnreportedRuns: false, totalTokens: 24_000,
+    });
   });
 
   it('restores an explicitly chosen level after a fixed model and sends the displayed pair', async () => {
