@@ -7,11 +7,11 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n/messages';
-import { SidebarSessionRow } from '../src/components/SidebarSessionRow';
-import type { LocalSessionStoreActions } from '../src/components/LocalSessionActions';
+import { ContextSubagentsPanel } from '../src/components/ContextSubagentsPanel';
 import type { RemoteDiscoveryCandidate, RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteFold';
 import { buildAgentHubSidebarModel, type AgentHubSidebarSubItem } from '../src/lib/agenthubSessionTree';
 import { conversationSelectionKey } from '../src/lib/conversationList';
+import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 
 class MiniNode {
   readonly nodeType: number;
@@ -200,12 +200,17 @@ function makeParentSession(subagentId: string): RemoteSessionInfo {
   };
 }
 
-const noopLocalActions: LocalSessionStoreActions = {
-  renameSession: async () => {},
-  togglePinSession: async () => {},
-  toggleArchiveSession: async () => {},
-  deleteSession: async () => {},
-};
+function makeHubStore(runners: RemoteRunnerInfo[], sessions: RemoteSessionInfo[]): AgentHubGlobalStore {
+  return {
+    runners,
+    sessions,
+    pendingCountForSession: () => 0,
+    activeSession: null,
+    activeItems: [],
+    fromCache: false,
+    browserOnline: true,
+  } as unknown as AgentHubGlobalStore;
+}
 
 let activeRoot: Root | null = null;
 
@@ -239,34 +244,21 @@ function installMiniDom(): { doc: MiniDocument; container: MiniElement } {
   return { doc, container };
 }
 
-function renderSidebarRow(root: Root, item: ReturnType<typeof buildAgentHubSidebarModel>['items'][number]) {
+function renderSubagentsPanel(
+  root: Root,
+  runners: RemoteRunnerInfo[],
+  sessions: RemoteSessionInfo[],
+  parentKey: string,
+) {
   act(() => {
     root.render(
       createElement(
         I18nProvider,
         { initialLocale: 'en' },
-        createElement(SidebarSessionRow, {
-          item,
-          isSelected: false,
-          isChecked: false,
-          reconnecting: false,
-          isRenaming: false,
-          batchMode: false,
-          showArchived: false,
-          showDeviceTagOnRow: false,
+        createElement(ContextSubagentsPanel, {
+          hub: makeHubStore(runners, sessions),
+          parentKey,
           isEn: true,
-          filterPinnedLabel: 'Pinned',
-          localActions: noopLocalActions,
-          isExpanded: true,
-          selectedChildKey: null,
-          onToggleExpand: () => {},
-          onOpenSubagent: () => {},
-          onOpen: () => {},
-          onWarm: () => {},
-          onCancelWarm: () => {},
-          onToggleArchive: () => {},
-          onStartRename: () => {},
-          onCloseRename: () => {},
         }),
       ),
     );
@@ -340,8 +332,9 @@ describe('nested subagent row stable React key', () => {
       expect(beforeParent.childItems).toHaveLength(1);
       expect(beforeParent.childItems![0]!.key).toMatch(initialKind === 'candidate' ? /^cand:/ : /^sub:/);
 
+      const parentKey = conversationSelectionKey(beforeParent);
       activeRoot = createRoot(container as unknown as Element);
-      renderSidebarRow(activeRoot, beforeParent);
+      renderSubagentsPanel(activeRoot, [initialRunner], [parent], parentKey);
 
       const beforeButtons = container.findAll(
         (el) => el.tagName === 'BUTTON' && el.className.includes('ah-tree-subrow'),
@@ -367,8 +360,9 @@ describe('nested subagent row stable React key', () => {
         lastActivityAtMs: 1200,
         subagents: [],
       };
+      const afterRunner = makeRunner();
       const afterModel = buildAgentHubSidebarModel({
-        runners: [makeRunner()],
+        runners: [afterRunner],
         sessions: [parent, boundSub],
         selectedRunnerId: 'all',
         selectedAgentId: 'all',
@@ -381,7 +375,7 @@ describe('nested subagent row stable React key', () => {
       expect(afterParent.childItems![0]!.key).toBe('bound:pc-1:hub-sub-1');
       expect(afterParent.childItems![0]!.key).not.toBe(beforeParent.childItems![0]!.key);
 
-      renderSidebarRow(activeRoot, afterParent);
+      renderSubagentsPanel(activeRoot, [afterRunner], [parent, boundSub], parentKey);
 
       const afterButtons = container.findAll(
         (el) => el.tagName === 'BUTTON' && el.className.includes('ah-tree-subrow'),
