@@ -186,44 +186,46 @@ internal object InterventionNotificationReconciler {
         }
     }
 
+    internal data class Snapshot(
+        val sessionsPayload: String?,
+        val fetchHello: (String) -> String? = { null },
+    )
+
+    @Volatile
+    internal var snapshotFetcherForTest: ((Context) -> Snapshot?)? = null
+
     internal fun reconcileAsync(
         config: Config,
         context: Context,
         targetId: String,
         entries: List<AgentHubFcmPayloadHandler.ActiveNotificationEntry>,
         cancelNotification: (Context, Int) -> Boolean,
+        onResolvedRemoteCancel: (String, String?, String) -> Unit = { _, _, _ -> },
     ) {
         if (entries.isEmpty()) return
         val appCtx = context.applicationContext ?: context
         val work = Runnable {
             runCatching {
-                val store = SecureConfigStore.getInstance(appCtx)
-                val gateway = AgentHubGatewayClient(store)
-                val timeoutMs = RemoteWorkMonitor.STATUS_CHECK_MS.toInt()
-                val sessionsResp = gateway.proxyJson("GET", "/v3/remote/sessions", null, timeoutMs)
-                if (!sessionsResp.ok) return@runCatching
+                val snapshot = snapshotFetcherForTest?.invoke(appCtx) ?: fetchGatewaySnapshot(appCtx) ?: return@runCatching
                 val resolved = resolveCanceledEntriesFromSnapshot(
                     config = config,
                     targetId = targetId,
                     entries = entries,
-                    sessionsPayload = sessionsResp.bodyJson,
-                ) { runnerId ->
-                    val path = "/v3/remote/runners/${MobileNodeRelayWorker.encodeSegment(runnerId)}/hello"
-                    gateway.proxyJson("GET", path, null, timeoutMs).takeIf { it.ok }?.bodyJson
-                }
+                    sessionsPayload = snapshot.sessionsPayload,
+                    fetchHello = snapshot.fetchHello,
+                )
                 for (entry in resolved) {
                     val entryTurn = entry.turnId?.trim().orEmpty()
-                    if (entryTurn.isNotEmpty()) {
-                        AgentHubFcmPayloadHandler.recordCancelTombstone(
-                            kind = config.tombstoneKind,
-                            targetId = targetId,
-                            sessionKey = entry.sessionId,
-                            turnId = entryTurn,
-                        )
-                    }
+                    AgentHubFcmPayloadHandler.recordCancelTombstone(
+                        kind = config.tombstoneKind,
+                        targetId = targetId,
+                        sessionKey = entry.sessionId,
+                        turnId = entryTurn,
+                    )
                     AgentHubFcmPayloadHandler.untrackActiveInterventionNotification(entry.id)
                     AgentHubFcmPayloadHandler.untrackActiveAgentHubNotification(entry.id)
                     cancelNotification(appCtx, entry.id)
+                    onResolvedRemoteCancel(targetId, entry.sessionId, entryTurn)
                 }
             }
         }
@@ -235,6 +237,18 @@ internal object InterventionNotificationReconciler {
             Thread(work, config.daemonThreadName).apply { isDaemon = true }.start()
         } else {
             work.run()
+        }
+    }
+
+    private fun fetchGatewaySnapshot(appCtx: Context): Snapshot? {
+        val store = SecureConfigStore.getInstance(appCtx)
+        val gateway = AgentHubGatewayClient(store)
+        val timeoutMs = RemoteWorkMonitor.STATUS_CHECK_MS.toInt()
+        val sessionsResp = gateway.proxyJson("GET", "/v3/remote/sessions", null, timeoutMs)
+        if (!sessionsResp.ok) return null
+        return Snapshot(sessionsPayload = sessionsResp.bodyJson) { runnerId ->
+            val path = "/v3/remote/runners/${MobileNodeRelayWorker.encodeSegment(runnerId)}/hello"
+            gateway.proxyJson("GET", path, null, timeoutMs).takeIf { it.ok }?.bodyJson
         }
     }
 
