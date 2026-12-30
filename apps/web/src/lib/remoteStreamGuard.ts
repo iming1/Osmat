@@ -68,28 +68,41 @@ export function parseDirectSseBatch(
 
 export interface AuthPauseGuard {
   isPaused: () => boolean;
-  setPaused: (paused: boolean) => void;
+  setPaused: (paused: boolean, opts?: { silent?: boolean }) => void;
   subscribe: (listener: () => void) => () => void;
+  onUnpause: (listener: () => void) => () => void;
   bindTokenReady: (onResume: () => void) => () => void;
 }
 
 export function createAuthPauseGuard(): AuthPauseGuard {
   let paused = false;
   const listeners = new Set<() => void>();
+  const unpauseListeners = new Set<() => void>();
   const notify = () => {
     for (const listener of [...listeners]) listener();
   };
+  const notifyUnpause = () => {
+    for (const listener of [...unpauseListeners]) listener();
+  };
   return {
     isPaused: () => paused,
-    setPaused(next: boolean) {
+    setPaused(next: boolean, opts?: { silent?: boolean }) {
       if (paused === next) return;
+      const wasPaused = paused;
       paused = next;
+      if (wasPaused && !next && !opts?.silent) notifyUnpause();
       notify();
     },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+      };
+    },
+    onUnpause(listener: () => void) {
+      unpauseListeners.add(listener);
+      return () => {
+        unpauseListeners.delete(listener);
       };
     },
     bindTokenReady(onResume: () => void) {
@@ -100,6 +113,7 @@ export function createAuthPauseGuard(): AuthPauseGuard {
         if (!paused) return;
         paused = false;
         onResume();
+        notifyUnpause();
         notify();
       };
       window.addEventListener(HUB_TOKEN_READY_EVENT, onTokenReady);
@@ -107,6 +121,15 @@ export function createAuthPauseGuard(): AuthPauseGuard {
         window.removeEventListener(HUB_TOKEN_READY_EVENT, onTokenReady);
       };
     },
+  };
+}
+
+export function subscribeAuthUnpause(guard: AuthPauseGuard, onResume: () => void): () => void {
+  const unsubUnpause = guard.onUnpause(onResume);
+  const unbindTokenReady = guard.bindTokenReady(() => {});
+  return () => {
+    unbindTokenReady();
+    unsubUnpause();
   };
 }
 
@@ -266,6 +289,7 @@ export function createGuardedStreamFetch(
       blockedAuthUntilMs = 0;
       onAuthStatus?.(false);
     }
+    let waitedAuthWindow = false;
     if (blockedAuthSig !== null && blockedAuthSig === sig) {
       const remainingMs = Math.max(0, blockedAuthUntilMs - Date.now());
       if (remainingMs > 0) {
@@ -283,6 +307,7 @@ export function createGuardedStreamFetch(
         blockedAuthSig = null;
         blockedAuthUntilMs = 0;
       }
+      waitedAuthWindow = true;
     }
     if (rateLimitAuthSig !== null && rateLimitAuthSig !== sig) {
       rateLimitUntilMs = 0;
@@ -293,7 +318,7 @@ export function createGuardedStreamFetch(
       if (init?.signal?.aborted) {
         throw createAbortError(init.signal);
       }
-      if (isAuthPaused?.()) {
+      if (!waitedAuthWindow && isAuthPaused?.()) {
         const outcome = await waitForAuthChangeOrAbort(init?.signal, AUTH_RETRY_WAIT_MS);
         if (outcome === 'abort' || init?.signal?.aborted) {
           throw createAbortError(init?.signal);
@@ -307,6 +332,7 @@ export function createGuardedStreamFetch(
           onAuthStatus?.(false);
           throw new DOMException('Stream auth refreshed', 'AbortError');
         }
+        waitedAuthWindow = true;
         continue;
       }
       const nowMs = Date.now();
