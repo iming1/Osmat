@@ -130,7 +130,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const resetListSelection = () => {
     setVisibleCount(PAGE_SIZE);
     setExpandClicks(0);
-    setBatchSelectedKeys(new Set());
+    setBatchSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    if (treeRef.current) treeRef.current.scrollTop = 0;
   };
   const searchInputRef = useRef<HTMLButtonElement>(null);
   const showArchived = product.sessionFilter === 'archived';
@@ -159,6 +160,13 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   });
   const undoStackRef = useRef<ArchiveUndoEntry[]>([]);
   const lastLocalRunnerIdRef = useRef<string | undefined>(undefined);
+  const treeRef = useRef<HTMLElement | null>(null);
+  const prevSearchQueryRef = useRef(searchQuery);
+  useEffect(() => {
+    if (prevSearchQueryRef.current === searchQuery) return;
+    prevSearchQueryRef.current = searchQuery;
+    resetListSelection();
+  }, [searchQuery]);
   useEffect(() => {
     undoStackRef.current.length = 0;
     lastLocalRunnerIdRef.current = undefined;
@@ -195,7 +203,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   useEffect(() => {
     if (localRunner?.id) lastLocalRunnerIdRef.current = localRunner.id;
   }, [localRunner?.id, archiveStore.scope, hub.endpointKey, product.gatewayBaseUrl]);
-  const treeRef = useRef<HTMLElement | null>(null);
   const nativeApprovalCounts = useMemo(
     () => countNativeApprovalsBySession(getNativeApprovalsList(product)),
     [product.pendingApprovals, product.pendingApproval],
