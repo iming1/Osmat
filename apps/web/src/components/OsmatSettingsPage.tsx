@@ -144,6 +144,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const pluginCategoryMeta = buildSettingsPluginCategoryMeta(effectivePluginRegistry, isEn);
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
+  const [categoryResetSeq, setCategoryResetSeq] = useState<number>(0);
   const isUsageSubPending = (targetSubView?: string) =>
     isOptionalPluginRuntimePending({ ...optionalPluginInput, targetSubView, category: 'usage' });
   const usageRuntimePending = isUsageSubPending(usageView);
@@ -202,6 +203,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       }
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
+      setChatSubTarget({ seq: 0 });
       setUsageView('root');
       setSearchQuery('');
       searchOrigin.current = '';
@@ -234,6 +236,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     const requestedSub = (externalNavTarget.subView ?? externalNavTarget.pluginSubView)?.trim() || undefined;
     setConnSubTarget({ seq: 0 });
     setPluginSubTarget({ seq: 0 });
+    setChatSubTarget({ seq: 0 });
     setUsageView('root');
     if (externalNavTarget.category === 'plugins' || externalNavTarget.category === 'remote') {
       setPluginSubTarget({ view: (requestedSub as PluginSubView | undefined) ?? 'root', seq: externalNavTarget.seq });
@@ -273,8 +276,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     setUsageView(view);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     setHeaderScrolled(false);
-    scheduleFocus(() => detailInnerRef.current);
-  }, [scheduleFocus]);
+  }, []);
   const back = useRef<() => void>(() => {});
   back.current = () => {
     if (searchQuery) {
@@ -308,16 +310,18 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const handleSelectCategory = useCallback((id: SettingsCategoryId, fromSearch = false) => {
     searchOrigin.current = fromSearch ? searchQuery : '';
     setDrillDir(isMobile ? 'forward' : 'none');
+    if (!isMobile && !fromSearch && id === activeCategory) setCategoryResetSeq((seq) => seq + 1);
     setActiveCategory(id);
     setConnSubTarget({ seq: 0 });
     setPluginSubTarget({ seq: 0 });
+    setChatSubTarget({ seq: 0 });
     setUsageView('root');
     setSearchQuery('');
     if (isMobile) setMobileDrillOpen(true);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     setHeaderScrolled(false);
     if (isMobile || fromSearch) scheduleFocus(() => detailInnerRef.current);
-  }, [isMobile, scheduleFocus, searchQuery]);
+  }, [activeCategory, isMobile, scheduleFocus, searchQuery]);
 
   const handleScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
     const next = e.currentTarget.scrollTop > 8;
@@ -571,6 +575,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             magpiePlugin={magpiePlugin}
             magpieAvailable={pluginAvailability.magpieAvailable}
             pluginRegistry={effectivePluginRegistry}
+            settingsOpen={isOpen}
             subView={usageView}
             onNavigate={navigateUsage}
             onOpenPlatformLogin={openPlatformLogin}
@@ -738,7 +743,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           <div
             ref={detailInnerRef}
             tabIndex={-1}
-            key={showMobileIndex ? 'index' : q ? 'search' : `${activeCategory}:${usageView}`}
+            key={showMobileIndex ? 'index' : q ? 'search' : `${activeCategory}:${categoryResetSeq}`}
             className="settings-md-detail-inner"
             data-dir={enteringMobileWhileOpen ? 'none' : drillDir}
           >
