@@ -23,6 +23,7 @@ import type {
 } from '@osmat/protocol';
 import {
   READONLY_SUBAGENT_TOOLS,
+  SessionPromptCache,
   analyzeTaskPrompt,
   formatShanghaiDate,
   routeTaskAndModel,
@@ -591,7 +592,7 @@ export async function handleCompareRuntimeRoute(
           priorEntries: priorEntriesSnapshot,
           initialTodos: sessionInitialTodos,
           conversationDate: conversationDate(sessionCreatedAt),
-          promptCache: productStore.promptCache,
+          promptCache: new SessionPromptCache(),
           memoryStore: own.memoryStore,
           skillsRegistry: scopedSkills.registry,
           startInstruction: own.startInstruction,

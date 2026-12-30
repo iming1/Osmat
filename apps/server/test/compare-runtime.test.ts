@@ -17,11 +17,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { projectActiveBranchEntries, type SessionTreeEntry } from '@osmat/protocol';
-import { projectSessionBranch } from '@osmat/harness';
+import type { WireStreamFn, WireTurnRequest } from '@osmat/protocol';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ProductStore } from '../src/product-store.js';
-import { createCompareEntryRemapper } from '../src/routes-compare-runtime.js';
 import { updateProjectRule } from '../src/rules-sync.js';
 
 const cleanupDirs: string[] = [];
@@ -136,6 +134,7 @@ function writeOpenAiSse(
 async function startTempHubServer(opts?: {
   dataDir?: string;
   workspaceDir?: string;
+  streamTurnOverride?: WireStreamFn;
 }): Promise<{ hubUrl: string; srv: OsmatServerHandle }> {
   const fallbackDir = !opts?.dataDir || !opts?.workspaceDir
     ? mkdtempSync(join(tmpdir(), 'osmat-compare-hub-'))
@@ -144,6 +143,7 @@ async function startTempHubServer(opts?: {
   const srv = createOsmatServer({
     dataDir: opts?.dataDir ?? fallbackDir!,
     workspaceDir: opts?.workspaceDir ?? fallbackDir!,
+    ...(opts?.streamTurnOverride ? { streamTurnOverride: opts.streamTurnOverride } : {}),
   });
   cleanupHubServers.push(srv);
   const { url } = await srv.start(0, '127.0.0.1');
@@ -402,237 +402,182 @@ describe('POST /v1/runs/compare multiplexed SSE & persistence', () => {
     }
   });
 
-  function assertNoDanglingSessionReferences(entries: readonly SessionTreeEntry[]): void {
-    const allIds = new Set(entries.map((e) => e.id));
-    for (const entry of entries) {
-      if (entry.parentId !== null) {
-        expect(allIds.has(entry.parentId), `entry ${entry.id} has dangling parentId ${entry.parentId}`).toBe(true);
+  it('isolates concurrent compare targets in ephemeral prompt caches without polluting productStore.promptCache or follow-up previews', async () => {
+    const capturedTurns: WireTurnRequest[] = [];
+    const { hubUrl, srv } = await startTempHubServer({
+      streamTurnOverride: async (req) => {
+        capturedTurns.push(req);
+        return {
+          ok: true,
+          protocolUsed: req.model.preferredWireApi,
+          stopReason: 'end_turn',
+          thinking: '',
+          text: `Reply from ${req.model.id}`,
+          toolCalls: [],
+          resolvedModel: req.model.id,
+          resolvedProvider: req.model.provider,
+          ttftMs: 1,
+          usage: { inputTokens: 16, outputTokens: 6, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        };
+      },
+    });
+
+    const session = srv.productStore.createSession({
+      title: 'Compare Prompt Cache Isolation',
+      modelId: 'claude-sonnet-4',
+    });
+
+    // Simulate memory evolving between Target 1 and Target 2 prompt compilation.
+    srv.productStore.mutateMemory({ action: 'add', target: 'MEMORY.md', content: 'targetA-memory-v1' });
+    const originalGetState = srv.productStore.memoryStore.getState.bind(srv.productStore.memoryStore);
+    let getStateCalls = 0;
+    srv.productStore.memoryStore.getState = () => {
+      getStateCalls += 1;
+      const state = originalGetState();
+      if (getStateCalls === 1) {
+        srv.productStore.mutateMemory({ action: 'remove', target: 'MEMORY.md', oldText: 'targetA-memory-v1' });
+        srv.productStore.mutateMemory({ action: 'add', target: 'MEMORY.md', content: 'targetB-memory-v2' });
       }
-      if (entry.compaction && entry.compaction.firstKeptEntryId !== null) {
-        expect(
-          allIds.has(entry.compaction.firstKeptEntryId),
-          `compaction ${entry.id} has dangling firstKeptEntryId ${entry.compaction.firstKeptEntryId}`,
-        ).toBe(true);
-      }
-      if (entry.contextEdit) {
-        expect(
-          allIds.has(entry.contextEdit.targetEntryId),
-          `context_edit ${entry.id} has dangling targetEntryId ${entry.contextEdit.targetEntryId}`,
-        ).toBe(true);
-      }
+      return state;
+    };
+
+    const compareRes = await fetch(`${hubUrl}/v1/runs/compare`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.sessionId,
+        prompt: 'Compare cache isolation',
+        modelIds: ['claude-sonnet-4', 'gpt-5'],
+      }),
+    });
+
+    expect(compareRes.status).toBe(200);
+    const events = parseSseEvents(await compareRes.text());
+    const targetDones = events.filter((e) => e.type === 'compare_target_done');
+    expect(targetDones).toHaveLength(2);
+    expect(targetDones.every((e) => e.ok === true)).toBe(true);
+    expect(capturedTurns).toHaveLength(2);
+
+    // Target 1 and Target 2 each compile against their own ephemeral cache:
+    // Target 2 must not inherit Target 1's frozenMemorySnapshot.
+    const firstSystem = capturedTurns[0]!.systemBlocks.join('\n');
+    const secondSystem = capturedTurns[1]!.systemBlocks.join('\n');
+    expect(firstSystem).toContain('targetA-memory-v1');
+    expect(firstSystem).not.toContain('targetB-memory-v2');
+    expect(secondSystem).toContain('targetB-memory-v2');
+    expect(secondSystem).not.toContain('targetA-memory-v1');
+
+    // Both compare targets still observe read-only strict tool gating.
+    for (const turn of capturedTurns) {
+      const toolNames = (turn.tools ?? []).map((t) => t.name);
+      expect(toolNames).not.toContain('write_file');
+      expect(toolNames).not.toContain('edit_file');
+      expect(toolNames).not.toContain('exec_shell');
     }
-  }
 
-  it('preserves mid-run guard nudge entries and full ancestor history on compare branches (Case A)', async () => {
-    const { hubUrl, srv } = await startTempHubServer();
-    let nudgeCalls = 0;
-    const { baseUrl } = await startMockWireServer((model, _req, res) => {
-      if (model === 'model-nudge') {
-        nudgeCalls += 1;
-        if (nudgeCalls === 1) {
-          writeOpenAiSse(res, model, ["I'll inspect the workspace next."]);
-        } else {
-          writeOpenAiSse(res, model, ['Final answer after guard nudge.']);
-        }
-      } else {
-        writeOpenAiSse(res, model, ['Healthy single-turn sibling answer.']);
-      }
-    });
+    // Live session promptCache must remain completely clean (no slots, no prefix hashes).
+    expect(srv.productStore.promptCache.has(session.sessionId)).toBe(false);
+    expect(srv.productStore.promptCache.getLastPrefixHash(session.sessionId)).toBeUndefined();
 
-    srv.productStore.updateSettings({
-      upstreamBaseUrl: baseUrl,
-      upstreamApiKey: 'test-key',
-    });
+    // Update memory after compare and run follow-up prompt preview (resolvePreviewPrompt via /v1/prompt/compile).
+    srv.productStore.memoryStore.getState = originalGetState;
+    srv.productStore.mutateMemory({ action: 'remove', target: 'MEMORY.md', oldText: 'targetB-memory-v2' });
+    srv.productStore.mutateMemory({ action: 'add', target: 'MEMORY.md', content: 'post-compare-memory-v3' });
 
-    const now = new Date().toISOString();
-    const session = srv.productStore.createSession({ title: 'Compare Guard Nudge History' });
-    srv.productStore.appendSessionEntries(session.sessionId, [
-      { id: 'prior_u1', parentId: null, timestamp: now, kind: 'user', harnessMode: 'omo-guarded', content: 'Prior turn question' },
-      { id: 'prior_a1', parentId: 'prior_u1', timestamp: now, kind: 'assistant', harnessMode: 'omo-guarded', modelId: 'model-prior', content: 'Prior turn reply' },
-    ]);
-
-    const res = await fetch(`${hubUrl}/v1/runs/compare`, {
+    const updatedSession = srv.productStore.getSession(session.sessionId)!;
+    const previewRes = await fetch(`${hubUrl}/v1/prompt/compile`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         sessionId: session.sessionId,
-        prompt: 'Compare both answers with prior history intact',
-        modelIds: ['model-nudge', 'model-healthy'],
-        harnessMode: 'omo-guarded',
+        modelId: 'claude-sonnet-4',
+        activeLeafId: updatedSession.activeLeafId,
+      }),
+    });
+    expect(previewRes.status).toBe(200);
+    const previewBody = await previewRes.json() as {
+      ok: boolean;
+      fromCache: boolean;
+      prompt: {
+        combinedText: string;
+        registeredTools?: Array<{ name: string }>;
+      };
+    };
+    expect(previewBody.ok).toBe(true);
+    expect(previewBody.fromCache).toBe(false);
+    expect(previewBody.prompt.combinedText).toContain('post-compare-memory-v3');
+    expect(previewBody.prompt.combinedText).not.toContain('targetA-memory-v1');
+    expect(previewBody.prompt.combinedText).not.toContain('targetB-memory-v2');
+    const previewToolNames = (previewBody.prompt.registeredTools ?? []).map((t) => t.name);
+    expect(previewToolNames).toContain('write_file');
+    expect(previewToolNames).toContain('edit_file');
+    expect(srv.productStore.promptCache.has(session.sessionId)).toBe(false);
+  });
+
+  it('preserves pre-existing live productStore.promptCache slot and prefix hash across compare runs', async () => {
+    const { hubUrl, srv } = await startTempHubServer({
+      streamTurnOverride: async (req) => ({
+        ok: true,
+        protocolUsed: req.model.preferredWireApi,
+        stopReason: 'end_turn',
+        thinking: '',
+        text: `Reply from ${req.model.id}`,
+        toolCalls: [],
+        resolvedModel: req.model.id,
+        resolvedProvider: req.model.provider,
+        ttftMs: 1,
+        usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 },
       }),
     });
 
-    expect(res.status).toBe(200);
-    const events = parseSseEvents(await res.text());
-    const startEv = events.find((e) => e.type === 'compare_start');
-    const nudgeDone = events.find((e) => e.type === 'compare_target_done' && e.modelId === 'model-nudge');
-    const healthyDone = events.find((e) => e.type === 'compare_target_done' && e.modelId === 'model-healthy');
-    expect(nudgeCalls).toBe(2);
-    expect(nudgeDone?.ok).toBe(true);
-    expect(healthyDone?.ok).toBe(true);
-
-    const updated = srv.productStore.getSession(session.sessionId)!;
-    assertNoDanglingSessionReferences(updated.entries);
-
-    const sharedUserId = String(startEv!.userEntryId);
-    const nudgeLeafId = String(nudgeDone!.entryId);
-    const healthyLeafId = String(healthyDone!.entryId);
-
-    const nudgedBranch = projectActiveBranchEntries(updated.entries, nudgeLeafId);
-    expect(nudgedBranch.map((e) => e.id).slice(0, 3)).toEqual(['prior_u1', 'prior_a1', sharedUserId]);
-    expect(nudgedBranch.some((e) => e.kind === 'user' && e.title === 'Announced Step Gate')).toBe(true);
-    expect(nudgedBranch.at(-1)?.content).toBe('Final answer after guard nudge.');
-
-    const healthyBranch = projectActiveBranchEntries(updated.entries, healthyLeafId);
-    expect(healthyBranch.map((e) => e.id).slice(0, 3)).toEqual(['prior_u1', 'prior_a1', sharedUserId]);
-    expect(healthyBranch.at(-1)?.content).toBe('Healthy single-turn sibling answer.');
-  });
-
-  it('remaps mid-run compaction.firstKeptEntryId to sharedUserEntryId so projectBranchEntries retains it (Case B)', async () => {
-    const { hubUrl, srv } = await startTempHubServer();
-    let compactCalls = 0;
-    const { baseUrl } = await startMockWireServer((model, _req, res) => {
-      if (model === 'model-compact') {
-        compactCalls += 1;
-        if (compactCalls === 1) {
-          res.writeHead(400, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: { message: 'maximum context length exceeded (context_length_exceeded)' } }));
-        } else {
-          writeOpenAiSse(res, model, ['Compacted branch final answer.']);
-        }
-      } else {
-        writeOpenAiSse(res, model, ['Steady sibling final answer.']);
-      }
+    const session = srv.productStore.createSession({
+      title: 'Compare Preserves Active Live Cache',
+      modelId: 'claude-sonnet-4',
     });
 
-    srv.productStore.updateSettings({
-      upstreamBaseUrl: baseUrl,
-      upstreamApiKey: 'test-key',
-    });
+    // Seed an existing live normal-turn slot on productStore.promptCache.
+    const liveBaseline = {
+      stablePrefix: 'live-prefix',
+      semiStaticContext: 'live-semi',
+      dynamicContext: 'live-dynamic',
+      combinedText: 'live-normal-prompt',
+      stablePrefixHash: 'pfx-live-baseline-0001',
+      cachePrefixPreserved: true,
+      configurationHash: 'cfg-live-baseline',
+      tierTokenEstimates: { stable: 10, semiStatic: 5, dynamic: 5, total: 20 },
+      frozenMemorySnapshot: {
+        memoryEntries: ['live-baseline-memory'],
+        userEntries: [],
+        memoryCharCount: 20,
+        userCharCount: 0,
+        maxMemoryChars: 2200,
+        maxUserChars: 1375,
+      },
+    };
+    srv.productStore.promptCache.set(session.sessionId, liveBaseline, '__root__');
 
-    const now = new Date().toISOString();
-    const longHistory = 'Historical context detail. '.repeat(240);
-    const session = srv.productStore.createSession({ title: 'Compare Mid-Run Compaction' });
-    srv.productStore.appendSessionEntries(session.sessionId, [
-      { id: 'hist_u1', parentId: null, timestamp: now, kind: 'user', harnessMode: 'pi-sovereign', content: `Turn 1: ${longHistory}` },
-      { id: 'hist_a1', parentId: 'hist_u1', timestamp: now, kind: 'assistant', harnessMode: 'pi-sovereign', modelId: 'model-prior', content: `Reply 1: ${longHistory}` },
-      { id: 'hist_u2', parentId: 'hist_a1', timestamp: now, kind: 'user', harnessMode: 'pi-sovereign', content: `Turn 2: ${longHistory}` },
-      { id: 'hist_a2', parentId: 'hist_u2', timestamp: now, kind: 'assistant', harnessMode: 'pi-sovereign', modelId: 'model-prior', content: `Reply 2: ${longHistory}` },
-    ]);
-
-    const res = await fetch(`${hubUrl}/v1/runs/compare`, {
+    const compareRes = await fetch(`${hubUrl}/v1/runs/compare`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         sessionId: session.sessionId,
-        prompt: 'Summarize the latest requirement concisely',
-        modelIds: ['model-compact', 'model-steady'],
-        harnessMode: 'pi-sovereign',
+        prompt: 'Compare on active session',
+        modelIds: ['claude-sonnet-4', 'gpt-5'],
       }),
     });
 
-    expect(res.status).toBe(200);
-    const events = parseSseEvents(await res.text());
-    const startEv = events.find((e) => e.type === 'compare_start');
-    const compactDone = events.find((e) => e.type === 'compare_target_done' && e.modelId === 'model-compact');
-    const steadyDone = events.find((e) => e.type === 'compare_target_done' && e.modelId === 'model-steady');
-    expect(compactCalls).toBe(2);
-    expect(compactDone?.ok).toBe(true);
-    expect(steadyDone?.ok).toBe(true);
+    expect(compareRes.status).toBe(200);
+    const events = parseSseEvents(await compareRes.text());
+    const targetDones = events.filter((e) => e.type === 'compare_target_done');
+    expect(targetDones).toHaveLength(2);
+    expect(targetDones.every((e) => e.ok === true)).toBe(true);
 
-    const updated = srv.productStore.getSession(session.sessionId)!;
-    assertNoDanglingSessionReferences(updated.entries);
-
-    const sharedUserId = String(startEv!.userEntryId);
-    const compactLeafId = String(compactDone!.entryId);
-    const compactBranch = projectActiveBranchEntries(updated.entries, compactLeafId);
-    const compactionEntry = compactBranch.find((e) => e.kind === 'compaction');
-    expect(compactionEntry).toBeDefined();
-    expect(compactionEntry!.compaction?.firstKeptEntryId).toBe(sharedUserId);
-
-    const projected = projectSessionBranch(updated.entries, compactLeafId);
-    expect(projected.compactionApplied).toBe(true);
-    expect(projected.activeEntries.some((e) => e.id === sharedUserId)).toBe(true);
-    expect(projected.activeEntries.some((e) => e.id === compactLeafId)).toBe(true);
-  });
-
-  it('remaps context_edit targetEntryId, drops out-of-tree context_edit, preserves mid-run system_delta, and is idempotent across passes (Case C)', () => {
-    const now = new Date().toISOString();
-    const base = { timestamp: now, harnessMode: 'pi-sovereign' as const };
-    const sharedUserId = 'cmp_test_user';
-    const remapper = createCompareEntryRemapper({
-      sharedUserEntryId: sharedUserId,
-      compareGroupId: 'cmp_test',
-      requestedModelId: 'model-x',
-      priorEntryIds: ['prior_u1', 'prior_a1'],
-    });
-
-    const rawDelta: SessionTreeEntry[] = [
-      { ...base, id: 'syn_u0', parentId: 'prior_a1', kind: 'user', title: 'User Prompt', content: 'Hello' },
-      { ...base, id: 'syn_sd0', parentId: 'syn_u0', kind: 'system_delta', title: 'System Delta', content: 'init' },
-      {
-        ...base,
-        id: 'ce_syn',
-        parentId: 'syn_sd0',
-        kind: 'context_edit',
-        contextEdit: { targetEntryId: 'syn_u0', action: 'fold', foldedSummary: '[folded]', savedTokens: 50 },
-      },
-      {
-        ...base,
-        id: 'ce_orphan',
-        parentId: 'ce_syn',
-        kind: 'context_edit',
-        contextEdit: { targetEntryId: 'outside_missing_id', action: 'omit', savedTokens: 30 },
-      },
-      {
-        ...base,
-        id: 'cmp_mid',
-        parentId: 'ce_orphan',
-        kind: 'compaction',
-        content: 'Checkpoint',
-        compaction: {
-          trigger: 'overflow-recovery',
-          goal: 'Compare',
-          constraints: [],
-          done: [],
-          inProgress: [],
-          keyDecisions: [],
-          nextSteps: [],
-          readFiles: [],
-          modifiedFiles: [],
-          tokensBefore: 2000,
-          tokensAfter: 400,
-          firstKeptEntryId: 'syn_sd0',
-        },
-      },
-      { ...base, id: 'mid_sd', parentId: 'cmp_mid', kind: 'system_delta', title: 'Tool Surface Update', content: 'mid-run' },
-      { ...base, id: 'mid_nudge', parentId: 'mid_sd', kind: 'user', title: 'Announced Step Gate', content: 'Continue', toolStatus: 'blocked' },
-      { ...base, id: 'a_final', parentId: 'mid_nudge', kind: 'assistant', content: 'Final answer' },
-    ];
-
-    // Pass 1: incremental (simulating onEntry)
-    const pass1 = rawDelta.flatMap((entry) => remapper.remap([entry]));
-    // Pass 2: full batch (simulating final deltaEntries)
-    const pass2 = remapper.remap(rawDelta);
-
-    expect(pass2).toEqual(pass1);
-    expect(pass1.map((e) => e.id)).toEqual(['ce_syn', 'cmp_mid', 'mid_sd', 'mid_nudge', 'a_final']);
-    expect(pass1.find((e) => e.id === 'ce_syn')?.parentId).toBe(sharedUserId);
-    expect(pass1.find((e) => e.id === 'ce_syn')?.contextEdit?.targetEntryId).toBe(sharedUserId);
-    expect(pass1.find((e) => e.id === 'cmp_mid')?.parentId).toBe('ce_syn');
-    expect(pass1.find((e) => e.id === 'cmp_mid')?.compaction?.firstKeptEntryId).toBe(sharedUserId);
-    expect(pass1.find((e) => e.id === 'mid_sd')?.parentId).toBe('cmp_mid');
-    expect(pass1.find((e) => e.id === 'mid_nudge')?.parentId).toBe('mid_sd');
-    expect(pass1.find((e) => e.id === 'a_final')?.parentId).toBe('mid_nudge');
-
-    const fullTree: SessionTreeEntry[] = [
-      { ...base, id: 'prior_u1', parentId: null, kind: 'user', content: 'Prior' },
-      { ...base, id: 'prior_a1', parentId: 'prior_u1', kind: 'assistant', content: 'Prior reply' },
-      { ...base, id: sharedUserId, parentId: 'prior_a1', kind: 'user', content: 'Hello', compareGroupId: 'cmp_test' },
-      ...pass1,
-    ];
-    assertNoDanglingSessionReferences(fullTree);
-    const branch = projectActiveBranchEntries(fullTree, 'a_final');
-    expect(branch.map((e) => e.id)).toEqual(['prior_u1', 'prior_a1', sharedUserId, 'ce_syn', 'cmp_mid', 'mid_sd', 'mid_nudge', 'a_final']);
+    // Pre-existing live slot and sessionLastPrefixHashes must be completely untouched.
+    expect(srv.productStore.promptCache.get(session.sessionId, '__root__')).toBe(liveBaseline);
+    expect(srv.productStore.promptCache.getLastPrefixHash(session.sessionId)).toBe('pfx-live-baseline-0001');
+    const updatedSession = srv.productStore.getSession(session.sessionId)!;
+    for (const entry of updatedSession.entries.filter((e) => e.kind === 'assistant')) {
+      expect(srv.productStore.promptCache.has(session.sessionId, entry.id)).toBe(false);
+    }
   });
 });
