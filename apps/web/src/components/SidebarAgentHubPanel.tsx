@@ -1,10 +1,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { buildRunnerDeviceLabelMap } from '../lib/agenthubRunnerLabels';
-import {
-  buildAgentHubSidebarModel,
-  type AgentHubSidebarItem,
-} from '../lib/agenthubSessionTree';
+import { buildAgentHubSidebarModel, type AgentHubSidebarItem } from '../lib/agenthubSessionTree';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import {
   combineConversations,
@@ -42,10 +39,7 @@ import { useSidebarBatchState } from '../state/useSidebarBatchState';
 import { useRemoteSessionPins } from '../state/useRemoteSessionPins';
 import { useStreamingReply } from '../state/ephemeralStores';
 import { registerOverlayBackHandler } from '../utils/overlayBackStack';
-import {
-  openSidebarConversation,
-  type SidebarOpenSessionDeps,
-} from '../state/sidebarSessionOpen';
+import { openSidebarConversation, type SidebarOpenSessionDeps } from '../state/sidebarSessionOpen';
 import { countNativeApprovalsBySession, getNativeApprovalsList } from '../state/nativeApprovalStore';
 import {
   extractSidebarAgentHubSlice,
@@ -56,20 +50,16 @@ import {
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
-import { preloadAgentHubMain } from '../utils/viewPreloader';
+import { intentPreloadHandlers, preloadAgentHubMain, preloadCommandPalette } from '../utils/viewPreloader';
 import { AgentHubBrandIcon } from './AgentHubBrandIcon';
 import { CdsSelect, type CdsSelectOption } from './CdsSelect';
 import { IconClose, IconMonitor, IconSearch } from './Icons';
-import {
-  supportsCrossSessionSearch,
-  type SessionSearchHit,
-} from '../state/sessionSearchClient';
+import { supportsCrossSessionSearch, type SessionSearchHit } from '../state/sessionSearchClient';
 import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
 import { SidebarGroupDialog } from './SidebarGroupDialog';
 import { SidebarGroupHeaderRow, SidebarTabActionBar } from './SidebarGroupSection';
 import { SidebarSearchHits } from './SidebarSearchHits';
-import { intentPreloadHandlers, preloadCommandPalette } from '../utils/viewPreloader';
 import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
 import { SidebarStatusBanner } from './SidebarStatusBanner';
 import { SidebarVirtualList } from './SidebarVirtualList';
@@ -93,6 +83,7 @@ export interface SidebarAgentHubPanelProps {
   onOpenLocalSession?: (sessionId: string) => void;
   onOpenLocalSessionEntry?: (sessionId: string, entryId?: string, query?: string) => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onOpenAuthSettings?: () => void;
   onForkSession?: (sessionId: string) => void;
 }
 
@@ -108,6 +99,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   onOpenLocalSession,
   onOpenLocalSessionEntry,
   onOpenRemoteSession,
+  onOpenAuthSettings,
   onForkSession,
 }: SidebarAgentHubPanelProps) {
   const { locale, t } = useI18n();
@@ -122,15 +114,15 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   );
   const [selectedRunnerId, setSelectedRunnerId] = useState('all');
   const [selectedAgentId, setSelectedAgentId] = useState<string>('all');
-  const searchQuery = product.sessionSearchQuery;
-  const setSearchQuery = product.setSessionSearchQuery;
+  const { sessionSearchQuery: searchQuery, setSessionSearchQuery: setSearchQuery } = product;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [expandClicks, setExpandClicks] = useState<number>(0);
   const resetListSelection = () => {
     setVisibleCount(PAGE_SIZE);
     setExpandClicks(0);
-    setBatchSelectedKeys(new Set());
+    setBatchSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    if (treeRef.current) treeRef.current.scrollTop = 0;
   };
   const searchInputRef = useRef<HTMLButtonElement>(null);
   const showArchived = product.sessionFilter === 'archived';
@@ -159,6 +151,13 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   });
   const undoStackRef = useRef<ArchiveUndoEntry[]>([]);
   const lastLocalRunnerIdRef = useRef<string | undefined>(undefined);
+  const treeRef = useRef<HTMLElement | null>(null);
+  const prevSearchQueryRef = useRef(searchQuery);
+  useEffect(() => {
+    if (prevSearchQueryRef.current === searchQuery) return;
+    prevSearchQueryRef.current = searchQuery;
+    resetListSelection();
+  }, [searchQuery]);
   useEffect(() => {
     undoStackRef.current.length = 0;
     lastLocalRunnerIdRef.current = undefined;
@@ -195,7 +194,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   useEffect(() => {
     if (localRunner?.id) lastLocalRunnerIdRef.current = localRunner.id;
   }, [localRunner?.id, archiveStore.scope, hub.endpointKey, product.gatewayBaseUrl]);
-  const treeRef = useRef<HTMLElement | null>(null);
   const nativeApprovalCounts = useMemo(
     () => countNativeApprovalsBySession(getNativeApprovalsList(product)),
     [product.pendingApprovals, product.pendingApproval],
@@ -445,11 +443,20 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const handleStartRename = useCallback((sessionId: string) => setRenamingId(sessionId), []);
   const handleCloseRename = useCallback(() => setRenamingId(null), []);
 
-  const exportDepsRef = useRef({ hub, pushToast: product.pushToast, isEn });
-  exportDepsRef.current = { hub, pushToast: product.pushToast, isEn };
+  const rowDeps = { hub, product, localRunnerId: localRunner?.id, isEn };
+  const rowDepsRef = useRef(rowDeps);
+  rowDepsRef.current = rowDeps;
+  const readPreview = useCallback(() => {
+    const current = rowDepsRef.current;
+    return {
+      local: current.product.getPreviewContext?.(),
+      localRunnerId: current.localRunnerId,
+      active: current.hub.getActiveRemoteExportContext?.(),
+    };
+  }, []);
 
   const handleExportRemote = useCallback((item: AgentHubSidebarItem, action: SessionExportAction) => {
-    const { hub: curHub, pushToast, isEn: curIsEn } = exportDepsRef.current;
+    const { hub: curHub, product: { pushToast }, isEn: curIsEn } = rowDepsRef.current;
     const activeCtx = curHub.getActiveRemoteExportContext?.();
     const bound = item.boundSession ?? (item.hubSessionId ? curHub.sessions.find(s => s.runnerId === item.runnerId && s.hubSessionId === item.hubSessionId) : undefined);
     return runRemoteSessionExport(action, {
@@ -685,6 +692,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                     onOpen={handleOpenItem}
                     onWarm={scheduleWarm}
                     onCancelWarm={cancelWarm}
+                    readPreview={hidden || isMobile ? undefined : readPreview}
                     onForkSession={onForkSession}
                     onToggleArchive={handleToggleSingleArchive} onExportRemote={handleExportRemote}
                     groups={sessionGroups}
@@ -764,7 +772,10 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             ) : null}
           </div>
         )}
-        <SidebarStatusBanner error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} />
+        <SidebarStatusBanner
+          error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} onSignIn={onOpenAuthSettings}
+          onRetry={hub.refreshSnapshot ? () => void hub.refreshSnapshot?.({ forceHello: true }) : undefined}
+        />
       </nav>
       {batchMode && (
         <SidebarBatchBar
@@ -773,6 +784,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           remoteSelectedCount={batchSelection.remoteSelectedCount} allVisibleSelected={batchSelection.allVisibleSelected}
           selectedItems={batchSelection.selectedItems} deleting={batchDeleting}
           groups={sessionGroups} onApplyBatchMoveToGroup={(gid) => { void handleApplyBatchMoveToGroup(gid); }}
+          onCreateGroupForBatch={() => { groupCtl.openCreateDialogForBatch(batchSelection.selectedItems); }}
           onToggleSelectAll={toggleAllVisibleBatch} onApplyArchive={() => { void handleApplyBatchArchive(); }}
           onConfirmDelete={handleApplyBatchDelete}
         />

@@ -207,6 +207,7 @@ type SessionList = Pick<RemoteSessionsSnapshot, 'cursor' | 'runners' | 'sessions
 type RemoteSessionsSnapshotResult = RemoteSessionsSnapshot & {
   gateway?: RemoteGatewayStatus;
   retainedSessionKeys?: ReadonlySet<string>;
+  localDirectSessionKeys?: ReadonlySet<string>;
 };
 
 function shouldPreferRunner(candidate: RemoteRunnerInfo, current: RemoteRunnerInfo): boolean {
