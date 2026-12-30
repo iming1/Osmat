@@ -780,6 +780,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           remoteSelectedCount={batchSelection.remoteSelectedCount} allVisibleSelected={batchSelection.allVisibleSelected}
           selectedItems={batchSelection.selectedItems} deleting={batchDeleting}
           groups={sessionGroups} onApplyBatchMoveToGroup={(gid) => { void handleApplyBatchMoveToGroup(gid); }}
+          onCreateGroupForBatch={() => { groupCtl.openCreateDialogForBatch(batchSelection.selectedItems); }}
           onToggleSelectAll={toggleAllVisibleBatch} onApplyArchive={() => { void handleApplyBatchArchive(); }}
           onConfirmDelete={handleApplyBatchDelete}
         />
