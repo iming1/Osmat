@@ -18,7 +18,7 @@ import {
   subscribeServerHubFcmReadiness,
 } from './androidPushSync';
 import { getActiveConnectionInfo } from './productApiClient';
-import { readAndroidFcmBridgeStatus } from './productConfigActions';
+import { readAndroidFcmBridgeStatus, sendFcmPushNotification } from './productConfigActions';
 import { approvalKey } from './useVisibleApprovals';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { jumpToUrgentIntervention } from '../utils/interventionFocus';
@@ -394,10 +394,30 @@ export function useAppNotifications(params: {
 
   // Global AgentHub Remote Question OS Notifications
   const seenRemoteQuestionsRef = useRef<Set<string>>(new Set());
+  const relayedServerHubQuestionsRef = useRef<Map<string, { sessionId: string; questionId: string; turnId?: string }>>(new Map());
   useEffect(() => {
     const activeIds = new Set(agentHub.allPendingQuestions.map((q) => questionKey(q.runnerId, q)));
     for (const id of Array.from(seenRemoteQuestionsRef.current)) {
       if (!activeIds.has(id)) seenRemoteQuestionsRef.current.delete(id);
+    }
+    const canRelayServerHubQuestionFcm =
+      store.connectionMode === 'server-hub' &&
+      notifications.fcmEnabled !== false &&
+      !notifications.agentHubFcmEnabled &&
+      !hasAndroidBridge;
+    for (const [id, relayed] of Array.from(relayedServerHubQuestionsRef.current.entries())) {
+      if (!activeIds.has(id)) {
+        relayedServerHubQuestionsRef.current.delete(id);
+        if (canRelayServerHubQuestionFcm) {
+          void sendFcmPushNotification({
+            type: 'cancel_question',
+            sessionId: relayed.sessionId,
+            questionId: relayed.questionId,
+            ...(relayed.turnId ? { turnId: relayed.turnId } : {}),
+            suppressWhenPcActive: false,
+          });
+        }
+      }
     }
     if (!notifications.notifyApprovals) return;
     const scopeCounts = new Map<string, number>();
@@ -414,11 +434,20 @@ export function useAppNotifications(params: {
       triggerTactileFeedback('warning');
       const multiQuestionTurn = (scopeCounts.get(questionScope(q)) ?? 0) > 1;
       const sessionKey = `ah:${q.runnerId}::${q.hubSessionId}`;
+      const cleanQuestionId = q.questionId?.trim() || '';
+      const cleanTurnId = q.turnId?.trim() || '';
       const questionAlreadyHandled = isRemoteSessionAlreadyHandled(
         trackedWork.current.get(sessionKey)?.notifyOnFinish === true &&
           !multiQuestionTurn &&
-          Boolean(q.questionId?.trim()),
+          Boolean(cleanQuestionId),
       );
+      if (canRelayServerHubQuestionFcm && notifications.enabled !== false && cleanQuestionId) {
+        relayedServerHubQuestionsRef.current.set(key, {
+          sessionId: sessionKey,
+          questionId: cleanQuestionId,
+          ...(cleanTurnId ? { turnId: cleanTurnId } : {}),
+        });
+      }
       void dispatchOsmatNotification(
         locale === 'en'
           ? `Question · ${q.header || q.sessionTitle || 'Workstation'}`
@@ -429,11 +458,12 @@ export function useAppNotifications(params: {
         () => jumpToUrgentIntervention({ kind: 'question', item: q }, { openRemoteSession: onOpenRemoteSession }),
         questionAlreadyHandled,
         {
-          type: 'approval',
+          type: 'question',
           sessionId: sessionKey,
           runnerId: q.runnerId,
           hubSessionId: q.hubSessionId,
           questionId: q.questionId,
+          ...(cleanTurnId ? { turnId: cleanTurnId } : {}),
         },
       );
     }
