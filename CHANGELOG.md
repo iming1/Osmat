@@ -56,6 +56,7 @@
 - 修复 `reconcileLocalLiveCatalogMismatch` 持续代次漂移重试分支按旧 `refreshed.hostGeneration` 过滤 `retryParsed.sessions` 导致新代次活跃会话被误丢弃并在 `mergeDedupedRemoteSessions` 中被降级为 `idle` 的问题：改为按 `retryParsed.hostGeneration` 过滤以与返回的 `hostGeneration` 对齐，保持漂移重试快照不入缓存且 `retryParsed` 为空时沿用原有回退过滤逻辑，并补充回归测试。
 - 将 `apps/server/src/persistence.ts` 与 `apps/server/src/product-store-io.ts` 重复的防抖单飞异步落盘调度、瞬态锁原子重命名重试及严格 JSON 加载与损坏备份逻辑抽离至 `apps/server/src/disk-persistence-helpers.ts`（`AsyncDrainScheduler`、`renameWithRetry`、`readJsonFileStrict`/`readJsonFileStrictAsync` 等），修复 `OsmatDiskPersistence` 在退避窗口内被持续写入绕过指数退避的问题并保留既有导出与 `flush()` 快速失败语义，同步补充退避回归测试。
 - 修复 `POST /v1/codemode/run-custom` 在 HTTP 客户端中途断开后继续执行 QuickJS 与后续工作区写入的问题：为每次请求绑定 `AbortController`（监听 `!res.writableEnded` 的 `res.close` 与 `req.aborted`，`finally` 清理并在中止或连接关闭时跳过事件发布与 `sendJson`）；在 `quickjs-runner.ts` / `quickjs-interrupt.ts` 中区分调用方中止（保留 `AbortError` 或原始原因）与墙钟超时（`TimeoutError`，不再裸报 `InternalError: interrupted`，同时保留 OOM 分类），并让 `simulateCrashReplay` 在 dry-run 失败或中止时直接短路跳过第二次 WASM 执行。
+- 修复多模型并行对比（`POST /v1/runs/compare`）共享会话实时 `productStore.promptCache` 导致祖先/叶子槽位被只读对比提示词污染、并发模型间泄漏 `frozenMemorySnapshot` 与覆写 `sessionLastPrefixHashes` 的问题：为每个对比目标创建独立的临时 `SessionPromptCache` 实例并补充双模型并发回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
