@@ -15,7 +15,7 @@ import {
 import {
   applyTitlesToRunners, buildConnectingSessionPlaceholder, buildSessionTitleMap, computeAgentHubBackoffMs,
   includePendingLaunches, mergeSlimRunnersWithoutFlash,
-  resolveInitialStreamAfterCursor, sanitizeColdCachedRunners, sanitizeColdCachedSessions,
+  resolveInitialStreamAfterCursor, sanitizeColdCachedRunners, sanitizeColdCachedSessions, selectOnlineRunners,
   stabilizeCommands, stabilizeEvents, stabilizeRecordMap, stabilizeRunners, stabilizeSessions, stabilizeTranscriptItems,
   type AgentHubGlobalStore,
 } from './agentHubDiff';
@@ -272,12 +272,12 @@ export function useAgentHubStore(params: {
     });
   }, [endpointKey, pauseAuth, recordRateLimit, writeCache]);
 
-  const refreshSnapshot = useCallback(async (opts?: { silent?: boolean; forceHello?: boolean }) => {
+  const refreshSnapshot = useCallback(async (opts?: { silent?: boolean; forceHello?: boolean; forceLocalRefresh?: boolean }) => {
     const scope = draftScopeRef.current;
     const hasData = runnersRef.current.length > 0 || sessionsRef.current.length > 0;
     if (!(opts?.silent ?? hasData)) setLoading(true);
     const snapshotStartedAt = Date.now();
-    const localFirst = (!hasData || opts?.forceHello === true) && canReadLocalRunner();
+    const localFirst = (!hasData || opts?.forceHello === true || opts?.forceLocalRefresh === true) && canReadLocalRunner();
     const current = () => ({
       cursor: globalCursorRef.current, runners: runnersRef.current, sessions: sessionsRef.current,
     });
@@ -369,7 +369,7 @@ export function useAgentHubStore(params: {
       if (needHelloIds.length > 0) {
         void hydrateRunnerHello(needHelloIds, forceHello, pending || offline);
       }
-    }, () => setLoading(false), platformTenantScopeRef.current);
+    }, () => setLoading(false), platformTenantScopeRef.current, opts?.forceLocalRefresh === true);
   }, [endpointKey, hydrateRunnerHello, pauseAuth, resetConnection, writeCache]);
 
   const applyBindings = useCallback((updates: Parameters<typeof applyBindingUpdatesToSessions>[1], observedAtMs?: number) => {
@@ -739,7 +739,7 @@ export function useAgentHubStore(params: {
   });
   resetActionsRef.current = actions.resetActionState;
 
-  const onlineRunners = useMemo(() => titledRunners.filter((r) => r.online), [titledRunners]);
+  const onlineRunners = useMemo(() => selectOnlineRunners(titledRunners, fromCache, network.online), [fromCache, network.online, titledRunners]);
   const sessionTitleMap = useMemo(() => buildSessionTitleMap(hydratedSessions), [hydratedSessions]);
 
   const allPendingApprovals = useVisibleApprovals(useMemo(
