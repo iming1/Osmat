@@ -42,7 +42,7 @@ import { sanitizeIncomingImages } from './product-run-stream.js';
 import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-registry.js';
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers } from './production-executors.js';
 import { botRunContext } from './routes-bots.js';
-import { readWorkspaceAgentsMd } from './context-bootstrap.js';
+import { resolveEnabledProjectRulesAsync } from './rules-sync-async.js';
 import {
   attachGatewayAdapterToStreamTurn,
   isFallbackMagpieAllowed,
@@ -99,6 +99,103 @@ function normalizeUsageOrNull(usage: WireTokenUsage | undefined): WireTokenUsage
     return null;
   }
   return usage;
+}
+
+export interface CompareEntryRemapperOptions {
+  sharedUserEntryId: string;
+  compareGroupId: string;
+  requestedModelId: string;
+  priorEntryIds: Iterable<string>;
+}
+
+/**
+ * Strips only the initial synthetic `user` prompt and any leading synthetic `system_delta`
+ * seeded by `runAdaptiveAgentLoop` for a compare target, while preserving mid-run `user`
+ * nudges and `system_delta` entries and remapping `parentId`, `compaction.firstKeptEntryId`,
+ * and `contextEdit.targetEntryId` so no persisted entry references an ID outside the session tree.
+ */
+export function createCompareEntryRemapper(options: CompareEntryRemapperOptions) {
+  const { sharedUserEntryId, compareGroupId, requestedModelId } = options;
+  const droppedIdMap = new Map<string, string>();
+  const knownTreeIds = new Set<string>(options.priorEntryIds);
+  knownTreeIds.add(sharedUserEntryId);
+  let initialUserDropped = false;
+  let sawPersistedEntry = false;
+
+  const resolveMappedId = (id: string | null | undefined): string | null => {
+    if (!id) return null;
+    let cur = id;
+    const seen = new Set<string>();
+    while (droppedIdMap.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = droppedIdMap.get(cur)!;
+    }
+    return cur;
+  };
+
+  const resolveParentInTree = (rawParentId: string | null | undefined, selfId?: string): string => {
+    const mapped = resolveMappedId(rawParentId);
+    if (mapped && mapped !== selfId && knownTreeIds.has(mapped)) return mapped;
+    return sharedUserEntryId;
+  };
+
+  const remap = (rawEntries: readonly SessionTreeEntry[]): SessionTreeEntry[] => {
+    const out: SessionTreeEntry[] = [];
+    for (const entry of rawEntries) {
+      if (droppedIdMap.has(entry.id)) continue;
+
+      if (!sawPersistedEntry && !initialUserDropped && entry.kind === 'user') {
+        initialUserDropped = true;
+        droppedIdMap.set(entry.id, sharedUserEntryId);
+        continue;
+      }
+
+      if (!sawPersistedEntry && entry.kind === 'system_delta') {
+        droppedIdMap.set(entry.id, resolveParentInTree(entry.parentId, entry.id));
+        continue;
+      }
+
+      sawPersistedEntry = true;
+      const remappedParentId = resolveParentInTree(entry.parentId, entry.id);
+
+      let contextEdit = entry.contextEdit;
+      if (contextEdit) {
+        const mappedTarget = resolveMappedId(contextEdit.targetEntryId);
+        if (!mappedTarget || !knownTreeIds.has(mappedTarget)) {
+          droppedIdMap.set(entry.id, remappedParentId);
+          continue;
+        }
+        if (mappedTarget !== contextEdit.targetEntryId) {
+          contextEdit = { ...contextEdit, targetEntryId: mappedTarget };
+        }
+      }
+
+      let compaction = entry.compaction;
+      if (compaction && typeof compaction.firstKeptEntryId === 'string') {
+        const mappedFirstKept = resolveMappedId(compaction.firstKeptEntryId);
+        const safeFirstKept = mappedFirstKept && knownTreeIds.has(mappedFirstKept)
+          ? mappedFirstKept
+          : sharedUserEntryId;
+        if (safeFirstKept !== compaction.firstKeptEntryId) {
+          compaction = { ...compaction, firstKeptEntryId: safeFirstKept };
+        }
+      }
+
+      const stamped: SessionTreeEntry = {
+        ...entry,
+        parentId: remappedParentId,
+        compareGroupId,
+        modelId: entry.modelId || requestedModelId,
+        ...(compaction !== entry.compaction ? { compaction } : {}),
+        ...(contextEdit !== entry.contextEdit ? { contextEdit } : {}),
+      };
+      knownTreeIds.add(stamped.id);
+      out.push(stamped);
+    }
+    return out;
+  };
+
+  return { remap };
 }
 
 export async function handleCompareRuntimeRoute(
@@ -373,12 +470,12 @@ export async function handleCompareRuntimeRoute(
     ? Math.max(1, Math.min(MAX_COMPARE_TURNS, Math.floor(body.maxTurns)))
     : MAX_COMPARE_TURNS;
   const own = botRunContext(options, session.sessionId, settings.startInstruction);
-  const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot, productStore.osmatHome?.rootDir);
   const effectiveDiy = { ...store.getDiyProfile(), defaultExecutionPlane: requestedPlane };
 
-  const [hostCapabilities, scopedSkills, mentionRes] = await Promise.all([
+  const [hostCapabilities, scopedSkills, resolvedRules, mentionRes] = await Promise.all([
     probeHostCapabilities(options, effectiveWsRoot),
-    resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot),
+    resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot, { invalidatePromptCache: false }),
+    resolveEnabledProjectRulesAsync(productStore.osmatHome?.rootDir, effectiveWsRoot),
     resolvePromptMentions({
       prompt: effectivePrompt,
       workspaceRoot: effectiveWsRoot,
@@ -387,6 +484,7 @@ export async function handleCompareRuntimeRoute(
       fetchImpl: options.fetchImpl,
     }).catch(() => null),
   ]);
+  const agentsMdContent = resolvedRules.content;
 
   let claimedInitialLeaf = Boolean(existingSharedUser);
   const sessionId = session.sessionId;
@@ -398,8 +496,12 @@ export async function handleCompareRuntimeRoute(
       const startedAtMs = Date.now();
       const runSignal = runCtrl.abortController.signal;
       runCtrl.steerClosed = true;
-      let localUserEntryId: string | null = null;
-      let localSystemDeltaId: string | null = null;
+      const entryRemapper = createCompareEntryRemapper({
+        sharedUserEntryId,
+        compareGroupId,
+        requestedModelId,
+        priorEntryIds: priorEntriesSnapshot.map((e) => e.id),
+      });
       let lastAssistantEntryId: string | undefined;
 
       const emitTargetEvent = (ev: RunStreamSseEvent) => {
@@ -418,30 +520,11 @@ export async function handleCompareRuntimeRoute(
 
       const remapAndPersistEntries = (rawEntries: SessionTreeEntry[], isFinal = false): void => {
         if (!isStillAuthoritative()) return;
-        const toPersist: SessionTreeEntry[] = [];
-        for (const entry of rawEntries) {
-          if (entry.kind === 'user') {
-            localUserEntryId ??= entry.id;
-            continue;
-          }
-          if (entry.kind === 'system_delta') {
-            localSystemDeltaId ??= entry.id;
-            continue;
-          }
-          const remappedParentId =
-            entry.parentId === localUserEntryId || entry.parentId === localSystemDeltaId
-              ? sharedUserEntryId
-              : entry.parentId;
-          const stamped: SessionTreeEntry = {
-            ...entry,
-            parentId: remappedParentId ?? sharedUserEntryId,
-            compareGroupId,
-            modelId: entry.modelId || requestedModelId,
-          };
+        const toPersist = entryRemapper.remap(rawEntries);
+        for (const stamped of toPersist) {
           if (stamped.kind === 'assistant') {
             lastAssistantEntryId = stamped.id;
           }
-          toPersist.push(stamped);
         }
         if (toPersist.length === 0) return;
         const hasAssistant = toPersist.some((e) => e.kind === 'assistant');
@@ -520,8 +603,6 @@ export async function handleCompareRuntimeRoute(
           hostHandlers,
           signal: runSignal,
           onEntry: (entry) => {
-            if (entry.kind === 'user') { localUserEntryId ??= entry.id; return; }
-            if (entry.kind === 'system_delta') { localSystemDeltaId ??= entry.id; return; }
             remapAndPersistEntries([entry], false);
           },
           onLoopEvent: emitTargetEvent,

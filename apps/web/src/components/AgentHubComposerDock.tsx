@@ -10,7 +10,6 @@ import * as draftIsolation from '../lib/composerDraftIsolation';
 import { useSlashCommands } from '../state/productCommandsApi';
 import { usePromptSnippets } from '../state/promptSnippetsStore';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
-import { remotePermissionToComposer } from '../lib/composerPermissions';
 import {
   canSteerQueuedEntry,
   canSteerRemoteDraft,
@@ -19,11 +18,16 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
-import { runningSendIntent } from '../lib/sendIntent';
+import {
+  buildQueuedRetryPayload,
+  evaluateQueuedRetryGuard,
+  resolveQueuedRetryBlockedReasons,
+} from '../lib/remoteQueuedRetryGuard';
+import { editRemoteQueuedPrompt } from '../lib/composerQueueEdit';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
-import { resolveRemoteRetryBlockedReasons, runRemoteEnqueueWithOutcome } from '../state/remoteQueueOutcome';
+import { runRemoteEnqueueWithOutcome } from '../state/remoteQueueOutcome';
 import {
   formatRemoteQueueError,
   isIndeterminateRemoteQueueError,
@@ -128,24 +132,6 @@ export interface ComposerDraftHandoff {
     submittedAttachments?: readonly OptimisticRemoteAttachment[],
   ) => void;
   addQuote?: (label: string, text: string) => void;
-}
-
-function isSameAttachment(a: OptimisticRemoteAttachment, b: OptimisticRemoteAttachment): boolean {
-  return a === b || (a.name === b.name && a.media_type === b.media_type && a.encoding === b.encoding && a.data === b.data);
-}
-
-function removeMatchingAttachments(
-  staged: OptimisticRemoteAttachment[],
-  retried: readonly OptimisticRemoteAttachment[],
-): OptimisticRemoteAttachment[] {
-  const remaining = [...retried];
-  const next = staged.filter((file) => {
-    const idx = remaining.findIndex((target) => isSameAttachment(file, target));
-    if (idx < 0) return true;
-    remaining.splice(idx, 1);
-    return false;
-  });
-  return next.length === staged.length ? staged : next;
 }
 
 export interface AgentHubComposerDockProps {
@@ -310,26 +296,29 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   const bufferedPayload = queued[selectedIndex];
   const queueHeadPaused = queued[0]?.state === 'failed';
   const bufferedText = bufferedPayload?.command.text ?? '';
-  const bufferedGoal = canSendGoalNow && isCodexGoalCommand(bufferedText);
-  const bufferedAllowSteerNow = selectedIndex === 0 && canSteerRemoteDraft({
-    canSteer,
-    prompt: bufferedText,
-    isGoal: bufferedGoal,
-    queueIntent: runningSendIntent(runningSend) === 'queue',
-  });
-  const canRetryDirectNow = bufferedGoal || (selectedIndex === 0 && canRetryQueueHeadNow) || bufferedAllowSteerNow;
-  const retryBlockedByFifo = bufferedPayload?.state === 'failed' && !canRetryDirectNow && queued.length > 1;
-  const retryWriteBlocked = bufferedPayload?.state === 'failed'
-    && (desktopOccupied || controlPending || (!canRetryDirectNow && !canEnqueuePrompt));
-  const { headRetryBlockedReason, fifoRetryBlockedReason } = resolveRemoteRetryBlockedReasons({
-    selectedIndex,
+  const releasing = session.executionState === 'releasing_control' || controlPhase === 'releasing';
+  const { head: headRetryBlockedReason, fifo: fifoRetryBlockedReason } = resolveQueuedRetryBlockedReasons({
     writeBlockedReason,
     retryBlockedReason,
     browserOnline,
-    sessionOnline: session.online,
+    sessionOnline: Boolean(session.online),
     isRemoteRunning,
+    selectedIndex,
     isEn,
   });
+  const liveRetryGuard = {
+    desktopOccupied, releasing, controlPending, cmdBusy, canSendGoalNow, canSteer,
+    runningSend, canRetryQueueHeadNow, canEnqueuePrompt, headRetryBlockedReason, onDispatchPayload,
+  };
+  const retryGuardRef = useRef(liveRetryGuard);
+  retryGuardRef.current = liveRetryGuard;
+  const bufferedRetryGuard = evaluateQueuedRetryGuard({
+    ...liveRetryGuard,
+    prompt: bufferedText,
+    isHead: selectedIndex === 0,
+  });
+  const retryBlockedByFifo = bufferedPayload?.state === 'failed' && !bufferedRetryGuard.canDirectNow && queued.length > 1;
+  const retryWriteBlocked = bufferedPayload?.state === 'failed' && bufferedRetryGuard.blocked;
   const editingQueuedRef = useRef(false);
   const retryingQueuedRef = useRef(false);
   const starting = startingTurn || (!cmdBusy && session.executionState !== 'releasing_control' && isLastItemOptimisticSent);
@@ -444,7 +433,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
           clearSharedDraft();
         }
         if (submittedAttachments?.length) {
-          queue.setAttachments((files) => removeMatchingAttachments(files, submittedAttachments));
+          queue.setAttachments((files) => draftIsolation.removeMatchingAttachments(files, submittedAttachments));
         }
       },
       addQuote,
@@ -619,20 +608,23 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       void queue.steer(bufferedPayload.id, session.currentTurnId);
     }
   }, [bufferedPayload, canFlushQueuedNow, queue, session.currentTurnId]);
-  const handleEditQueued = useCallback(async () => {
-    if (!bufferedPayload || editingQueuedRef.current || draftIsolation.isComposerSubmitInFlight(sessionScopeKey)) return;
-    const target = bufferedPayload;
-    const capturedScopeKey = sessionScopeKey;
-    const capturedTarget = { runnerId: session.runnerId, hubSessionId: session.hubSessionId };
-    const capturedDraftScope = draftScope;
-    editingQueuedRef.current = true;
-    try {
-      if (!await queue.remove(target.id)) return;
-      appendQueuedToDraft(target.command.text, target.command.attachments, capturedScopeKey, capturedTarget, capturedDraftScope);
-    } finally {
-      editingQueuedRef.current = false;
-    }
-  }, [appendQueuedToDraft, bufferedPayload, draftScope, queue, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  const handleEditQueued = useCallback(async (): Promise<boolean> => {
+    if (draftIsolation.isComposerSubmitInFlight(sessionScopeKey)) return false;
+    return editRemoteQueuedPrompt({
+      session,
+      target: bufferedPayload,
+      editingRef: editingQueuedRef,
+      currentDraft: draftRef.current,
+      quotes: quotesRef.current,
+      existingAttachments: queue.attachments,
+      scopeKey: sessionScopeKey,
+      draftScope,
+      isEn,
+      pushToast,
+      removeQueued: queue.remove,
+      appendQueuedToDraft,
+    });
+  }, [appendQueuedToDraft, bufferedPayload, draftScope, isEn, pushToast, queue, session, sessionScopeKey]);
   const handleRetryQueued = useCallback(async () => {
     if (!bufferedPayload || bufferedPayload.state !== 'failed' || retryingQueuedRef.current) return;
     const target = bufferedPayload;
@@ -648,13 +640,8 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       if (headRetryBlockedReason) pushToast?.(headRetryBlockedReason);
       return;
     }
-    const { text, attachments, model, effort, permission_mode } = target.command;
-    const payload: AgentHubComposerSubmitPayload = {
-      prompt: text, attachments,
-      ...(model ? { model } : {}),
-      ...(effort ? { effort } : {}),
-      ...(permission_mode ? { permissionMode: remotePermissionToComposer(permission_mode) } : {}),
-    };
+    const payload: AgentHubComposerSubmitPayload = buildQueuedRetryPayload(target.command);
+    const isHead = selectedIndex === 0;
     const capturedScopeKey = sessionScopeKey;
     const capturedTarget = { runnerId: session.runnerId, hubSessionId: session.hubSessionId };
     const capturedDraftScope = draftScope;
@@ -666,11 +653,18 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         appendQueuedToDraft(target.command.text, target.command.attachments, capturedScopeKey, capturedTarget, capturedDraftScope);
         return;
       }
+      const live = retryGuardRef.current;
+      const liveGuard = evaluateQueuedRetryGuard({ ...live, prompt: payload.prompt, isHead });
+      if (liveGuard.blocked) {
+        appendQueuedToDraft(target.command.text, target.command.attachments, capturedScopeKey, capturedTarget, capturedDraftScope);
+        if (live.headRetryBlockedReason) pushToast?.(live.headRetryBlockedReason);
+        return;
+      }
       let outcome: boolean | 'failed_optimistic' = false;
       let enqueueOutcome: RemoteEnqueueOutcome | undefined;
       try {
-        if (canRetryDirectNow) {
-          outcome = await onDispatchPayload(payload, !bufferedGoal && bufferedAllowSteerNow);
+        if (liveGuard.canDirectNow) {
+          outcome = await live.onDispatchPayload(payload, !liveGuard.goal && liveGuard.allowSteerNow);
         } else {
           ({ accepted: outcome, outcome: enqueueOutcome } = await runRemoteEnqueueWithOutcome(
             capturedTarget,
@@ -680,7 +674,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       } catch {
         outcome = false;
       }
-      if (outcome === 'failed_optimistic' || (!canRetryDirectNow && enqueueOutcome === 'indeterminate')) return;
+      if (outcome === 'failed_optimistic' || (!liveGuard.canDirectNow && enqueueOutcome === 'indeterminate')) return;
       const stillSameScope = mountedRef.current && activeScopeKeyRef.current === capturedScopeKey;
       if (outcome) {
         if (stillSameScope) triggerTactileFeedback('confirm');
@@ -697,7 +691,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     } finally {
       retryingQueuedRef.current = false;
     }
-  }, [appendQueuedToDraft, bufferedPayload, bufferedGoal, bufferedAllowSteerNow, canRetryDirectNow, retryBlockedByFifo, retryWriteBlocked, draftScope, fifoRetryBlockedReason, headRetryBlockedReason, isEn, onDispatchPayload, pushToast, queue, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  }, [appendQueuedToDraft, bufferedPayload, retryBlockedByFifo, retryWriteBlocked, draftScope, fifoRetryBlockedReason, headRetryBlockedReason, isEn, pushToast, queue, selectedIndex, session.hubSessionId, session.runnerId, sessionScopeKey]);
   const handleCancelQueued = useCallback(() => {
     if (bufferedPayload) void queue.remove(bufferedPayload.id);
   }, [bufferedPayload, queue]);
