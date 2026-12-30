@@ -497,7 +497,10 @@ export function useAgentHubStore(params: {
       if (bindingUpdate) applyBindings([bindingUpdate], detailRequestedAt);
       settleHistoryFailure(historySource, target, result.events);
       outcome = 'ready';
-      if (!merged) return;
+      if (!merged) {
+        if (!result.reconcile && hasLoadedHistory(activeEventsRef.current)) setHistoryVerified(true);
+        return;
+      }
 
       if (detail?.commands) setActiveCommands(prev => stabilizeCommands(prev, nextCommands));
       const nextEvents = stabilizeEvents(activeEventsRef.current, merged);
