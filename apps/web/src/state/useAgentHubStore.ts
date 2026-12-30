@@ -15,7 +15,7 @@ import {
 import {
   applyTitlesToRunners, buildConnectingSessionPlaceholder, buildSessionTitleMap, computeAgentHubBackoffMs,
   includePendingLaunches, mergeSlimRunnersWithoutFlash,
-  resolveInitialStreamAfterCursor, sanitizeColdCachedRunners, sanitizeColdCachedSessions,
+  resolveInitialStreamAfterCursor, sanitizeColdCachedRunners, sanitizeColdCachedSessions, selectOnlineRunners,
   stabilizeCommands, stabilizeEvents, stabilizeRecordMap, stabilizeRunners, stabilizeSessions, stabilizeTranscriptItems,
   type AgentHubGlobalStore,
 } from './agentHubDiff';
@@ -35,7 +35,7 @@ import {
   resolveActiveEventsOwnerKey, setActiveRemoteCacheKey, setCachedRemoteSessionEvents, syncActiveEventsRefs,
 } from './agentHubPreload';
 import {
-  applyHistoryRetryDecision, canReadPureLocalHistory, hasLoadedHistory, reconcileHistoryRefresh,
+  applyHistoryRetryDecision, cancelPendingHistoryOnAuthPause, canReadPureLocalHistory, hasLoadedHistory, reconcileHistoryRefresh,
   readRemoteHistory, settleHistoryFailure, resolveActiveContextUsage, resolveActiveFoldedTranscript, resolveBackgroundHistoryGate,
   resolveFailedHistoryRetry, resolveLoadedHistoryRetry, resolvePreloadedAdoption, shouldPreferLocalBackgroundPoll,
   type HistoryRetryDecision,
@@ -44,11 +44,12 @@ import { createTimerBag } from './ephemeralStores';
 import { verifiedLocalDeviceId } from '../lib/agenthubRunnerLabels';
 import { canReadLocalRunner, createSnapshotRequestRunner, resolveVerifiedLocalDeviceProof, type VerifiedLocalDeviceProof } from './agentHubSnapshot';
 import { resolveGatewaySnapshotFeedback } from './agentHubGatewayFeedback';
-import { createAuthPauseGuard, startAuthGuardedInterval, startAuthGuardedPoller } from '../lib/remoteStreamGuard';
+import { createAuthPauseGuard, startAuthGuardedInterval, startAuthGuardedPoller, subscribeAuthUnpause } from '../lib/remoteStreamGuard';
+import { createAgentHubPollerGate } from './agentHubPollerGate';
 import { bindRateLimitCooldown, createRateLimitCooldownTracker, resolveRateLimitedPollDelayMs, syncRateLimitFromFeedback } from '../lib/rateLimitCooldown';
 import { createRunnerHelloTracker } from './agentHubHelloTracker';
 import { hydrateRunnersHello, selectRunnersNeedingHello } from './agentHubRunnerHello';
-import { resetRemoteConnectionCaches, useAgentHubEndpoint } from './useAgentHubEndpoint';
+import { isSameDraftScope, resetRemoteConnectionCaches, useAgentHubEndpoint } from './useAgentHubEndpoint';
 import { androidWorkBridge, isAppInBackground } from './notificationsBridge';
 import { useStablePendingCount, useVisibleApprovals } from './useVisibleApprovals';
 import { titleKey, usePromptTitleVersion, useRemoteSessionTitles } from './remoteSessionTitles';
@@ -92,11 +93,12 @@ export function useAgentHubStore(params: {
     connectionEpochRef.current += 1;
     helloEpochRef.current += 1;
     snapshotRunner.current.abort();
-    authGuardRef.current.setPaused(false);
     resetRemoteStreamAuthBlocks();
     rateLimitRef.current.clear();
     clearAgentHubInsightsCache();
   });
+  const activeEndpointKeyRef = useRef(endpointKey);
+  activeEndpointKeyRef.current = endpointKey;
   const draftScopeRef = useRef(draftScope); draftScopeRef.current = draftScope;
   const platformTenantScopeRef = useRef(platformTenantScope); platformTenantScopeRef.current = platformTenantScope;
   const cached = initial.cache;
@@ -183,14 +185,18 @@ export function useAgentHubStore(params: {
   onToastRef.current = onToast;
 
   const pauseAuth = useCallback(() => {
-    authGuardRef.current.setPaused(true);
-    if (pendingHistoryRetryRef.current.key) {
-      timersRef.current.cancel(`pending-hist:${pendingHistoryRetryRef.current.key}`);
-    }
+    cancelPendingHistoryOnAuthPause({
+      authGuard: authGuardRef.current, pendingHistoryRetryRef, timers: timersRef.current,
+      hasActiveRequest: historyRequest.current !== null, activeEvents: activeEventsRef.current, setHistoryState,
+    });
   }, []);
   const recordRateLimit = useCallback((retryAfterMs?: number) => {
     bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
   }, [endpointKey]);
+  const pollerGate = useMemo(() => createAgentHubPollerGate({
+    endpointKey, authGuard: authGuardRef.current, rateLimit: rateLimitRef.current,
+    onAuthError: pauseAuth, onRateLimited: recordRateLimit,
+  }), [endpointKey, pauseAuth, recordRateLimit]);
   const onTurnFailed = useCallback((failure: FailedRemoteTurn) => {
     const now = Date.now();
     setSessions(prev => {
@@ -238,7 +244,7 @@ export function useAgentHubStore(params: {
     setLastSyncedAt(null);
     setLoading(false);
     setError('');
-    authGuardRef.current.setPaused(false);
+    authGuardRef.current.setPaused(false, { silent: true });
     resetRemoteStreamAuthBlocks();
     rateLimitRef.current.clear();
     setRunners([]);
@@ -266,12 +272,12 @@ export function useAgentHubStore(params: {
     });
   }, [endpointKey, pauseAuth, recordRateLimit, writeCache]);
 
-  const refreshSnapshot = useCallback(async (opts?: { silent?: boolean; forceHello?: boolean }) => {
+  const refreshSnapshot = useCallback(async (opts?: { silent?: boolean; forceHello?: boolean; forceLocalRefresh?: boolean }) => {
     const scope = draftScopeRef.current;
     const hasData = runnersRef.current.length > 0 || sessionsRef.current.length > 0;
     if (!(opts?.silent ?? hasData)) setLoading(true);
     const snapshotStartedAt = Date.now();
-    const localFirst = (!hasData || opts?.forceHello === true) && canReadLocalRunner();
+    const localFirst = (!hasData || opts?.forceHello === true || opts?.forceLocalRefresh === true) && canReadLocalRunner();
     const current = () => ({
       cursor: globalCursorRef.current, runners: runnersRef.current, sessions: sessionsRef.current,
     });
@@ -296,7 +302,7 @@ export function useAgentHubStore(params: {
         backoffAttemptRef.current = feedback.nextBackoffAttempt;
         const wasAuthPaused = authGuardRef.current.isPaused();
         syncRateLimitFromFeedback(rateLimitRef.current, endpointKey, feedback);
-        if (feedback.authError) authGuardRef.current.setPaused(true);
+        if (feedback.authError) pauseAuth();
         else if (!offline && !pending) authGuardRef.current.setPaused(false);
         setError(feedback.nextError);
         if (wasAuthPaused && !feedback.authError && !offline && !pending) {
@@ -310,7 +316,7 @@ export function useAgentHubStore(params: {
           (kind) => onToastRef.current(formatArchiveSyncFailureToast(kind)), scope.endpoint, scope.account);
       }
       syncRemoteGroupScope(snap.archives?.scope, scope.endpoint, scope.account);
-      if (!snap.gateway) syncPendingChoices(snap.sessions, scope);
+      if (!snap.gateway && isSameDraftScope(scope, draftScopeRef.current)) syncPendingChoices(snap.sessions, scope);
       syncDraftEndpointCapabilityFromSnapshot(scope.endpoint, snap);
       const prevRunners = runnersRef.current;
       const merged = mergeSlimRunnersWithoutFlash(prevRunners, snap.runners);
@@ -363,8 +369,8 @@ export function useAgentHubStore(params: {
       if (needHelloIds.length > 0) {
         void hydrateRunnerHello(needHelloIds, forceHello, pending || offline);
       }
-    }, () => setLoading(false), platformTenantScopeRef.current);
-  }, [endpointKey, hydrateRunnerHello, resetConnection, writeCache]);
+    }, () => setLoading(false), platformTenantScopeRef.current, opts?.forceLocalRefresh === true);
+  }, [endpointKey, hydrateRunnerHello, pauseAuth, resetConnection, writeCache]);
 
   const applyBindings = useCallback((updates: Parameters<typeof applyBindingUpdatesToSessions>[1], observedAtMs?: number) => {
     setSessions((prev) => {
@@ -559,7 +565,7 @@ export function useAgentHubStore(params: {
 
   useEffect(() => {
     if (!configured || !network.online) return;
-    return authGuardRef.current.bindTokenReady(() => {
+    return subscribeAuthUnpause(authGuardRef.current, () => {
       backoffAttemptRef.current = 0;
       rateLimitRef.current.clear();
       void refreshSnapshot({ silent: true, forceHello: true });
@@ -581,25 +587,13 @@ export function useAgentHubStore(params: {
     }
 
     return startAgentHubStreamSync({
-      endpointKey,
+      endpointKey, activeEndpointKeyRef,
       globalCursorRef, snapshotCursorRef, cursorRegressionRef,
       activeTargetRef, activeEventsRef, activeEventsOwnerKeyRef,
-      streamStateRef,
-      backoffAttemptRef,
-      authGuardRef,
-      rateLimitRef,
-      timersRef,
-      preloader,
-      applyBindings,
-      onTurnFailed,
-      commitActiveEvents,
-      hydrateRunnerHello,
-      refreshSnapshot,
-      refreshActiveHistory,
-      setStreamState,
-      setOptimisticPrompts,
-      setGlobalApprovals,
-      setGlobalQuestions,
+      streamStateRef, backoffAttemptRef, authGuardRef, rateLimitRef, timersRef, preloader,
+      applyBindings, onTurnFailed, commitActiveEvents, hydrateRunnerHello,
+      refreshSnapshot, refreshActiveHistory, setStreamState, setOptimisticPrompts,
+      setGlobalApprovals, setGlobalQuestions,
     });
   }, [applyBindings, commitActiveEvents, configured, endpointKey, hydrateRunnerHello, network.online, onTurnFailed, preloader, refreshActiveHistory, refreshSnapshot]);
 
@@ -627,7 +621,10 @@ export function useAgentHubStore(params: {
   }, [activeTarget, commitActiveEvents, endpointKey, refreshActiveHistory]);
 
   const promptTitleVersion = usePromptTitleVersion();
-  const titles = useRemoteSessionTitles(endpointKey, sessions, runners, configured && !fromCache && network.online, peekRemoteSession, activeTarget);
+  const titles = useRemoteSessionTitles(
+    endpointKey, sessions, runners, configured && !fromCache && network.online && !authPaused,
+    peekRemoteSession, activeTarget, pollerGate,
+  );
   const namedRunners = useMemo(() => applyTitlesToRunners(runners, titles, titleKey), [runners, titles]);
   const enrichedSessions = useMemo(() => includePendingLaunches(enrichSessionsWithRunners(sessions, runners,
     session => peekRemoteSession(session)?.promptTitle ?? titles.get(titleKey(session.runnerId, session.providerSessionId ?? ''))),
@@ -733,8 +730,8 @@ export function useAgentHubStore(params: {
   }, []);
   const pushToast = useCallback((message: string) => { onToastRef.current(message); }, []);
 
-  const queue = useRemotePromptQueue(endpointKey, configured && !fromCache && !error && network.online,
-    activeSession, optimisticPrompts, pushToast, params.isEn);
+  const queue = useRemotePromptQueue(endpointKey, configured && !fromCache && !error && network.online && !authPaused,
+    activeSession, optimisticPrompts, pushToast, params.isEn, pollerGate);
   const actions = useAgentHubActions({
     runners, sessionsRef, navigationEpochRef, connectionEpochRef, activeTargetRef, activeSession, activeRunner, canonicalItems: activeFolded.items, optimisticPrompts, setOptimisticPrompts,
     setSessions, setActiveTarget, setControlPhase, setGlobalApprovals, setGlobalQuestions,
@@ -742,7 +739,7 @@ export function useAgentHubStore(params: {
   });
   resetActionsRef.current = actions.resetActionState;
 
-  const onlineRunners = useMemo(() => titledRunners.filter((r) => r.online), [titledRunners]);
+  const onlineRunners = useMemo(() => selectOnlineRunners(titledRunners, fromCache, network.online), [fromCache, network.online, titledRunners]);
   const sessionTitleMap = useMemo(() => buildSessionTitleMap(hydratedSessions), [hydratedSessions]);
 
   const allPendingApprovals = useVisibleApprovals(useMemo(
