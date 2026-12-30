@@ -15,7 +15,6 @@ import {
   readOsmatMemoryFileSafe,
   readOsmatMemoryFileSafeAsync,
   resolveDefaultOsmatHomeDir,
-  syncCustomSkillsWithOsmatHome,
   type OsmatHomeLayout,
 } from './osmat-home.js';
 import { mergeSeedSkills } from './product-store-helpers.js';
@@ -147,25 +146,29 @@ export function bootstrapScopedAgentContext(options: {
       if (candidateId && projectById.has(candidateId)) {
         return { ok: false, error: `Skill "${candidateId}" is defined in project .Osmat/skills/ and is read-only from global skill_manage.` };
       }
-      return baseSkillsRegistry.create(input);
+      ensureOsmatHomeLayout(osmatHomeDir);
+      return skillSync.mutate(baseSkillsRegistry, () => undefined, () => undefined, { kind: 'create', input });
     },
     patch: (id, patch) => {
       if (projectById.has(id.trim())) {
         return { ok: false, error: `Cannot patch project-scoped skill "${id.trim()}" via global skill_manage; edit <workspace>/.Osmat/skills/ directly.` };
       }
-      return baseSkillsRegistry.patch(id, patch);
+      ensureOsmatHomeLayout(osmatHomeDir);
+      return skillSync.mutate(baseSkillsRegistry, () => undefined, () => undefined, { kind: 'patch', id, patch });
     },
     toggle: (id, enabled) => {
       if (projectById.has(id.trim())) {
         return { ok: false, error: `Cannot toggle project-scoped skill "${id.trim()}" via global skill_manage; edit <workspace>/.Osmat/skills/ directly.` };
       }
-      return baseSkillsRegistry.toggle(id, enabled);
+      ensureOsmatHomeLayout(osmatHomeDir);
+      return skillSync.mutate(baseSkillsRegistry, () => undefined, () => undefined, { kind: 'toggle', id, enabled });
     },
     delete: (id) => {
       if (projectById.has(id.trim())) {
         return { ok: false, error: `Cannot delete project-scoped skill "${id.trim()}" via global skill_manage; remove it from <workspace>/.Osmat/skills/ directly.` };
       }
-      return baseSkillsRegistry.delete(id);
+      ensureOsmatHomeLayout(osmatHomeDir);
+      return skillSync.mutate(baseSkillsRegistry, () => undefined, () => undefined, { kind: 'delete', id });
     },
   };
 
@@ -189,11 +192,7 @@ export function bootstrapScopedAgentContext(options: {
 
   const persistSkills = (): void => {
     ensureOsmatHomeLayout(osmatHomeDir);
-    syncCustomSkillsWithOsmatHome(
-      layout.skillsDir,
-      baseSkillsRegistry.list().filter((s) => s.source !== 'project'),
-    );
-    skillSync.markClean();
+    skillSync.reconcileIfStale(baseSkillsRegistry, () => undefined);
   };
 
   const refreshProjectSkillsAsync = async (targetWorkspaceDir?: string): Promise<void> => {
