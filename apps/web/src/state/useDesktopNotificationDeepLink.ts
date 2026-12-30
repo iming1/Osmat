@@ -42,7 +42,7 @@ export interface DesktopNotificationRemoteTargetRef {
 
 export interface UseDesktopNotificationDeepLinkParams {
   enabled: boolean;
-  store?: Pick<OsmatProductStore, 'bootstrapped' | 'activeSessionId' | 'pendingApprovals' | 'pendingApproval'>;
+  store?: Pick<OsmatProductStore, 'bootstrapped' | 'localNavigationSeq' | 'pendingApprovals' | 'pendingApproval'>;
   agentHub?: Pick<
     AgentHubGlobalStore,
     | 'activeTarget'
@@ -55,7 +55,7 @@ export interface UseDesktopNotificationDeepLinkParams {
     | 'refreshSnapshot'
   >;
   bootstrapped?: boolean;
-  activeLocalSessionId?: string | null;
+  localNavigationSeq?: number;
   activeRemoteTarget?: DesktopNotificationRemoteTargetRef | null;
   agentHubConfigured?: boolean;
   agentHubFromCache?: boolean;
@@ -79,16 +79,14 @@ type PendingDesktopDeepLink =
       questionId?: string;
       awaitingRefresh: boolean;
       refreshed: boolean;
-      baselineBootstrapped: boolean;
-      baselineLocalSessionId: string;
+      baselineLocalNavigationSeq: number;
       baselineRemoteTargetKey: string | null;
     }
   | {
       kind: 'local';
       sessionId: string;
       approvalId?: string;
-      baselineBootstrapped: boolean;
-      baselineLocalSessionId: string;
+      baselineLocalNavigationSeq: number;
       baselineRemoteTargetKey: string | null;
     };
 
@@ -96,11 +94,6 @@ const EMPTY_SESSIONS: ReadonlyArray<RemoteSessionRef> = [];
 const EMPTY_REMOTE_APPROVALS: ReadonlyArray<GlobalRemoteApproval> = [];
 const EMPTY_REMOTE_QUESTIONS: ReadonlyArray<GlobalRemoteQuestion> = [];
 const EMPTY_LOCAL_APPROVALS: ReadonlyArray<PendingRuntimeApproval> = [];
-
-function normalizeLocalSessionId(value: string | null | undefined): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function buildRemoteTargetKey(target: DesktopNotificationRemoteTargetRef | null | undefined): string | null {
   if (!target) return null;
   const runnerId = target.runnerId.trim();
@@ -189,7 +182,7 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
   } = params;
 
   const bootstrapped = params.bootstrapped ?? store?.bootstrapped === true;
-  const localSessionId = normalizeLocalSessionId(params.activeLocalSessionId ?? store?.activeSessionId);
+  const localNavigationSeq = params.localNavigationSeq ?? store?.localNavigationSeq ?? 0;
   const remoteTargetKey = buildRemoteTargetKey(params.activeRemoteTarget ?? agentHub?.activeTarget);
   const agentHubConfigured = params.agentHubConfigured ?? agentHub?.configured ?? false;
   const agentHubFromCache = params.agentHubFromCache ?? agentHub?.fromCache ?? false;
@@ -207,12 +200,11 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
   const prevWorkspaceOwnerIdRef = useRef<string>(workspaceOwnerId);
   const workspaceOwnerSwitched =
     Boolean(prevWorkspaceOwnerIdRef.current) && prevWorkspaceOwnerIdRef.current !== workspaceOwnerId;
-
   const [pending, setPending] = useState<PendingDesktopDeepLink | null>(null);
 
   const latestRef = useRef({
     bootstrapped,
-    localSessionId,
+    localNavigationSeq,
     remoteTargetKey,
     agentHubConfigured,
     agentHubFromCache,
@@ -227,7 +219,7 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
   });
   latestRef.current = {
     bootstrapped,
-    localSessionId,
+    localNavigationSeq,
     remoteTargetKey,
     agentHubConfigured,
     agentHubFromCache,
@@ -285,8 +277,7 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
               questionId: target.questionId,
               awaitingRefresh: true,
               refreshed: true,
-              baselineBootstrapped: cur.bootstrapped,
-              baselineLocalSessionId: cur.localSessionId,
+              baselineLocalNavigationSeq: cur.localNavigationSeq,
               baselineRemoteTargetKey: cur.remoteTargetKey,
             };
             setPending(nextPending);
@@ -308,8 +299,7 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
           questionId: target.questionId,
           awaitingRefresh: false,
           refreshed: false,
-          baselineBootstrapped: cur.bootstrapped,
-          baselineLocalSessionId: cur.localSessionId,
+          baselineLocalNavigationSeq: cur.localNavigationSeq,
           baselineRemoteTargetKey: cur.remoteTargetKey,
         });
         return;
@@ -329,8 +319,7 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
           kind: 'local',
           sessionId: target.sessionId,
           approvalId: target.approvalId,
-          baselineBootstrapped: false,
-          baselineLocalSessionId: cur.localSessionId,
+          baselineLocalNavigationSeq: cur.localNavigationSeq,
           baselineRemoteTargetKey: cur.remoteTargetKey,
         });
       }
@@ -360,20 +349,12 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
       pending.baselineRemoteTargetKey = null;
     }
 
-    // Bootstrap may restore the last local session on the false -> true transition; anchor baseline once bootstrapped.
-    if (!pending.baselineBootstrapped && bootstrapped) {
-      pending.baselineBootstrapped = true;
-      pending.baselineLocalSessionId = localSessionId;
-    }
-
-    if (pending.baselineBootstrapped) {
-      const switchedLocal = localSessionId !== pending.baselineLocalSessionId;
-      const switchedRemote =
-        remoteTargetKey !== null && remoteTargetKey !== pending.baselineRemoteTargetKey;
-      if (switchedLocal || switchedRemote) {
-        setPending((prev) => (prev === pending ? null : prev));
-        return;
-      }
+    const switchedLocal = localNavigationSeq !== pending.baselineLocalNavigationSeq;
+    const switchedRemote =
+      remoteTargetKey !== null && remoteTargetKey !== pending.baselineRemoteTargetKey;
+    if (switchedLocal || switchedRemote) {
+      setPending((prev) => (prev === pending ? null : prev));
+      return;
     }
 
     if (pending.kind === 'local') {
@@ -434,7 +415,7 @@ export function useDesktopNotificationDeepLink(params: UseDesktopNotificationDee
     enabled,
     pending,
     bootstrapped,
-    localSessionId,
+    localNavigationSeq,
     remoteTargetKey,
     agentHubConfigured,
     agentHubFromCache,
