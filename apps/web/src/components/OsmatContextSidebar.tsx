@@ -39,6 +39,9 @@ const DevicesAndNodesPage = lazy(() =>
 const PromptSkillsMemoryPage = lazy(() =>
   (preloadContextPanel('prompts') as Promise<typeof import('./PromptSkillsMemoryPage')>).then((m) => ({ default: m.PromptSkillsMemoryPage })),
 );
+const PromptSnippetsPanel = lazy(() =>
+  import('./PromptSnippetsPanel').then((m) => ({ default: m.PromptSnippetsPanel })),
+);
 
 export function OsmatContextSidebar({
   store, agentHub, dovetPlugin, remoteDesktop, onOpenAgentHubRunner, onOpenSettingsHost, onBindWorkstation, isMobile, isOverlay = false, setSidechatHost, onOpenRemoteSession,
@@ -120,6 +123,7 @@ export function OsmatContextSidebar({
   const title = {
     collab: t.tabCollab, team: t.tabTeam, board: t.tabBoard, review: t.tabReview, files: t.tabFiles,
     prompts: t.tabPrompts, devices: t.tabDevices, steps: t.currentSteps,
+    snippets: isEn ? 'Prompt Library' : '提示词库',
     sidechat: isEn ? 'Sidechat' : '侧聊', subagents: isEn ? 'Subagents' : '子代理',
   }[tab];
   const reviewCount = remote ? remoteDiffs.length : checkpoints.length + nativeDiffs.length;
@@ -163,8 +167,10 @@ export function OsmatContextSidebar({
               remoteSessionDiffs={remoteDiffs} nativeFallbackToolDiffs={nativeDiffs} />}
             {tab === 'files' && <ContextWorkspaceFilesPanel key={remote ? `${remote.runnerId}:${remote.hubSessionId}` : workspace}
               store={store} active remote={remote} workspaceName={workspaceName ?? ''} refresh={refresh} dovetPlugin={remote ? undefined : dovetPlugin} />}
-            {tab === 'prompts' && <DetailTitleSlot.Provider value={titleSlot}>
-              <div className="ctx-embedded-page"><PromptSkillsMemoryPage store={store} isMobile={isMobile} /></div>
+            {(tab === 'prompts' || tab === 'snippets') && <DetailTitleSlot.Provider value={titleSlot}>
+              <div className="ctx-embedded-page">
+                {tab === 'snippets' ? <PromptSnippetsPanel store={store} isEn={isEn} /> : <PromptSkillsMemoryPage store={store} isMobile={isMobile} />}
+              </div>
             </DetailTitleSlot.Provider>}
             {tab === 'devices' && <div className="ctx-embedded-page"><DevicesAndNodesPage store={store} agentHub={agentHub} /></div>}
             {tab === 'steps' && <div className="ctx-todo-mini-list">
