@@ -38,6 +38,11 @@ export function changedEndpoint(previous: Endpoint, next: Endpoint) {
   return previous.hub !== next.hub || (previous.account ?? null) !== (next.account ?? null);
 }
 
+export function isSameDraftScope(a: DraftScopeIdentity, b: DraftScopeIdentity): boolean {
+  return normalizeDraftEndpoint(a.endpoint) === normalizeDraftEndpoint(b.endpoint)
+    && (a.account ?? '').trim() === (b.account ?? '').trim();
+}
+
 function computeGatewayHubHash(rawGateway?: string): string {
   return computeDeterministicPrefixHash(normalizeDraftEndpoint(rawGateway?.trim() || ''));
 }

@@ -48,7 +48,7 @@ import { createAuthPauseGuard, startAuthGuardedInterval, startAuthGuardedPoller 
 import { bindRateLimitCooldown, createRateLimitCooldownTracker, resolveRateLimitedPollDelayMs, syncRateLimitFromFeedback } from '../lib/rateLimitCooldown';
 import { createRunnerHelloTracker } from './agentHubHelloTracker';
 import { hydrateRunnersHello, selectRunnersNeedingHello } from './agentHubRunnerHello';
-import { resetRemoteConnectionCaches, useAgentHubEndpoint } from './useAgentHubEndpoint';
+import { isSameDraftScope, resetRemoteConnectionCaches, useAgentHubEndpoint } from './useAgentHubEndpoint';
 import { androidWorkBridge, isAppInBackground } from './notificationsBridge';
 import { useStablePendingCount, useVisibleApprovals } from './useVisibleApprovals';
 import { titleKey, usePromptTitleVersion, useRemoteSessionTitles } from './remoteSessionTitles';
@@ -310,7 +310,7 @@ export function useAgentHubStore(params: {
           (kind) => onToastRef.current(formatArchiveSyncFailureToast(kind)), scope.endpoint, scope.account);
       }
       syncRemoteGroupScope(snap.archives?.scope, scope.endpoint, scope.account);
-      if (!snap.gateway) syncPendingChoices(snap.sessions, scope);
+      if (!snap.gateway && isSameDraftScope(scope, draftScopeRef.current)) syncPendingChoices(snap.sessions, scope);
       syncDraftEndpointCapabilityFromSnapshot(scope.endpoint, snap);
       const prevRunners = runnersRef.current;
       const merged = mergeSlimRunnersWithoutFlash(prevRunners, snap.runners);
