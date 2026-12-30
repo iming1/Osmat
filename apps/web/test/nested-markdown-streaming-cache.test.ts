@@ -196,6 +196,16 @@ describe('NestedMarkdownBody streaming cache & parity', () => {
     expect(render('~~~txt\n~~~\u00a0\n\t- Beta\n~~~')).toContain('<code>~~~\u00a0\n\t- Beta</code>');
   });
 
+  it.each([false, true])('keeps the original tab columns through nested quotes (streaming=%s)', (isStreaming) => {
+    const render = (lines: string[]) =>
+      renderToStaticMarkup(createElement(MarkdownView, { content: lines.join('\n'), isStreaming }));
+    const rows = ['>> [!NOTE]', '>> - Alpha', '>>'];
+    expect(render([...rows, '>>\t- Beta'])).toBe(render([...rows, '>>  - Beta']));
+    expect(render([...rows, '>>\t- Beta'])).not.toContain('md-list-nested');
+    expect(render([...rows, '>>\t - Beta'])).toContain('md-list-nested');
+    expect(render(['>> [!TIP]', '>> ~~~txt', '>> \t- Beta\tcode', '>> ~~~'])).toContain('<code>\t- Beta\tcode</code>');
+  });
+
   it('uses the same tab stops in list splitting and nesting', () => {
     const rows = ['  1.\tAlpha', '', '      - Beta'];
     expect(splitMarkdownBlocks(rows.join('\n'))).toHaveLength(2);

@@ -235,15 +235,15 @@ export function parseFencedCodeBlock(
 export function stripMarkdownQuote(lines: readonly string[]): string[] {
   let fence = '';
   return lines.map(line => {
-    const body = line.trimStart().replace(/^>\s?/, '');
-    const trimmed = body.trimStart();
+    const body = line.trimStart().replace(/^>[ \t]?/, '');
+    const trimmed = body.replace(/^(?:[ \t]*>)*[ \t]*/, '');
     if (fence) {
       if (closesMarkdownFence(trimmed, fence)) fence = '';
       return body;
     }
     fence = /^(`{3,}|~{3,})/.exec(trimmed)?.[1] ?? '';
     if (fence || !line.includes('\t')) return body;
-    return line.replace(/^[ \t]*>[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/, expandMarkdownIndent)
+    return line.replace(/^(?:[ \t]*>)+[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/, expandMarkdownIndent)
       .trimStart().replace(/^> ?/, '');
   });
 }
