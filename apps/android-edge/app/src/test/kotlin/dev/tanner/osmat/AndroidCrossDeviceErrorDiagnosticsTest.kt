@@ -420,27 +420,27 @@ class AndroidCrossDeviceErrorDiagnosticsTest {
             assertEquals(200, normStatus)
             assertEquals(normalSystem, normBody)
 
-            // 2. Oversized ASCII telemetry > 12_000 chars returns valid bounded JSON envelope
+            // 2. Oversized ASCII telemetry > 12_000 chars preserves structured fields within limit
             val (asciiStatus, asciiBody) = invokeSystemStatus("pc-big-ascii")
             assertEquals(200, asciiStatus)
             assertTrue("ASCII telemetry must be <= 12_000 chars (was ${asciiBody.length})", asciiBody.length <= 12_000)
             val asciiObj = json.parseToJsonElement(asciiBody).jsonObject
-            assertEquals(true, asciiObj["ok"]?.jsonPrimitive?.booleanOrNull)
             assertEquals(true, asciiObj["truncated"]?.jsonPrimitive?.booleanOrNull)
-            assertEquals(oversizedAsciiSystem.length, asciiObj["original_chars"]?.jsonPrimitive?.intOrNull)
-            assertTrue(asciiObj["preview"]?.jsonPrimitive?.contentOrNull.orEmpty().startsWith("""{"hostname":"big-ascii""""))
+            assertEquals(oversizedAsciiSystem.length, asciiObj["originalChars"]?.jsonPrimitive?.intOrNull)
+            assertEquals("big-ascii", asciiObj["hostname"]?.jsonPrimitive?.contentOrNull)
+            assertTrue(asciiObj["blob"]?.jsonPrimitive?.contentOrNull.orEmpty().isNotEmpty())
 
-            // 3. Oversized escaped + multi-byte + surrogate-pair telemetry stays <= 12_000 chars and valid JSON
+            // 3. Oversized escaped + multi-byte + surrogate-pair telemetry stays <= 12_000 chars without dangling surrogate
             val (utf8Status, utf8Body) = invokeSystemStatus("pc-big-utf8")
             assertEquals(200, utf8Status)
             assertTrue("UTF-8 telemetry must be <= 12_000 chars (was ${utf8Body.length})", utf8Body.length <= 12_000)
             val utf8Obj = json.parseToJsonElement(utf8Body).jsonObject
-            assertEquals(true, utf8Obj["ok"]?.jsonPrimitive?.booleanOrNull)
             assertEquals(true, utf8Obj["truncated"]?.jsonPrimitive?.booleanOrNull)
-            assertEquals(oversizedEscapedMultibyteSystem.length, utf8Obj["original_chars"]?.jsonPrimitive?.intOrNull)
-            val preview = utf8Obj["preview"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            assertTrue(preview.isNotEmpty())
-            assertFalse("Preview must not end with a dangling high surrogate", preview.last().isHighSurrogate())
+            assertEquals(oversizedEscapedMultibyteSystem.length, utf8Obj["originalChars"]?.jsonPrimitive?.intOrNull)
+            assertEquals("big-utf8", utf8Obj["hostname"]?.jsonPrimitive?.contentOrNull)
+            val truncatedBlob = utf8Obj["blob"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            assertTrue(truncatedBlob.isNotEmpty())
+            assertFalse("Truncated blob must not end with a dangling high surrogate", truncatedBlob.last().isHighSurrogate())
         }
     }
 }
