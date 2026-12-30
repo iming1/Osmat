@@ -91,7 +91,11 @@ export class LocalCommandReceiptBuffer {
     if (!cmdId || !cleanRunner) return false;
     const key = this.makeKey(cleanRunner, cmdId);
     const existing = this.byCmdId.get(key);
+    const incomingHub = entry.hub_session_id.trim();
     if (existing) {
+      if (existing.hub_session_id && incomingHub && incomingHub !== existing.hub_session_id) {
+        return false;
+      }
       const existingRank = RECEIPT_STATUS_RANK[existing.status];
       const incomingRank = RECEIPT_STATUS_RANK[entry.status];
       if (incomingRank < existingRank) return false;
@@ -114,7 +118,7 @@ export class LocalCommandReceiptBuffer {
     const normalized: LocalCommandReceiptRecord = {
       ...entry,
       client_cmd_id: cmdId,
-      hub_session_id: entry.hub_session_id.trim() || existing?.hub_session_id || '',
+      hub_session_id: existing?.hub_session_id || incomingHub,
       runner_id: cleanRunner,
       anchor_cursor: anchorCursor,
       ...(entry.host_generation !== undefined
@@ -453,7 +457,7 @@ export async function readSessionDirect(params: {
   }
 
   const hasSessionReceipts = receiptBuffer.listForSession(runnerId, cleanHub).length > 0;
-  if (!binding && frames.length === 0 && !receiptMatch && !hasSessionReceipts && snapRes.ok) {
+  if (!binding && frames.length === 0 && !receiptMatch && !hasSessionReceipts && snapRes.ok && !hasMore) {
     return {
       handled: true,
       status: 404,
