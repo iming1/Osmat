@@ -322,16 +322,20 @@ describe('ContextHostTelemetryCard stale readiness clearing and browser-local ex
     vi.stubGlobal('fetch', fetchMock);
     const store = makeStore({ connectionMode: 'browser-local', hostCapabilities: { platform: 'browser' } as OsmatProductStore['hostCapabilities'] });
     const agentHub = { runners: [], sessions: [], activeRunner: null } as unknown as AgentHubGlobalStore;
+    const onBindWorkstation = vi.fn();
 
     hookHarness.beginRender();
-    const tree = ContextHostTelemetryCard({ store, agentHub, onOpenAgentHubRunner: vi.fn(), onBindWorkstation: vi.fn() });
+    const tree = ContextHostTelemetryCard({ store, agentHub, onOpenAgentHubRunner: vi.fn(), onBindWorkstation });
     hookHarness.flushEffects();
     await new Promise((r) => setTimeout(r, 0));
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(findElements(tree, (el) => String(el.props?.className ?? '').includes('remote-status-dot online'))).toHaveLength(0);
     expect(getText(tree)).not.toContain('本机电脑');
-    expect(getText(tree)).toContain('绑定电脑工作站');
+    const bind = findButtons(tree).find(button => getText(button) === '前往绑定工作站');
+    expect(bind).toBeDefined();
+    (bind!.props.onClick as () => void)();
+    expect(onBindWorkstation).toHaveBeenCalledOnce();
   });
 });
 
