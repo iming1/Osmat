@@ -60,6 +60,7 @@ export {
   hasPendingAsyncStart,
   hasTerminalCommandReceipt,
   isNonAtomicConnectOnlyRetry,
+  isTerminalFailureReceiptStatus,
   isTerminalTurnMismatchResult,
   isUnknownOutcomeError,
   promptWithReceipt,
@@ -383,7 +384,7 @@ export interface ExecuteUnknownOutcomeRetryParams {
   getResendBlockReason?: () => string | null;
   onHaptic?: (kind: 'confirm' | 'reject') => void;
   onToast?: (message: string) => void;
-  onResentAccepted?: (turnId?: string) => void;
+  onResentAccepted?: (turnId?: string, acquiredControl?: boolean) => void;
   onReconciled?: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => void;
   fetchDetail?: typeof fetchRemoteSessionDetail;
   dispatchCommand?: typeof dispatchRemoteCommand;
@@ -442,6 +443,7 @@ export async function executeUnknownOutcomeRetry(
 
   let activeClientCmdId = prompt.clientCmdId;
   let nextRetryCommand = prompt.retryCommand;
+  let refreshedSteer = false;
   inFlightIds.add(prompt.id);
   setOptimisticPrompts((prev) =>
     prev.map((item) =>
@@ -539,15 +541,14 @@ export async function executeUnknownOutcomeRetry(
     const command = shouldRefreshSteer
       ? refreshSteerRetryCommand(prompt, prompt.retryCommand.command, detail.ok ? detail.data?.binding?.current_turn_id : undefined)
       : prompt.retryCommand.command;
-    const refreshedSteer = command !== prompt.retryCommand.command;
+    refreshedSteer = command !== prompt.retryCommand.command;
     nextRetryCommand = { hostGeneration, command };
     const result = await dispatchCommand(prompt.runnerId, prompt.hubSessionId, hostGeneration, command, activeClientCmdId);
     if (!isConnectionCurrent()) return 'resent_failed';
     const turnId = result.data?.receipt?.result?.turn?.id;
     const receipt = extractRemoteCommandReceipt(result);
-    const receiptStatus = receipt?.status?.trim().toLowerCase();
     const hasTerminalReceipt =
-      (receiptStatus === 'failed' || receiptStatus === 'rejected') &&
+      isTerminalFailureReceiptStatus(receipt?.status) &&
       (!receipt?.client_cmd_id || receipt.client_cmd_id === activeClientCmdId);
     const hasTerminalTurnMismatch = isTerminalTurnMismatchResult(result);
     const preserveUnknownOutcome =
@@ -586,7 +587,11 @@ export async function executeUnknownOutcomeRetry(
     );
     onHaptic?.(result.ok ? 'confirm' : 'reject');
     if (result.ok) {
-      if (result.status !== 202) onResentAccepted?.(turnId);
+      if (result.status !== 202) {
+        const promotedAcquireControl = refreshedSteer || (prompt.acquireControl === false && command.acquire_control === true);
+        if (promotedAcquireControl) onResentAccepted?.(turnId, true);
+        else onResentAccepted?.(turnId);
+      }
     } else {
       onToast?.(result.errorMessage ?? '发送远端指令失败');
     }
@@ -596,11 +601,13 @@ export async function executeUnknownOutcomeRetry(
     return result.ok ? 'resent_ok' : 'resent_failed';
   } catch (err) {
     if (!isConnectionCurrent()) return 'resent_failed';
+    const steerFields = refreshedSteer ? { expectedTurnId: undefined, acquireControl: true } : {};
     setOptimisticPrompts((prev) =>
       prev.map((item) =>
         item.id === prompt.id && canReconcileActiveRetryPrompt(item, activeClientCmdId)
           ? {
               ...item,
+              ...steerFields,
               clientCmdId: activeClientCmdId,
               status: 'failed',
               errorCode: prompt.errorCode ?? 'command_outcome_unknown',
@@ -639,25 +646,25 @@ export interface UnknownOutcomeRetryCallbacksParams {
 }
 
 export function createUnknownOutcomeRetryCallbacks(params: UnknownOutcomeRetryCallbacksParams): {
-  onResentAccepted: (turnId?: string) => void;
+  onResentAccepted: (turnId?: string, acquiredControl?: boolean) => void;
   onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => void;
 } {
   const {
     prompt, draftScopeKey, hostGen, startedAt, runners, isConnectionCurrent,
     canRefreshActiveHistory, setSessions, setControlPhase, applyBindingUpdates, transitionControl, scheduleSnapshot,
   } = params;
-  const applyTurnStartFallback = (turnId?: string) => {
-    if (!prompt.acquireControl) return;
+  const applyTurnStartFallback = (turnId?: string, acquiredControl?: boolean) => {
+    if (!(acquiredControl ?? Boolean(prompt.acquireControl))) return;
     if (canRefreshActiveHistory()) {
       setControlPhase((p) => (p === 'interrupting' ? p : transitionControl(p, { type: 'CMD_OK', action: 'acquire' })));
     }
     setSessions((prev) => applyAcceptedTurnStartToSessions(prev, prompt.runnerId, prompt.hubSessionId, hostGen, startedAt, turnId, canApplyTurnStart));
   };
   return {
-    onResentAccepted: (turnId?: string) => {
+    onResentAccepted: (turnId?: string, acquiredControl?: boolean) => {
       if (!isConnectionCurrent()) return;
       clearMatchingSessionDraft(draftScopeKey, prompt.rawText ?? prompt.text);
-      applyTurnStartFallback(turnId);
+      applyTurnStartFallback(turnId, acquiredControl);
       scheduleSnapshot();
     },
     onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => {
