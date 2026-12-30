@@ -6,6 +6,8 @@
 
 - 独立模式的提示词预览、工具目录和运行开始事件共享模式判定。弱模型显式选择 DAG 时不再误报为普通守卫模式，规划预览仍只读。
 - Android 独立模式保存记忆期间切换账号或重载记忆时，旧请求的成功和失败回执均不再替换当前内容，也不会清除新账号的缓存。
+- 修复 Web Push 通知点击或远端会话深链在当前工作区不可用时静默丢弃的问题：为 `useWebPushDeepLink` 增加可选 `onToast` 回调并接入 `App.tsx` 的 `store.pushToast`，在快照刷新仍无法解析目标会话时弹出单次中英文提示（`toastRemoteDeepLinkUnavailable`），保持冷开 URL 参数清理、防重复刷新与主动切工作区静默行为不变。
+- 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
 - 优化移动端对话体验、横屏悬浮窗适配、统一分组操作与本机 Claude Code CLI 探测：
@@ -28,7 +30,6 @@
 - 修复侧聊滚动跟随与阅读位丢失问题：抽离 `useSidechatScrollStage` 复用对话视口滚动原语，上翻、展开折叠项或在纵向溢出代码块内滚动时暂停自动跟随并保留阅读位置，待回答与新回复到达、右栏切标签或关开抽屉不再强制拉底；在 `.sidechat-log-wrap` 内接入共享 `JumpToLatest` 按钮（保留胶囊尺寸与 `scrollbar-gutter: stable`），支持 `prefers-reduced-motion` 与滚轮/点按打断，点击后无滚动偏移地将键盘焦点交回侧聊输入框，清空侧聊或切主会话时自动重置。
 - 浏览器无法读取推送属主或确认当前订阅端点时，Service Worker 不再显示消息正文。缺少实时订阅时不删除已有属主记录，避免轮换中的旧推送影响后续核验。
 - 加固云端网关共享浏览器多账号隔离：直接切换账号或重新登录时自动退订旧账号的浏览器 Web Push 订阅、清空属主与轮换缓存（不以新账号 Cookie 误发服务端删除），开启推送时校验属主与端点匹配并重新签发订阅，同账号切工作区继续保留推送；将活跃推送属主镜像至 Cache Storage 并在 `sw.js` 拦截无属主、跨账号或端点不匹配的推送并自清理；租户缓存重置补清 `osmat:session-read:*` 与 `localStorage['osmat.v25.scroll-positions']`，已挂载的 `SessionReadProvider` 同步清空内存状态。
-- 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 - 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
 - 修复 `@osmat/plugins` 端点归一化与路由拼接忽略非 `/v1` 版本前缀（如火山引擎 Ark `/api/v3`、智谱 BigModel `/api/paas/v4`、百度千帆 `/v2`）的问题：在 `wire-protocol-helpers.ts` 抽离 `hasVersionedEndpointBase` 并泛化 `normalizeWireEndpointBase`、`resolveModelListUrl` 与 `wire-client.ts` 中的 `resolveWireEndpointUrl`，保留路径级 `/v<N>` 前缀并剥离其后完整端点后缀，同时保持主机名（如 `https://v2`）、`/v1`、原生 Gemini `/v1beta` 与 `/openai` 行为不变，补充回归单元测试。
 - 创建工作树时，显式或默认的本地基线分支如与标签同名，预检直接提示改用完整提交号，不再等到创建工作树才报错。分离 HEAD 仍使用当前提交。

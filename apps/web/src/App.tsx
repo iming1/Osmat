@@ -505,8 +505,8 @@ export function App() {
     onOpenRemoteSession: openRemoteSessionWithTransition,
     onClearRemoteTarget: agentHub.clearRemoteTarget,
     onCloseSettings: closeSettingsAndOverlays,
+    onToast: store.pushToast,
   });
-
   const agentHubRef = useRef(agentHub);
   agentHubRef.current = agentHub;
   useEffect(() => {
