@@ -31,7 +31,7 @@ import {
 import {
   abortActiveProductRun, attachActiveProductRunStream, fetchActiveProductRuns,
   steerActiveProductRun, streamProductRun, syncAndroidSessionOverlay, truncateProductSessionEntries,
-  type ActiveRunDescriptor, type ExpectedSteerRunConfig,
+  type ActiveRunDescriptor,
 } from './productSseClient';
 import {
   buildCompiledPromptScopeKey, createRunStreamEventProcessor, mapHarnessToPermissionPolicy,
@@ -52,19 +52,15 @@ import {
   type SendPromptOptions,
 } from './productRunBranchActions';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
-import type {
-  ProductRunActionsDeps,
-  ReattachActiveSessionRunOptions,
-  SteerActiveRunOptions,
+import {
+  buildExpectedSteerRunConfig,
+  type ProductRunActionsDeps,
+  type ReattachActiveSessionRunOptions,
+  type SteerActiveRunOptions,
 } from './productRunActionTypes';
 
 export { tagCompiledPromptPreview };
-export type {
-  ProductRunActionsDeps,
-  ReattachActiveSessionRunOptions,
-  SendPromptOptions,
-  SteerActiveRunOptions,
-};
+export type { ProductRunActionsDeps, ReattachActiveSessionRunOptions, SendPromptOptions, SteerActiveRunOptions };
 
 export function useProductRunActions(deps: ProductRunActionsDeps) {
   const liveEntriesRef = useRef<SessionTreeEntry[]>([]);
@@ -176,8 +172,11 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       pushToast(getActiveStoreMessages().toastAnotherRunActive);
       return false;
     }
+    let sid = initialSid;
     const acceptSubmittedInputs = () => {
-      if (overrideText === undefined && shouldClearSubmittedDraft(getComposerText(), submittedDraft)) {
+      const active = activeSessionIdRef.current;
+      const ownsDraft = active === sid || (!initialSid && !active);
+      if (overrideText === undefined && ownsDraft && shouldClearSubmittedDraft(getComposerText(), submittedDraft)) {
         setComposerTextValue('');
       }
       if (!targetSessionId && scopedQuotes.length > 0) clearQuotes(initialSid, scopedQuotes.map((q) => q.id));
@@ -194,7 +193,6 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
 
     const autoTitle = firstPromptTitle(rawBody || fullPrompt) || '新建对话';
     startingRunRef.current = true;
-    let sid = initialSid;
     let myEpoch = 0;
     let runId = '';
     let retryBranch: PersistentChatSession | undefined;
@@ -243,9 +241,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         if (activeSessionIdRef.current === initialSid) setActiveSessionId(sid);
       }
       if (deletedSessionIdsRef.current.has(sid)) return false;
-      acceptSubmittedInputs();
       if (!targetSessionId && activeSessionIdRef.current === sid) setActivePageState('chat');
       if (streamingRunRef.current) {
+        acceptSubmittedInputs();
         enqueuePrompt(fullPrompt, sid, useImages.length > 0 ? useImages : undefined, useDocs.length > 0 ? useDocs : undefined);
         pushToast(getActiveStoreMessages().toastReplyQueuedNext);
         return true;
@@ -401,6 +399,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
+        onResponseAccepted: () => {
+          if (myEpoch === runEpochRef.current) acceptSubmittedInputs();
+        },
         onReplayGap: async (info) => {
           await resyncSessionSnapshotOnReplayGap({
             connectionMode, captureRunPage,
@@ -673,46 +674,40 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     if (!item || (item.steerRunId && !item.paused)) return false;
     // Register before POST: the stream receipt can arrive before the HTTP response.
     const pending = { ...item, paused: false, steerRunId: cur.runId };
-    const next = queuedId ? items.map(entry => entry === item ? pending : entry) : [...items, pending];
-    queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: next };
-    setQueuedBySession(queuedBySessionRef.current);
+    const updateQueue = (next: QueuedFollowUpItem[]) => {
+      queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: next };
+      setQueuedBySession(queuedBySessionRef.current);
+    };
+    updateQueue(queuedId ? items.map(entry => entry === item ? pending : entry) : [...items, pending]);
     const epoch = runEpochRef.current;
     const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
-    const targetSession = sessionsRef.current.find((s) => s.sessionId === sid);
-    const { modelId: runModelId, effort: runEffort } = resolveRunModelAndEffort({
-      models, sessionModelId: targetSession?.modelId, sessionEffort: targetSession?.effort,
+    const expectedConfig = buildExpectedSteerRunConfig({
+      models, targetSession: sessionsRef.current.find((s) => s.sessionId === sid),
       selectedModelId, effortLevel, fallbackModelId: settings.defaultModelId,
+      strengthProfile, harnessMode, permissionPolicy,
     });
-    const runProfile = targetSession?.strengthProfile ?? strengthProfile;
-    const runHarness = targetSession?.harnessMode ?? harnessMode;
-    const effectiveHarnessMode = runProfile === 'strong-pi'
-      ? 'pi-sovereign'
-      : runProfile === 'weak-omo'
-        ? (runHarness === 'omo-dag' ? 'omo-dag' : 'omo-guarded')
-        : runHarness;
-    const runPermissionPolicy = permissionPolicy === 'plan' ? 'plan' : mapHarnessToPermissionPolicy(runHarness);
-    const expectedConfig: ExpectedSteerRunConfig = {
-      ...(runModelId ? { modelId: runModelId } : {}),
-      effort: runEffort,
-      harnessMode: effectiveHarnessMode,
-      permissionPolicy: runPermissionPolicy,
-    };
     let rejectedError: string | undefined;
     const work = (async (): Promise<boolean> => {
-      const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id, docs, {
+      const outcome = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id, docs, {
         expectedConfig,
         onRejected: (errorCode) => { rejectedError = errorCode; },
       });
       if (epoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sid)) return false;
       const matchesPending = (entry: QueuedFollowUpItem) => entry.id === pending.id && entry.steerRunId === cur.runId;
-      if (ok !== false || !queuedBySessionRef.current[sid]?.some(matchesPending)) {
+      const current = queuedBySessionRef.current[sid] ?? [];
+      if (outcome === 'payload_too_large') {
+        updateQueue(queuedId
+          ? current.map(entry => matchesPending(entry) ? { ...item, paused: true } : entry)
+          : current.filter(entry => !matchesPending(entry)));
+        pushToast(getActiveStoreMessages().toastPayloadTooLarge);
+        return false;
+      }
+      if (outcome !== false || !current.some(matchesPending)) {
         opts?.onAccepted?.();
         return true;
       }
       // An explicit rejection can fall back to the normal queue.
-      const restored = queuedBySessionRef.current[sid]!.map(entry => matchesPending(entry) ? item : entry);
-      queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: restored };
-      setQueuedBySession(queuedBySessionRef.current);
+      updateQueue(current.map(entry => matchesPending(entry) ? item : entry));
       if (!queuedId) opts?.onAccepted?.();
       const messages = getActiveStoreMessages();
       pushToast(rejectedError === 'steer_config_mismatch' ? messages.toastSteerConfigChangedQueued : messages.toastSteerKeptInQueue);

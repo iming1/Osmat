@@ -14,7 +14,10 @@ import type {
   PendingRuntimeApproval, ProductEffortLevel, ProductSettingsState, QueuedFollowUpItem,
   QuotedSnippet,
 } from '../types/product';
-import type { ActiveRunDescriptor } from './productSseClient';
+import type { ActiveRunDescriptor, ExpectedSteerRunConfig } from './productSseClient';
+import { resolveRunModelAndEffort } from './composerPreferences';
+import { resolveStandaloneHarnessMode } from './androidToolCatalog';
+import { mapHarnessToPermissionPolicy } from './productRunStreamProcessor';
 import type { ApprovalSnapshotTracker, NativeApprovalMap } from './nativeApprovalStore';
 import type { SendPromptOptions } from './productRunBranchActions';
 
@@ -92,4 +95,33 @@ export interface ProductRunActionsDeps {
   >;
   commandsRef?: MutableRefObject<ReadonlyArray<{ id: string; body: string }>>;
   suggestedReplies?: boolean;
+}
+
+export function buildExpectedSteerRunConfig(params: {
+  models: ModelDescriptor[];
+  targetSession?: Pick<PersistentChatSession, 'modelId' | 'effort' | 'strengthProfile' | 'harnessMode'>;
+  selectedModelId: string;
+  effortLevel: ProductEffortLevel;
+  fallbackModelId: string;
+  strengthProfile: ModelStrengthProfile;
+  harnessMode: HarnessMode;
+  permissionPolicy?: PermissionPolicy | null;
+}): ExpectedSteerRunConfig {
+  const { modelId: runModelId, effort: runEffort } = resolveRunModelAndEffort({
+    models: params.models,
+    sessionModelId: params.targetSession?.modelId,
+    sessionEffort: params.targetSession?.effort,
+    selectedModelId: params.selectedModelId,
+    effortLevel: params.effortLevel,
+    fallbackModelId: params.fallbackModelId,
+  });
+  const runProfile = params.targetSession?.strengthProfile ?? params.strengthProfile;
+  const runHarness = params.targetSession?.harnessMode ?? params.harnessMode;
+  const runPermissionPolicy = params.permissionPolicy === 'plan' ? 'plan' : mapHarnessToPermissionPolicy(runHarness);
+  return {
+    ...(runModelId ? { modelId: runModelId } : {}),
+    effort: runEffort,
+    harnessMode: resolveStandaloneHarnessMode(runHarness, runProfile),
+    permissionPolicy: runPermissionPolicy,
+  };
 }

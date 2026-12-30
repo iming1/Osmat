@@ -6,7 +6,8 @@ import {
   buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText, resolveComposerGitBadgeState,
   resolveComposerWorkspaceInfo, resolveRemoteLaunchReservedSlashCommandIds, submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
-import { focusAfterQueueEdit, validateLocalAttachmentBudget } from '../lib/composerQueueEdit';
+import { validateNativeRunPayload } from '../lib/composerAttachmentIntake';
+import { focusAfterQueueEdit } from '../lib/composerQueueEdit';
 import { guardLocalModelSubmitReadiness } from '../lib/quickProviderSetup';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { buildCleanRunnerWorkspaces, formatRemoteAgentDisplayName, normalizeReadableWorkspacePath, resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
@@ -356,16 +357,17 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   });
 
   const stopRun = () => void (isCurrentSessionCompareRunning ? store.abortCompareGroup?.() : store.abortRun());
-  const checkLocalAttachments = () => {
-    const budgetError = validateLocalAttachmentBudget(attachedImages, attachedDocuments, isEn);
-    if (!budgetError) return true;
-    store.pushToast(budgetError);
-    return false;
+  const checkNativePayload = (rawText: string) => {
+    const check = validateNativeRunPayload({
+      prompt: rawText, quotes: store.quotes, images: attachedImages, documents: attachedDocuments, isEn,
+    });
+    if (!check.ok) store.pushToast(check.errorMessage);
+    return check.ok;
   };
 
   const dispatchMidRunPrompt = (rawText: string, alternate = false, alreadyExpanded = false) => {
     imeGuard.reset();
-    if (!canSendIdle || !checkLocalAttachments()) return;
+    if (!canSendIdle || !checkNativePayload(rawText)) return;
     if (isCurrentSessionCompareRunning) {
       store.pushToast(isEn ? 'Finish the comparison before sending.' : '请等模型对比结束后再发送');
       return;
@@ -400,7 +402,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       setOpenMenu('workspace');
       return;
     }
-    if (!checkLocalAttachments()) return;
+    if (!checkNativePayload(rawText)) return;
     if (!guardLocalModelSubmitReadiness(store, t.composerSetupRequiredToast)) return;
     submitLocalOrComparePrompt({
       store,

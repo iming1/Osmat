@@ -85,9 +85,18 @@ export interface StreamProductRunParams {
   truncateBeforeEntryId?: string; branchParentId?: string | null; executionPlane: ExecutionPlane;
   effort: ProductEffortLevel; generationParams?: ModelGenerationParams; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; signal: AbortSignal; onEvent: (event: NormalizedRunStreamEvent) => void;
-  onReplayGap?: OnReplayGapCallback; idleTimeoutMs?: number;
+  onResponseAccepted?: () => void; onReplayGap?: OnReplayGapCallback; idleTimeoutMs?: number;
 }
 export type { OnReplayGapCallback, ReplayGapInfo };
+export {
+  abortActiveProductRun,
+  fetchActiveProductRuns,
+  steerActiveProductRun,
+  type ActiveRunDescriptor,
+  type ExpectedSteerRunConfig,
+  type SteerActiveProductRunOptions,
+  type SteerProductRunResult,
+} from './productSseReplayRecovery';
 
 let localPromptCache: SessionPromptCache | null = null;
 let localMemoryStore: DeclarativeMemoryStore | null = null;
@@ -538,6 +547,7 @@ async function consumeSseResponse(
 
 export async function streamProductRun(params: StreamProductRunParams): Promise<void> {
   if (params.connectionMode === 'browser-local') {
+    params.onResponseAccepted?.();
     const [memStore, skillReg] = await Promise.all([getStandaloneMemoryStore(), getStandaloneSkillsRegistry()]);
     const promptObj = await compileStandalonePrompt({
       sessionId: params.sessionId, modelId: params.modelId, strengthProfile: params.strengthProfile, harnessMode: params.harnessMode,
@@ -593,10 +603,25 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
   const headerSid = res.headers.get('x-osmat-session-id')?.trim() || params.sessionId;
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
-    try { const err = (await res.json()) as Record<string, unknown>; message = String(err.message ?? err.error ?? message); } catch { /* ignore */ }
-    params.onEvent({ type: 'run_error', runId: headerRunId || params.runId, sessionId: headerSid, turn: 0, message });
+    let code: string | undefined;
+    try {
+      const err = (await res.json()) as Record<string, unknown>;
+      message = String(err.message ?? err.error ?? message);
+      if (typeof err.code === 'string' && err.code.trim()) code = err.code.trim();
+      else if (typeof err.error === 'string' && err.error.trim()) code = err.error.trim();
+    } catch { /* ignore */ }
+    params.onEvent({
+      type: 'run_error',
+      runId: headerRunId || params.runId,
+      sessionId: headerSid,
+      turn: 0,
+      message,
+      ...(code ? { code } : {}),
+      statusCode: res.status,
+    });
     return;
   }
+  params.onResponseAccepted?.();
   let lastSeq = 0;
   let sawTerminal = false;
   let effectiveRunId = headerRunId;
@@ -643,82 +668,6 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
   });
   if (attachedCompleted || sawTerminal || params.signal.aborted) return;
   throw streamErr ?? new Error('SSE stream ended before completion');
-}
-
-export interface ExpectedSteerRunConfig {
-  modelId?: string;
-  effort?: ProductEffortLevel;
-  harnessMode?: HarnessMode;
-  permissionPolicy?: PermissionPolicy;
-}
-
-export interface SteerActiveProductRunOptions {
-  expectedConfig?: ExpectedSteerRunConfig;
-  onRejected?: (errorCode?: string) => void;
-}
-
-export async function steerActiveProductRun(
-  baseUrl: string, mode: ConnectionRuntimeMode, runId: string, text: string, images?: WireImageAttachment[], steerId?: string, documents?: WireDocumentAttachment[],
-  options?: SteerActiveProductRunOptions,
-): Promise<boolean | undefined> {
-  if (mode !== 'server-hub' && mode !== 'android-standalone') return false;
-  const url = `${baseUrl}/v1/runs/${encodeURIComponent(runId)}/steer`;
-  try {
-    const res = await fetchWithLoopbackTokenRetry(url, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(18_000),
-      body: JSON.stringify({
-        message: text, images, ...(documents?.length ? { documents } : {}), steerId,
-        ...(options?.expectedConfig ? { expectedConfig: options.expectedConfig } : {}),
-      }),
-    });
-    if (res.status >= 500) return undefined;
-    if (!res.ok) {
-      if (options?.onRejected) {
-        const data = await res.json().catch(() => null) as { error?: unknown } | null;
-        options.onRejected(typeof data?.error === 'string' ? data.error : undefined);
-      }
-      return false;
-    }
-    return true;
-  } catch { return undefined; } // Delivery is unknown. Wait for the stream receipt instead of retrying.
-}
-
-export async function abortActiveProductRun(baseUrl: string, mode: ConnectionRuntimeMode, runId: string): Promise<boolean> {
-  if (mode !== 'server-hub' && mode !== 'android-standalone') return true;
-  const url = `${baseUrl}/v1/runs/${encodeURIComponent(runId)}/abort`;
-  try { return (await fetchWithLoopbackTokenRetry(url, { method: 'POST', signal: AbortSignal.timeout(10_000) })).ok; }
-  catch { return false; }
-}
-
-export interface ActiveRunDescriptor {
-  runId: string;
-  sessionId: string;
-  startedAt: string;
-  finished: boolean;
-  lastSeq: number;
-  pendingApproval?: {
-    approvalId: string;
-    toolCallId: string;
-    toolName: string;
-    input?: Record<string, unknown>;
-    code: string;
-    reason: string;
-    risk: string;
-  } | null;
-}
-
-export async function fetchActiveProductRuns(baseUrl: string, sessionId?: string, throwOnError = false): Promise<ActiveRunDescriptor[]> {
-  const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
-  const url = `${baseUrl}/v1/runs/active${qs}`;
-  try {
-    const res = await fetchWithLoopbackTokenRetry(url, { signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as { runs?: ActiveRunDescriptor[] };
-    return Array.isArray(data.runs) ? data.runs : [];
-  } catch (err) {
-    if (throwOnError) throw err;
-    return [];
-  }
 }
 
 export function attachActiveProductRunStream(params: {

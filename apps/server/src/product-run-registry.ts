@@ -4,9 +4,11 @@
  * Author: Tanner
  */
 import { randomUUID } from 'node:crypto';
-import type { RunStreamSseEvent, ToolApprovalDecision, WireUserMessage } from '@osmat/protocol';
+import { MAX_RUN_BODY_BYTES, type RunStreamSseEvent, type ToolApprovalDecision, type WireUserMessage } from '@osmat/protocol';
 import type { ActiveRunController, ActiveRunSummary, PendingRunApprovalState } from './product-store-helpers.js';
 import { findSteerConfigMismatch, type SteerRunConfig } from './steer-config.js';
+
+export { MAX_RUN_BODY_BYTES };
 
 export type { ActiveRunController, ActiveRunSummary, PendingRunApprovalState };
 
@@ -28,7 +30,6 @@ const MAX_BUFFERED_EVENTS_PER_RUN = 1024;
 const MAX_DELTA_EVICTION_PREFIX = 64;
 const FINISHED_RUN_TTL_MS = 60_000;
 const MAX_RECENT_FINISHED_RUNS = 32;
-export const MAX_RUN_BODY_BYTES = 32 * 1024 * 1024;
 export const DEFAULT_RUN_DRAIN_TIMEOUT_MS = 500;
 
 export interface RunDrainResult {

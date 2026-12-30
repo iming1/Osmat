@@ -582,7 +582,7 @@ export function createRunStreamEventProcessor(
         return setLastRunAborted(true);
       }
       sawRunError = true;
-      const code = classifyRunError({ code: ev.code, message: ev.message });
+      const code = classifyRunError({ code: ev.code, message: ev.message, statusCode: ev.statusCode });
       runErrorCode = code;
       const catalog = MESSAGES[getLocale ? getLocale() : resolveActiveLocale()];
       if (code === 'no_model') {
