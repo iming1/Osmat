@@ -643,7 +643,7 @@ internal object SessionStoreSupport {
                         }
                         refs.add(ProjectedEntryRef(tcEntryId, listOf(legacyTcId, "${baseId}_tc_$tcIdx"), "tool_call", idx, rawTcId))
                         if (collectJson != null) {
-                            val status = if (errorByCallId?.get(rawTcId) == true) "failed" else "completed"
+                            val status = if (errorByCallId?.get(rawTcId) == false) "completed" else "failed"
                             val parentSnap = prevEntryId
                             collectJson.add(buildJsonObject {
                                 put("id", tcEntryId)
