@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 修复活跃流式输出期间加载会话尾页时分页状态（`paginationBySession`）缺失的问题：在 `commitLoadedSession` 中识别活跃流合并并按追加实时条目数更新 `totalEntries`（保留非流式本地切换分支时的跳过守卫），并补充回归单测。
+- Windows 旧 Runner 迁移测试使用有效的同设备身份，确保解绑后重启不会恢复旧绑定，避免因无效身份被拒而漏测迁移标记。
 - 独立模式的提示词预览、工具目录和运行开始事件共享模式判定。弱模型显式选择 DAG 时不再误报为普通守卫模式，规划预览仍只读。
 - Android 独立模式保存记忆期间切换账号或重载记忆时，旧请求的成功和失败回执均不再替换当前内容，也不会清除新账号的缓存。
 - 修复 Web Push 通知点击或远端会话深链在当前工作区不可用时静默丢弃的问题：为 `useWebPushDeepLink` 增加可选 `onToast` 回调并接入 `App.tsx` 的 `store.pushToast`，在快照刷新仍无法解析目标会话时弹出单次中英文提示（`toastRemoteDeepLinkUnavailable`），保持冷开 URL 参数清理、防重复刷新与主动切工作区静默行为不变。
@@ -18,6 +19,8 @@
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复多模型并行对比（`POST /v1/runs/compare`）在运行中触发守卫提醒或自动压缩时截断会话历史的问题：`remapAndPersistEntries` 改为仅剥离本轮初始合成 `user` 与前置合成 `system_delta`，保留运行中插入的 `user` 守卫提醒与 `system_delta`，并按完整 `droppedId -> replacementId` 映射重绑 `parentId`、`compaction.firstKeptEntryId` 与 `context_edit.targetEntryId`，确保持久化节点无悬空引用。
+- 桌面端悬停会话 240 毫秒后预览摘要、工作区、设备、分支和最近提交。运行时用动态眼睛显示当前步骤和可确认的耗时，开启减少动态效果时保持静止。
+- 侧栏运行圈不再随子代理数量偏移，移除红色待处理数字和红边，保留审批状态。模型和思考强度分别展开，选完模型直接收起，模型搜索聚焦改用细下划线。
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
 - 修复本机 MCP 配置发现（`local-mcp-discovery.ts`）漏掉同源不同命名别名或不同 `timeoutMs` 变体及漏检顶层映射格式 `mcp.json` 冲突的问题：将 `timeoutMs` 纳入 stdio/http 指纹、将指纹去重收敛为仅跨来源生效以保留单配置内的不同命名服务，并让 `readExistingServerNames` 回退识别无 `mcpServers` 包裹的顶层服务映射（同时忽略非对象元数据键）。
 - Web 与 Server Hub FCM 推送通道新增 `question` 与 `cancel_question` 类型并透传 `questionId` / `turnId`（输出 `question_id`、`questionId`、`turn_id` 与确定性 `event_id`），使远端提问提醒与 Android 轮询准确去重，并在提问于桌面端或其他设备处理后静默撤回（绕过活跃电脑免打扰）。
@@ -88,6 +91,7 @@
 - 修复 ACP 回合中途出错恢复（`recoverCaughtAcpTurn`）丢弃已提交的 `compaction`、`system_delta` 与 `context_edit` 条目的问题：未完成首轮时按原顺序保留用户条目及后续已提交上下文条目并保持 `parentId` 链完整，合成的 `Partial Assistant Reply` 挂接到最后一个保留条目，触发压缩后零流式文本报错亦保留压缩检查点，未提交压缩的预流式报错仍按原样回滚。
 - 修复 Android 原生 Agent 上下文压缩与用量校准：回环运行接口（`LoopbackSessionAndRunRoutes`）解析可选正整数 `contextWindow` 传入 `OnDeviceAgentRunner.AgentRunParams`（缺省或非法时回退 `estimateContextWindow`）；`OnDeviceAgentRunner` 改为基于上游 `lastTurnUsage` 与回合后估算增量校准当前上下文占用（压缩提交后重置基线），并同步用于阈值自动压缩与 `context_checkpoint(action="inspect")`，向 `OnDeviceContextTools` 传递当前窗口的末轮用量与 `usageReported` 标记而非跨回合累计总量，补充回归单测。
 - 修复 Android 切换 AgentHub 账号或登出时待审批 `pc_control` / `pc_list_devices` 跨账号执行的问题：在 `OnDeviceToolPersistenceSupport.checkRemotePcAccountFence` 与 `OnDeviceAgentRunner.runGuardedToolCall` 增加执行前账号围栏，审批返回后与调用 `crossDeviceBridge.executePcTool` 前重新校验活跃账号，不匹配或未登录时直接 fail-closed 阻断且不持久化 `allowInSession`；并在 `AndroidRunRegistry.rejectPendingRemotePcApprovals` 与 `LoopbackV2Routes.quiesceAgentHubAccountState`（覆盖 `PUT /v1/config`、`POST /v1/agenthub/login`、`POST /v1/agenthub/logout`）立即拒绝待审批远端 PC 工具、取消内联通知并广播 `approval_resolved(approved: false)`，同时保持本机非 PC 工具审批不受影响。
+- 修复 Windows 桌面宿主旧版 Runner 接管误被历史停止标记中止与看门狗唤醒串扰问题：`takeover_legacy_runner` 在 `runner_op_lock` 内完成关机、二进制发现、前置条件与 `op_gen` 校验后、终止旧版进程前清除过期的 `RUNNER_STOP_REQUESTED`（前置条件失败与并发停止代次递增仍保持中止且不误清）；同时将 `power_wake` 的单一全局通道拆分为独立的 `hub_wake()` 与 `runner_wake()`，使 Hub 探活/托盘重置仅唤醒 Hub 看门狗，系统睡眠恢复（带去抖合并）与应用退出清理继续同时唤醒两个看门狗，并补充回归单测。
 - 修复 Android 后台 WebView 渲染进程崩溃且回环服务尚未重连或正在重启时浮窗丢失的问题：在 `WebViewRecoveryHelper` 补充延迟恢复判定与 `FALLBACK_BASE_URL` 到实时回环地址的过渡源校验，在 `OsmatWorkOverlayManager` 中单字段暂存延迟恢复快照并在 `MainActivity.loadWorkbenchSurface` 回环重连后消费重开（展开态自动恢复 `WebView` 与计时器、贴边收起态保持暂停），并在切回前台、息屏、关闭浮窗开关、手动关闭、解绑 Activity 与释放资源时清理待恢复状态。
 - 修复 Android 内置 Termux 脚本修补（`EmbeddedTermuxBootstrap.rewriteStockTermuxPaths`）漏改无尾部斜杠原生前缀路径（如 `TERMUX_PREFIX="/data/data/com.termux/files/usr"`、`${PREFIX:-/data/data/com.termux/files/usr}` 与 `CACHE_DIR='/data/data/com.termux/cache'`）的问题：改用无尾部斜杠根常量并按 Shell 路径边界匹配，同时在 shebang 与正文保持 `/data/data/com.termux/files/usr2`、`/data/data/com.termux/cache_old` 等相似路径及中文/空格路径引用不变，并补充回归单元测试。
 - 修复服务端 SQLite（`ProductSqliteEngine.flushSync` / `flushBeforeRead`）与共享异步落盘调度器（`AsyncDrainScheduler.flush` / `ProductStoreAsyncWriter.flush`）在非定时器触发的落盘遇到临时锁（`SQLITE_BUSY`/`SQLITE_LOCKED`）或临时 I/O 错误（如 `ENOTDIR`）后未重新布防后台指数退避重试的问题；保持原有错误向调用方抛出且不重复累加失败计数，同时在 `close()` / `closeWithoutCheckpoint()` 时清理残留重试定时器。
