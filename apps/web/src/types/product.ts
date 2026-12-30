@@ -83,6 +83,8 @@ export type LastRunOutcome = 'completed' | 'aborted' | 'detached' | 'error';
 export interface ActiveStreamingRun {
   runId: string;
   submittedEntryId?: string;
+  /** Immutable per-manual-submission viewport trigger; preserved across `run_start` ID reconciliation. */
+  submissionToken?: string;
   sessionId: string;
   startedAtMs: number;
   thinkingText: string;
@@ -439,7 +441,7 @@ export interface OsmatProductStore {
   patchSkill: (id: string, patch: Partial<SkillDocument>) => Promise<{ ok: boolean; error?: string }>;
   deleteSkill: (id: string) => Promise<{ ok: boolean; error?: string }>;
   commands?: SlashCommandDocument[];
-  refreshCommands?: () => Promise<void>;
+  refreshCommands?: () => Promise<{ ok: boolean } | void>;
   createCommand?: (input: { id: string; description?: string; body: string }) => Promise<{ ok: boolean; error?: string }>;
   patchCommand?: (id: string, patch: { description?: string; body?: string }) => Promise<{ ok: boolean; error?: string }>;
   deleteCommand?: (id: string) => Promise<{ ok: boolean; error?: string }>;

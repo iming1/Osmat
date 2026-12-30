@@ -67,10 +67,14 @@ class OnDeviceAgentRunner(
         val modelId: String? = null,
         val maxTurns: Int = DEFAULT_MAX_TURNS,
         val images: List<PhoneDirectWireClient.WireImageAttachment> = emptyList(),
+        val documents: List<WireDocumentAttachment> = emptyList(),
         val harnessMode: String? = null,
         val permissionPolicy: String? = null,
         val effort: String? = null,
         val assistantInstruction: String? = null,
+        val generationParams: WireGenerationParams? = null,
+        val hasExplicitGenerationParams: Boolean = false,
+        val modelMaxOutputTokens: Int? = null,
         val truncateBeforeEntryId: String? = null,
         val enableApprovals: Boolean = true,
         val contextWindow: Int? = null,
@@ -79,6 +83,7 @@ class OnDeviceAgentRunner(
         val initialSessionEpoch: Long? = null,
         val persistModel: Boolean = true,
         val supportsImageInput: Boolean = true,
+        val supportsPdfInput: Boolean = true,
     )
 
     class AgentRunControl(
@@ -169,9 +174,9 @@ class OnDeviceAgentRunner(
             return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, 0, "", JsonArray(emptyList()), msg)
         }
 
-        val effectivePrompt = params.prompt.trim().ifEmpty { if (params.images.isNotEmpty()) "请分析附带的图片。" else "" }
+        val effectivePrompt = PhoneWireDocuments.resolveDefaultPrompt(params.prompt, params.images.isNotEmpty(), params.documents.isNotEmpty())
         if (effectivePrompt.isEmpty()) {
-            val msg = "Prompt or image attachment is required."
+            val msg = "Prompt or attachment is required."
             OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, 0, "PROMPT_REQUIRED", msg)
             return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, 0, "", JsonArray(emptyList()), msg)
         }
@@ -186,6 +191,9 @@ class OnDeviceAgentRunner(
         }
 
         val existingSession = configStore.getSession(params.sessionId)
+        val effectiveGenerationParams = PhoneWireGenerationParams.resolveForRun(
+            params.hasExplicitGenerationParams, params.generationParams, existingSession?.generationParams,
+        )
         fun activeAgentHubAccount(): AgentHubAccountScope? =
             if (crossDeviceBridge == null) null else AgentHubAccountScope.fromConfig(configStore.getAgentHubConfig())
         val rehydrated = OnDeviceAgentHelpers.rehydrateConversation(
@@ -222,6 +230,8 @@ class OnDeviceAgentRunner(
                     activeAccount = activeAgentHubAccount(),
                     expectedEpoch = sessionEpoch,
                     allowedTools = grantedAllowedToolsInRun.takeIf { it.isNotEmpty() }?.toList(),
+                    generationParams = effectiveGenerationParams,
+                    updateGenerationParams = params.persistModel && params.hasExplicitGenerationParams,
                     harnessMode = resolvedMode,
                 )
             }
@@ -315,7 +325,7 @@ class OnDeviceAgentRunner(
         val useDreams = resolvedBaseUrl.trimEnd('/') == storedCfg.apiBaseUrl.trimEnd('/')
             && resolvedApiKey == storedCfg.apiKey
         val recall = if (useDreams) dreams.context(effectivePrompt) else ""
-        conversation.add(PhoneDirectWireClient.AgentMessage.User(content = effectivePrompt + recall, images = params.images))
+        conversation.add(PhoneDirectWireClient.AgentMessage.User(content = effectivePrompt + recall, images = params.images, documents = params.documents))
         pendingPersist.add(SecureConfigStore.StoredSessionMessage(
             role = "user", content = effectivePrompt, timestampMs = System.currentTimeMillis(),
             entryId = "${params.runId}_user", imageCount = params.images.size, dreamEligible = useDreams,
@@ -408,8 +418,10 @@ class OnDeviceAgentRunner(
                         baseUrl = resolvedBaseUrl, apiKey = resolvedApiKey, modelId = resolvedModel,
                         systemPrompt = systemPrompt, messages = overrideMessages ?: sanitizeLiveConversation(), tools = contextTools.active.toList(),
                         protocol = resolvedProtocol, sessionId = params.sessionId, extraHeaders = mpExtraHeaders,
+                        maxOutputTokens = effectiveGenerationParams?.maxOutputTokens, modelMaxOutputTokens = params.modelMaxOutputTokens,
+                        temperature = effectiveGenerationParams?.temperature, topP = effectiveGenerationParams?.topP,
                         reasoningEffort = resolvedEffort, thinkingBudgetTokens = thinkingBudget,
-                        supportsImageInput = params.supportsImageInput,
+                        supportsImageInput = params.supportsImageInput, supportsPdfInput = params.supportsPdfInput,
                         isCancelled = isWireCancelled, onAbortableConnection = runControl?.onAbortableConnection,
                     ),
                     onThinkingDelta = { delta ->
@@ -760,21 +772,9 @@ class OnDeviceAgentRunner(
         resolvedBaseUrl: String,
         targetHeaders: MutableMap<String, String>,
         sessionId: String? = null,
-    ): List<String> {
-        val mpCfg = configStore.getMagpiePluginConfig()
-        val client = magpieClient ?: return emptyList()
-        if (!mpCfg.enabled) return emptyList()
-        val effMp = client.resolveEffectiveConnection()
-        if (effMp.baseUrl.isNotBlank() && HttpOriginGuard.isSameOrigin(resolvedBaseUrl, effMp.baseUrl)) {
-            if (!sessionId.isNullOrBlank()) targetHeaders["X-Magpie-Session"] = sessionId.trim()
-            if (effMp.pinnedAccount.isNotBlank()) targetHeaders["X-Magpie-Account"] = effMp.pinnedAccount
-            if (resolvedBaseUrl.startsWith("https://", ignoreCase = true) && effMp.cfClientId.isNotBlank() && effMp.cfClientSecret.isNotBlank()) {
-                targetHeaders["CF-Access-Client-Id"] = effMp.cfClientId
-                targetHeaders["CF-Access-Client-Secret"] = effMp.cfClientSecret
-            }
-        }
-        return mpCfg.enabledMcpServers
-    }
+    ): List<String> = OnDeviceAgentEventSupport.resolveMagpieHeadersAndMcp(
+        configStore, magpieClient, resolvedBaseUrl, targetHeaders, sessionId,
+    )
 
     companion object {
         private const val LOG_TAG = "OsmatAgentRunner"

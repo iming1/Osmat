@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createOsmatServer } from '../src/index.js';
+import { tryLoadNodeSqlite } from '../src/product-sqlite.js';
+import { initProductSqliteSchema } from '../src/product-sqlite-schema.js';
 
 describe('Server assistantPersonas persistence, session defaults & runtime composition', () => {
   const dirs: string[] = [];
@@ -269,6 +271,27 @@ describe('Server assistantPersonas persistence, session defaults & runtime compo
       expect(fbCompiled.combinedText).toContain('GLOBAL_START_INSTRUCTION');
     } finally {
       await srv2.close();
+    }
+  });
+
+  it('repairs a v14 database missing assistant columns without losing its sessions or policy', () => {
+    const sqlite = tryLoadNodeSqlite();
+    if (!sqlite) return;
+    const db = new sqlite.DatabaseSync(':memory:');
+    try {
+      initProductSqliteSchema(db);
+      db.exec(`ALTER TABLE sessions DROP COLUMN assistant_id;
+        ALTER TABLE sessions DROP COLUMN assistant_instruction;
+        ALTER TABLE sessions ADD COLUMN permission_policy TEXT;
+        INSERT INTO sessions (session_id, title, created_at, updated_at, permission_policy)
+          VALUES ('existing', 'kept', '2026-12-29', '2026-12-29', 'plan');`);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
+      initProductSqliteSchema(db);
+      initProductSqliteSchema(db);
+      expect(db.prepare('SELECT title, permission_policy, assistant_id, assistant_instruction FROM sessions').get())
+        .toEqual({ title: 'kept', permission_policy: 'plan', assistant_id: null, assistant_instruction: null });
+    } finally {
+      db.close();
     }
   });
 });

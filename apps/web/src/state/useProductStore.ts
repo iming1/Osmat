@@ -45,9 +45,8 @@ import {
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
 import { prepareLocalQueuedEdit } from '../lib/composerQueueEdit';
 import {
-  mergeBootstrapSessionsPreservingEntries,
-  registerWakeFreshnessListeners, resolveActiveQueuedPrompt, resolveBootstrapLocalSession, resolveInitialProductBootDefaults,
-  useDesktopLocalHubWakeup, useProductLayoutState, useProductStoreAux, useProductToasts,
+  mergeBootstrapSessionsPreservingEntries, registerWakeFreshnessListeners, resolveActiveQueuedPrompt, resolveBootstrapLocalSession,
+  resolveInitialProductBootDefaults, useDesktopLocalHubWakeup, useProductLayoutState, useProductStoreAux, useProductToasts,
 } from './useProductStoreAux';
 import { handoffActiveRunsSnapshot, pollActiveRunsApprovals, useBackgroundApprovalRefresh, useNativeApprovalState } from './nativeApprovalStore';
 import { applyConfirmedSessionPatch, createSessionPatchSequence, shouldReloadActiveSessionAfterBootstrap, type SessionPatchSequence } from './sessionPatchMerge';
@@ -196,7 +195,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
 
   const {
     selectSessionAbortRef, hydratedSessionLruRef, paginationBySession,
-    loadHistory, loadFullHistory, loadOlderHistory, resetPagination, captureRunPage,
+    loadHistory, loadFullHistory, loadOlderHistory, markSessionHistoryComplete, resetPagination, captureRunPage,
   } = useProductSessionPagination({
     sessionsRef, setSessions, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
     deletedSessionIdsRef, streamingRunRef, getLiveEntries: () => liveEntriesRef.current, setHistory,
@@ -621,14 +620,17 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
-    deletedSessionIdsRef, sendPromptRef, commandsRef, suggestedReplies: options?.suggestedReplies,
+    deletedSessionIdsRef, sendPromptRef, commandsRef, markSessionHistoryComplete, suggestedReplies: options?.suggestedReplies,
   });
 
-  const { resetCompareRun, ...compareActions } = useCompareRunActions({
+  const { resetCompareRun, reconcileCompareModels, ...compareActions } = useCompareRunActions({
     connectionMode, models, selectedWorkspacePath, selectedAgentId, selectedAssistantId, assistantPersonas: settings.assistantPersonas, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
     activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef, runEpochRef, deletedSessionIdsRef, commandsRef,
   });
+  useEffect(() => {
+    if (models.length > 0) reconcileCompareModels(models);
+  }, [models, reconcileCompareModels]);
 
   const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
     gatewayScopeSeqRef.current += 1;
@@ -752,9 +754,8 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     findInChatQuery, setFindInChatQuery, serverVersion, connectionMode, connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl,
     hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap, agents, selectedAgentId, setSelectedAgentId, selectedAssistantId, setSelectedAssistantId,
     workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
-    sessions, sessionsUnavailable, activeSessionId, localNavigationSeq, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
-    sessionHistory, activeSessionPagination, loadOlderHistory, loadFullHistory,
-    setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
+    sessions, sessionsUnavailable, activeSessionId, localNavigationSeq, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery, sessionHistory,
+    activeSessionPagination, loadOlderHistory, loadFullHistory, setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, assignSessionGroup, deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, permissionPolicy, setPermissionPolicy, executionPlane, setExecutionPlane,

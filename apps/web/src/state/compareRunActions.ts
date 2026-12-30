@@ -225,6 +225,16 @@ export function applyCompareSseEvent(
   return prev;
 }
 
+export function pruneCompareModelIds(
+  selectedIds: string[],
+  models: ReadonlyArray<Pick<ModelDescriptor, 'id'>>,
+): string[] {
+  if (models.length === 0 || selectedIds.length === 0) return selectedIds;
+  const validIds = new Set(models.map((m) => m.id));
+  const next = selectedIds.filter((id) => validIds.has(id.trim()));
+  return next.length === selectedIds.length ? selectedIds : next;
+}
+
 export interface ComparePendingDelta {
   text: string;
   thinking: string;
@@ -314,6 +324,7 @@ export function createCompareDeltaBatcher(
 export function useCompareRunActions(deps: CompareRunActionsDeps) {
   const {
     connectionMode,
+    models,
     selectedWorkspacePath,
     selectedAgentId,
     strengthProfile,
@@ -341,6 +352,10 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
   } = deps;
 
   const [compareModelIds, setCompareModelIdsState] = useState<string[]>([]);
+  const activeCompareModelIds = pruneCompareModelIds(compareModelIds, models);
+  const reconcileCompareModels = useCallback((catalog: ReadonlyArray<Pick<ModelDescriptor, 'id'>>) => {
+    setCompareModelIdsState((prev) => pruneCompareModelIds(prev, catalog));
+  }, []);
   const [activeCompareRun, setActiveCompareRun] = useState<ActiveCompareRun | null>(null);
   const activeCompareRunRef = useRef<ActiveCompareRun | null>(null);
   activeCompareRunRef.current = activeCompareRun;
@@ -677,8 +692,9 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
   }, [sendComparePrompt]);
 
   return {
-    compareModelIds,
+    compareModelIds: activeCompareModelIds,
     setCompareModelIds,
+    reconcileCompareModels,
     activeCompareRun,
     sendComparePrompt,
     abortCompareTarget,

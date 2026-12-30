@@ -19,7 +19,7 @@ import {
   validateJsonArray, validatePlainJsonObject,
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
-import { extractEntryContent, tokenizeForFts } from './product-sqlite-search.js';
+import { rebuildSessionFtsIndex } from './product-sqlite-search.js';
 import { backfillSessionHasBranches, BRANCH_NODE_SQL } from './session-page-helpers.js';
 import { clearCleanSqliteClose, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
@@ -300,6 +300,11 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     v TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS session_fts_map (
+    fts_rowid INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS session_title_fts_map (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
     fts_rowid INTEGER NOT NULL
@@ -334,7 +339,10 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
       `Incompatible Osmat SQLite schema version ${userVer} (supported <= ${PRODUCT_SQLITE_SCHEMA_VERSION}); upgrade Osmat before opening this database.`,
     );
   }
-  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION) {
+  const hasFtsMap = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_fts_map'").get(),
+  );
+  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION && hasFtsMap) {
     const columns = readSessionColumns(db);
     if (columns.has('assistant_id') && columns.has('assistant_instruction')) {
       db.exec(BRANCH_INDEX_SQL);
@@ -344,8 +352,8 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    const needsFtsRebuild = userVer > 0 && (userVer < 8 || !probeFtsTableAvailable(db));
-    if (userVer > 0 && userVer < 4) {
+    const needsFtsRebuild = userVer > 0 && (userVer < PRODUCT_SQLITE_SCHEMA_VERSION || !hasFtsMap);
+    if (needsFtsRebuild) {
       db.exec('DROP TABLE IF EXISTS session_fts;');
     }
 
@@ -376,6 +384,7 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
 
     if (needsFtsRebuild) {
       db.exec('DELETE FROM session_title_fts_map;');
+      db.exec('DELETE FROM session_fts_map;');
     }
 
     try {
@@ -384,7 +393,7 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
 
     let ftsMode: 'unicode61' | 'none' = 'none';
     try {
-      db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(session_id UNINDEXED, entry_id UNINDEXED, body, tokenize='unicode61');`);
+      db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(body, content='', contentless_delete=1, detail=none, tokenize='unicode61');`);
       ftsMode = probeFtsTableAvailable(db) ? 'unicode61' : 'none';
     } catch {
       ftsMode = 'none';
@@ -689,35 +698,6 @@ export function clearSqliteRecoveryPendingIfConfirmed(
     db.exec('PRAGMA wal_checkpoint(PASSIVE);');
   } catch { /* ignore */ }
   clearSqliteRecoveryPending(dbPath);
-}
-
-function rebuildSessionFtsIndex(db: SqliteDatabaseLike): void {
-  db.exec('DELETE FROM session_fts;');
-  const stAllocTitleSeq = db.prepare('INSERT INTO session_title_fts_seq DEFAULT VALUES');
-  const stInsertFts = db.prepare('INSERT INTO session_fts (rowid, session_id, entry_id, body) VALUES (?, ?, ?, ?)');
-  const stInsertTitleMap = db.prepare('INSERT INTO session_title_fts_map (session_id, fts_rowid) VALUES (?, ?)');
-
-  const sessionRows = db.prepare('SELECT session_id, title FROM sessions').all();
-  for (let i = 0; i < sessionRows.length; i += 1) {
-    const row = sessionRows[i]!;
-    const sessionId = String(row.session_id);
-    const title = typeof row.title === 'string' ? row.title : '';
-    const tokenizedTitle = title ? tokenizeForFts(title) : '';
-    if (!tokenizedTitle.trim()) continue;
-    const seqRes = stAllocTitleSeq.run();
-    const titleRowId = -Number(seqRes.lastInsertRowid);
-    stInsertFts.run(titleRowId, sessionId, '__title__', tokenizedTitle);
-    stInsertTitleMap.run(sessionId, titleRowId);
-  }
-
-  const entryRows = db.prepare('SELECT row_id, session_id, entry_id, payload_json FROM session_entries').all();
-  for (let i = 0; i < entryRows.length; i += 1) {
-    const row = entryRows[i]!;
-    const content = extractEntryContent(row.payload_json);
-    const tokenizedContent = content ? tokenizeForFts(content) : '';
-    if (!tokenizedContent.trim()) continue;
-    stInsertFts.run(Number(row.row_id), String(row.session_id), String(row.entry_id), tokenizedContent);
-  }
 }
 
 function migrateSessionExtensions(db: SqliteDatabaseLike, raw: string): void {
