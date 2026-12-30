@@ -156,13 +156,17 @@ export function isAnthropicEndpointBase(endpointBase: string): boolean {
 const CREDENTIAL_HEADER_KEY_RE =
   /(?:authorization|api[-_]?key|token|secret|cookie|password|passwd|auth|credential)/i;
 
+export function hasVersionedEndpointBase(endpointBase: string): boolean {
+  return /[^/]\/v\d+$/i.test(endpointBase);
+}
+
 export function normalizeWireEndpointBase(endpointBase: string, fallback = ''): string {
   const normalized = endpointBase
     .trim()
     .replace(/[?#].*$/, '')
     .replace(/\/+$/, '')
     .replace(/\/v1beta\/models$/i, '/v1beta')
-    .replace(/\/v1\/(?:models|chat\/completions|responses|messages)$/i, '/v1')
+    .replace(/([^/]\/v\d+)\/(?:models|chat\/completions|responses|messages)$/i, '$1')
     .replace(/\/openai\/(?:models|chat\/completions)$/i, '/openai')
     .replace(/\/+$/, '');
   return normalized || fallback;
@@ -174,13 +178,15 @@ export function isGeminiEndpointBase(endpointBase: string): boolean {
   return clean.includes('generativelanguage.googleapis.com') || clean.endsWith('/v1beta');
 }
 
-/** Takes the URL as configured: native Gemini uses `/v1beta/models`, bare `/openai` serves `/models`, `/openai/v1` keeps its version. */
+/** Takes the URL as configured: native Gemini uses `/v1beta/models`, bare `/openai` or `/v<N>` serves `/models`. */
 export function resolveModelListUrl(endpointBase: string): string {
   const base = normalizeWireEndpointBase(endpointBase);
   if (isGeminiEndpointBase(base)) {
     return `${base.replace(/\/(?:v1beta|v1)$/i, '')}/v1beta/models`;
   }
-  return /[^/]\/openai$/i.test(base) ? `${base}/models` : `${base.replace(/\/v1$/i, '')}/v1/models`;
+  return /[^/]\/openai$/i.test(base) || hasVersionedEndpointBase(base)
+    ? `${base}/models`
+    : `${base}/v1/models`;
 }
 
 export function collectWireSecretsToRedact(
