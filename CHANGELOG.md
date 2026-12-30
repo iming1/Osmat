@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 修复活跃流式输出期间加载会话尾页时分页状态（`paginationBySession`）缺失的问题：在 `commitLoadedSession` 中识别活跃流合并并按追加实时条目数更新 `totalEntries`（保留非流式本地切换分支时的跳过守卫），并补充回归单测。
+- 统一右侧栏浮层焦点管理与对话框语义（`useOverlayPanelFocus`）：移动端浮层以 `<div role="dialog" aria-modal="true" aria-labelledby="context-tool-title">`、窄屏非模态浮层以 `<div role="dialog" aria-labelledby="context-tool-title">` 渲染，所有标签页（含已迁入右侧抽屉的工作站状态 `host`）在打开、切换标签及关闭时移入/恢复键盘焦点（桌面停靠态保持 `<aside>` 地标不变）；子代理列表进入只读预览及按 Escape/返回退出时按序移交并恢复行按钮焦点。
 - 断线对账复用已读取的服务端快照和最终错误状态，只在完整历史写回后重置对应会话的分页标记。
 - 拆分分页客户端与时间线渲染回归，共用分支会话数据，分开核验运行后历史补全和加载、重试状态。
 - 横屏抽屉冒烟在独立场景内创建 15 条会话，常规四组视口测试不再负责准备横屏数据。
