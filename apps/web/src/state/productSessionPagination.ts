@@ -212,16 +212,20 @@ export function prependOlderSessionEntries(
 ): SessionTreeEntry[] {
   if (olderEntries.length === 0) return currentEntries.slice();
   if (currentEntries.length === 0) return olderEntries.slice();
-  const merged: SessionTreeEntry[] = [];
-  const seen = new Set<string>();
+  const existingIds = new Set(currentEntries.map((entry) => entry.id));
+  const toPrepend: SessionTreeEntry[] = [];
+  const seenOlder = new Set<string>();
   for (const entry of olderEntries) {
-    if (seen.has(entry.id)) continue;
-    seen.add(entry.id);
-    merged.push(entry);
+    if (existingIds.has(entry.id) || seenOlder.has(entry.id)) continue;
+    seenOlder.add(entry.id);
+    toPrepend.push(entry);
   }
+  if (toPrepend.length === 0) return currentEntries.slice();
+  const merged = [...toPrepend];
+  const seenCurrent = new Set<string>();
   for (const entry of currentEntries) {
-    if (seen.has(entry.id)) continue;
-    seen.add(entry.id);
+    if (seenCurrent.has(entry.id)) continue;
+    seenCurrent.add(entry.id);
     merged.push(entry);
   }
   return merged;
@@ -301,6 +305,34 @@ export function useProductSessionPagination(deps: {
     paginationBySessionRef.current = {};
     setPaginationBySessionState({});
   }, []);
+
+  const markSessionHistoryComplete = useCallback((sessionId: string, entryCount: number) => {
+    const sid = sessionId.trim();
+    if (!sid) return;
+    const totalEntries = Number.isFinite(entryCount) ? Math.max(0, Math.trunc(entryCount)) : 0;
+    const nextEntry: SessionPaginationState = {
+      totalEntries,
+      loadedOffset: 0,
+      hasMoreOlder: false,
+      loadingOlder: false,
+    };
+    paginationBySessionRef.current = { ...paginationBySessionRef.current, [sid]: nextEntry };
+    updatePagination((prev) => {
+      const existing = prev[sid];
+      if (
+        existing &&
+        existing.totalEntries === totalEntries &&
+        existing.loadedOffset === 0 &&
+        !existing.hasMoreOlder &&
+        !existing.loadingOlder &&
+        !existing.siblingBranches &&
+        !existing.contextSummary
+      ) {
+        return prev;
+      }
+      return { ...prev, [sid]: nextEntry };
+    });
+  }, [updatePagination]);
 
   const captureRunPage = useCallback<CaptureRunPage>((id) => {
     const scope = captureGatewayScopeGuard(gatewayScopeSeqRef);
@@ -516,6 +548,7 @@ export function useProductSessionPagination(deps: {
       clearLoading(null);
       return false;
     }
+    if (!paginationBySessionRef.current[sid]?.hasMoreOlder) return false;
     if (!page || page.session.sessionId !== sid || !Array.isArray(page.session.entries)) {
       clearLoading('load_failed');
       return false;
@@ -524,6 +557,28 @@ export function useProductSessionPagination(deps: {
     const latestSession = sessionsRef.current.find((s) => s.sessionId === sid);
     if (!latestSession || latestSession.activeLeafId !== expectedLeafId || page.session.activeLeafId !== expectedLeafId) {
       clearLoading(null);
+      return false;
+    }
+
+    const existingIds = new Set(latestSession.entries.map((entry) => entry.id));
+    const hasNewOlderEntry = page.session.entries.some((entry) => !existingIds.has(entry.id));
+    if (!hasNewOlderEntry) {
+      const alreadyComplete = latestSession.entries.length >= page.totalEntries;
+      updatePagination((prev) => {
+        const existing = prev[sid];
+        if (!existing) return prev;
+        const nextLoadedOffset = alreadyComplete ? 0 : Math.min(existing.loadedOffset, page.offset);
+        return {
+          ...prev,
+          [sid]: {
+            ...existing,
+            totalEntries: Math.max(existing.totalEntries, page.totalEntries, latestSession.entries.length),
+            loadedOffset: nextLoadedOffset,
+            hasMoreOlder: alreadyComplete ? false : nextLoadedOffset > 0,
+            loadingOlder: false,
+          },
+        };
+      });
       return false;
     }
 
@@ -600,6 +655,7 @@ export function useProductSessionPagination(deps: {
     loadFullHistory,
     loadOlderHistory,
     refreshContextSummary,
+    markSessionHistoryComplete,
     resetPagination,
   };
 }
