@@ -152,6 +152,22 @@ describe('WorktreeSlotManager baseBranch and ref-namespace preflight', () => {
     }
   });
 
+  it('rejects an ambiguous local branch and tag before creating a slot at the wrong commit', async () => {
+    const repo = initGitRepo();
+    runGit(repo, ['tag', 'main']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'advance branch']);
+    const arbiter = new RepoArbiter();
+    const worktreesRoot = makeTempDir('osmat-preflight-ambiguous-');
+    const mgr = new WorktreeSlotManager({ arbiter, worktreesRoot });
+    closables.push(arbiter, mgr);
+    for (const baseBranch of ['main', undefined]) {
+      const result = await mgr.createSlot({ repoPath: repo, taskTitle: 'Ambiguous branch', baseBranch });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe('INVALID_BASE_BRANCH');
+      expect(countRegisteredWorktrees(repo)).toBe(1);
+    }
+  });
+
   it('allows explicit local branch, explicit 40-char SHA, omitted baseBranch on branch, and detached HEAD through probe, merge, and cleanup', async () => {
     const repo = initGitRepo();
     runGit(repo, ['checkout', '-b', 'feature/base']);

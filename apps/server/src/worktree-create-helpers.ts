@@ -77,10 +77,9 @@ async function resolveAndValidateBaseBranch(
   rawBaseBranch: string | undefined,
 ): Promise<{ ok: true; baseBranch: string } | { ok: false; code: WorktreePreflightErrorCode; error: string }> {
   if (rawBaseBranch === undefined || rawBaseBranch === '') {
-    const br = await execGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    let resolved = br.ok ? br.stdout.trim() : 'HEAD';
-    if (!resolved || resolved === 'HEAD') resolved = headCommit;
-    return { ok: true, baseBranch: resolved };
+    const head = await execGit(repoRoot, ['symbolic-ref', '--quiet', 'HEAD']);
+    if (!head.ok) return { ok: true, baseBranch: headCommit };
+    rawBaseBranch = head.stdout.trim().replace(/^refs\/heads\//, '');
   }
 
   if (rawBaseBranch.startsWith('-')) {
@@ -126,6 +125,13 @@ async function resolveAndValidateBaseBranch(
   }
 
   if (await gitRefExists(repoRoot, `refs/heads/${rawBaseBranch}`)) {
+    if (await gitRefExists(repoRoot, `refs/tags/${rawBaseBranch}`)) {
+      return {
+        ok: false,
+        code: 'INVALID_BASE_BRANCH',
+        error: `Base branch "${rawBaseBranch}" also names a tag. Provide an explicit 40-character commit SHA.`,
+      };
+    }
     return { ok: true, baseBranch: rawBaseBranch };
   }
   if (await gitRefExists(repoRoot, `refs/remotes/${rawBaseBranch}`)) {

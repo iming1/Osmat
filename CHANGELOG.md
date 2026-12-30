@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 创建工作树时，显式或默认的本地基线分支如与标签同名，预检直接提示改用完整提交号，不再等到创建工作树才报错。分离 HEAD 仍使用当前提交。
 - 为 Worktree 槽位创建补充 `baseBranch` 与 `osmat/slot/` 引用命名空间前置校验：在建目录与调用 `git worktree add` 前拒绝以 `-` 开头、含空白/非法 Git 引用字符、非本地引用（如 `refs/heads/...`、`origin/...`、标签、`HEAD~1`）或缺失的 `baseBranch`，检测 `refs/heads/osmat`、`refs/heads/osmat/slot` 及目标槽位分支碰撞并返回结构化 400 错误码（`INVALID_BASE_BRANCH`、`BASE_BRANCH_NOT_FOUND`、`SLOT_BRANCH_NAMESPACE_CONFLICT`），同时在 `git worktree add` 中补齐 `--` 参数分隔并在无法解析基线提交时快速失败。
 - 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
