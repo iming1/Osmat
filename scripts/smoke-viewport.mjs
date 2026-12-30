@@ -406,7 +406,7 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       const ideal = innerWidth <= 700 ? card.left + (card.width - bounds.width) / 2 : trigger.left;
       const left = Math.max(12, Math.min(ideal, innerWidth - 12 - bounds.width));
       const frame = () => new Promise(requestAnimationFrame);
-      const row = index => document.querySelector('.ah-model-list .composer-model-scroll button:nth-child(' + index + ')');
+      const row = index => document.querySelectorAll('.ah-model-list .composer-model-scroll button.composer-tier-option')[index - 1] ?? null;
       const slider = () => document.querySelector('.ah-effort-strip input');
       if (!row(2) || !slider()) return 'missing model list or effort';
       if (innerWidth <= 700 && document.activeElement.matches('textarea, input[type=search]')) return 'automatic keyboard';

@@ -95,16 +95,17 @@ export function ModelPinButton({
   disabled?: boolean;
   onTogglePin: (modelId: string) => void;
 }) {
-  const label = pinned
+  const ariaLabel = isEn ? `Pin ${displayName}` : `置顶 ${displayName}`;
+  const tooltip = pinned
     ? (isEn ? `Unpin ${displayName}` : `取消置顶 ${displayName}`)
-    : (isEn ? `Pin ${displayName}` : `置顶 ${displayName}`);
+    : ariaLabel;
   return (
     <button
       type="button"
       className={`model-pin-btn${pinned ? ' is-pinned' : ''}`}
       aria-pressed={pinned}
-      aria-label={label}
-      title={label}
+      aria-label={ariaLabel}
+      title={tooltip}
       disabled={disabled}
       onClick={(event) => {
         event.stopPropagation();

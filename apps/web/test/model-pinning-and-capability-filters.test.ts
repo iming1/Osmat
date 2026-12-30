@@ -454,6 +454,59 @@ describe('ComposerModelList pinning, capability chips, and isolated pin toggle',
     tree = renderList();
     expect(getModelButtons(tree)).toHaveLength(3);
   });
+
+  it('keeps ModelPinButton accessible name stable while toggling aria-pressed in EN and ZH', () => {
+    const cases: Array<{ isEn: boolean; expectedName: string; unpinnedTitle: string; pinnedTitle: string }> = [
+      {
+        isEn: true,
+        expectedName: 'Pin Synthetic One',
+        unpinnedTitle: 'Pin Synthetic One',
+        pinnedTitle: 'Unpin Synthetic One',
+      },
+      {
+        isEn: false,
+        expectedName: '置顶 Synthetic One',
+        unpinnedTitle: '置顶 Synthetic One',
+        pinnedTitle: '取消置顶 Synthetic One',
+      },
+    ];
+
+    for (const c of cases) {
+      const onTogglePin = vi.fn();
+      const unpinnedBtn = ModelPinButton({
+        modelId: 'synthetic/one',
+        displayName: 'Synthetic One',
+        pinned: false,
+        isEn: c.isEn,
+        onTogglePin,
+      });
+      expect(unpinnedBtn.props['aria-label']).toBe(c.expectedName);
+      expect(unpinnedBtn.props['aria-pressed']).toBe(false);
+      expect(unpinnedBtn.props.title).toBe(c.unpinnedTitle);
+
+      const pinnedBtn = ModelPinButton({
+        modelId: 'synthetic/one',
+        displayName: 'Synthetic One',
+        pinned: true,
+        isEn: c.isEn,
+        onTogglePin,
+      });
+      expect(pinnedBtn.props['aria-label']).toBe(c.expectedName);
+      expect(pinnedBtn.props['aria-pressed']).toBe(true);
+      expect(pinnedBtn.props.title).toBe(c.pinnedTitle);
+
+      const unpinnedAgainBtn = ModelPinButton({
+        modelId: 'synthetic/one',
+        displayName: 'Synthetic One',
+        pinned: false,
+        isEn: c.isEn,
+        onTogglePin,
+      });
+      expect(unpinnedAgainBtn.props['aria-label']).toBe(c.expectedName);
+      expect(unpinnedAgainBtn.props['aria-pressed']).toBe(false);
+      expect(unpinnedAgainBtn.props.title).toBe(c.unpinnedTitle);
+    }
+  });
 });
 
 describe('MultiModelTargetPicker pinned ordering, capability chips, and roving tabIndex', () => {
