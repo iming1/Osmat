@@ -132,6 +132,7 @@
 - 修复 Codex 跨端控制权归还与桌面端占用状态不同步问题：服务端 `local-runner-merge` 在非过期 `releasing_control` 绑定上强制清除遗留 `desktop_active` 以解除 Web 端归还收敛阻塞；Web 端将占用与候选新鲜度判定抽离至纯模块 `agenthubSessionOccupancy.ts`，不再以浏览器本地 `bindingStateAtMs` 屏蔽工作站权威 `cand.desktopActive: true`（同时保留 `releasing_control`、受控会话、同源受控兄弟会话与过期 `hostGeneration` 守卫）；Android 端 `RemoteWorkMonitor` 将 `releasing_control` 结算为静默 `stopped`，及时移除 `watching` 并撤回待处理干预通知，避免浮窗残留原始状态字符串。
 - 更改 Windows 全局快捷键时，先注册候选组合键并保存配置，成功后再释放旧键。冲突、保存失败或关闭失败时保留原绑定；过期的按键消息不会触发窗口切换。
 - Windows 桌面端新增原生 Win32 全局唤起快捷键（`global_hotkey.rs`，基于独立后台线程 `HWND_MESSAGE` 与 `RegisterHotKey` + `MOD_NOREPEAT`）：支持 `--headless-tray` 托盘常驻、最小化或失焦态一键唤起并聚焦主窗，主窗已聚焦时按 `closeToTray` 配置释放回托盘或最小化，配置原子持久化至 `global-hotkey.json`，并在“设置 -> 桌面窗口与显示”新增 `DesktopHotkeySettingRow` 支持录制组合键、开关切换与热键冲突回滚提示（`--self-test-json`/`--self-test-out` 自动跳过注册）。
+- 修复三处未读状态跨模块失步：在 `SessionReadProvider` 中纳入 `store.rightSidebarOpen` 依赖以在移动端/窄屏关闭右侧抽屉解除 `inert` 后立即消除活跃会话未读（不破坏桌面端常驻侧栏），本地分支会话优先按 `activeLeafId` 解析末条回复标识以避免全量历史加载后被兄弟分支末项误报未读；在 `useAgentHubStore` 拒绝落后后台快照提前返回前，若非 `reconcile` 且本地已载入实时历史则补置 `historyVerified = true`，防止远端活跃会话未读卡死。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
