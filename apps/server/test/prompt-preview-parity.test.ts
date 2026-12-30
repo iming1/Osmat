@@ -179,8 +179,9 @@ describe('Side-effect-free /v1/prompt/compile parity with /v1/runs/stream', () =
     expect(liveCompiled3!.prompt.stablePrefixHash).toBe(liveCompiled2!.prompt.stablePrefixHash);
     expect(liveCompiled3!.prompt.configurationHash).toBe(liveCompiled2!.prompt.configurationHash);
 
-    // Mutate memory mid-epoch: read-only preview with override (!invalidate) keeps pinned epoch memory,
-    // while invalidate: true shows live memory without mutating liveCache.
+    // Mutate memory mid-epoch: active-session preview keeps pinned epoch memory on both !invalidate
+    // and invalidate: true (matching live execution), while explicit unfreezeSnapshots: true previews
+    // hypothetical next-epoch live memory without mutating liveCache.
     server.productStore.memoryStore.add('MEMORY.md', 'MID_EPOCH_PREVIEW_MUTATION');
     const prevPinned = (await (await fetch(`${url}/v1/prompt/compile`, {
       method: 'POST', headers: JSON_HEADERS,
@@ -192,15 +193,27 @@ describe('Side-effect-free /v1/prompt/compile parity with /v1/runs/stream', () =
     expect(prevPinned.fromCache).toBe(false);
     expect(prevPinned.combinedText).not.toContain('MID_EPOCH_PREVIEW_MUTATION');
 
-    const prevInvalidatedLive = (await (await fetch(`${url}/v1/prompt/compile`, {
+    const prevInvalidatedFrozen = (await (await fetch(`${url}/v1/prompt/compile`, {
       method: 'POST', headers: JSON_HEADERS,
       body: JSON.stringify({
         sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
         harnessMode: 'pi-sovereign', tiered: true, invalidate: true,
       }),
     })).json()) as CompiledSystemPrompt & { fromCache: boolean };
-    expect(prevInvalidatedLive.fromCache).toBe(false);
-    expect(prevInvalidatedLive.combinedText).toContain('MID_EPOCH_PREVIEW_MUTATION');
+    expect(prevInvalidatedFrozen.fromCache).toBe(false);
+    expect(prevInvalidatedFrozen.combinedText).not.toContain('MID_EPOCH_PREVIEW_MUTATION');
+    expect(prevInvalidatedFrozen.stablePrefixHash).toBe(liveCompiled2!.prompt.stablePrefixHash);
+    expect(server.productStore.promptCache.get(sessionId)?.combinedText).not.toContain('MID_EPOCH_PREVIEW_MUTATION');
+
+    const prevUnfrozenNextEpoch = (await (await fetch(`${url}/v1/prompt/compile`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', tiered: true, unfreezeSnapshots: true,
+      }),
+    })).json()) as CompiledSystemPrompt & { fromCache: boolean };
+    expect(prevUnfrozenNextEpoch.fromCache).toBe(false);
+    expect(prevUnfrozenNextEpoch.combinedText).toContain('MID_EPOCH_PREVIEW_MUTATION');
     expect(server.productStore.promptCache.get(sessionId)?.combinedText).not.toContain('MID_EPOCH_PREVIEW_MUTATION');
   });
 
