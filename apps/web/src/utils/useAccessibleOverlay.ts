@@ -399,11 +399,17 @@ export function useOverlayPanelFocus({
   fallbackTriggerSelector,
 }: UseOverlayPanelFocusOptions): { panelProps: OverlayPanelAriaProps } {
   const activeFocus = open && focusOnOpen;
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const activePanelRef = useRef<HTMLElement | null>(null);
 
   useIsomorphicLayoutEffect(() => {
     if (typeof document === 'undefined') return;
     const panel = panelRef.current;
-    if (!activeFocus || !panel) return;
+    if (!activeFocus || !panel) {
+      triggerRef.current = null;
+      return;
+    }
+    activePanelRef.current = panel;
     const active = document.activeElement;
     const externalActive =
       active &&
@@ -413,14 +419,18 @@ export function useOverlayPanelFocus({
       !panel.contains(active as Node)
         ? (active as HTMLElement)
         : null;
-    const trigger = externalActive ?? (fallbackTriggerSelector ? document.querySelector<HTMLElement>(fallbackTriggerSelector) : null);
+    triggerRef.current =
+      externalActive ?? (fallbackTriggerSelector ? document.querySelector<HTMLElement>(fallbackTriggerSelector) : null);
 
     return () => {
-      if (typeof document === 'undefined' || !trigger || !panel.contains(document.activeElement)) return;
+      const trigger = triggerRef.current;
+      const currentPanel = panelRef.current ?? activePanelRef.current ?? panel;
+      triggerRef.current = null;
+      if (typeof document === 'undefined' || !trigger || !currentPanel.contains(document.activeElement)) return;
       const restore = () => {
         if (typeof document === 'undefined') return;
         const current = document.activeElement;
-        if ((current !== document.body && current !== null) || panel.isConnected) return;
+        if ((current !== document.body && current !== null) || currentPanel.isConnected || panelRef.current?.isConnected) return;
         const mobileSidebarFallback =
           trigger.closest?.('[inert]') && trigger.closest?.('#osmat-remote-sidebar')
             ? document.querySelector<HTMLElement>('.mobile-menu-btn')
@@ -439,6 +449,21 @@ export function useOverlayPanelFocus({
       else restore();
     };
   }, [activeFocus, panelRef, fallbackTriggerSelector]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (!activeFocus) {
+      activePanelRef.current = null;
+      return;
+    }
+    const panel = panelRef.current;
+    if (!panel) return;
+    const prevPanel = activePanelRef.current;
+    activePanelRef.current = panel;
+    if (prevPanel && prevPanel !== panel) {
+      panel.focus?.({ preventScroll: true });
+    }
+  });
 
   useEffect(() => {
     if (activeFocus) panelRef.current?.focus?.({ preventScroll: true });
