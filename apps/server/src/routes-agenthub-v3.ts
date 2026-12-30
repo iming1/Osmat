@@ -468,7 +468,13 @@ export async function handleEmbeddedAgentHubRoute(
           if (!res.writableEnded && !res.destroyed) sendJson(res, proxied.status, proxied.body);
           return true;
         }
-        const enriched = await localDirect.enrichRemoteSessionsResponse(proxied.status, proxied.body, false, proxied.retryAfterMs);
+        const enriched = await localDirect.enrichRemoteSessionsResponse(
+          proxied.status,
+          proxied.body,
+          false,
+          proxied.retryAfterMs,
+          signal,
+        );
         if (!res.writableEnded && !res.destroyed && !signal.aborted) {
           sendJson(
             res,

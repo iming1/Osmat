@@ -9,8 +9,10 @@ import {
   asObj,
   buildGatewayDegradationMeta,
   buildLocalDirectDiscovery,
+  buildLocalSessionEnvelope,
   buildWorkspacePathToIdMap,
   localWorkspaces,
+  mergeDedupedRemoteSessions,
   mergeLocalRunnerHelloCapabilities,
   mergeRunnerWorkspaces,
   projectLocalRunnerCapabilities,
@@ -24,6 +26,7 @@ import {
   LOCAL_UNBOUND_RUNNER_ID,
   type LocalDirectHttpResult,
 } from './local-runner-protocol.js';
+import { buildRunnerHostGenerationMap } from './local-runner-session-dedup.js';
 
 export const LOCAL_SNAPSHOT_TTL_MS = 2_000;
 
@@ -77,6 +80,41 @@ export interface LocalRunnerLightSnapshot {
   cursor: number;
 }
 
+export interface LocalRunnerSessionSnapshot extends LocalRunnerLightSnapshot {
+  workspaces: string[];
+  workspaceLabels: Record<string, string>;
+  codexTurnSteer?: boolean;
+}
+
+export type LocalRunnerWorkspaceMeta = Pick<LocalRunnerSessionSnapshot, 'workspaces' | 'workspaceLabels'> &
+  Partial<Pick<LocalRunnerLiveSnapshot, 'availableAgents' | 'codexTurnSteer'>>;
+
+export const ABORT_RACE_SIGNAL = Symbol('abort_race_signal');
+
+export async function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T | typeof ABORT_RACE_SIGNAL> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return ABORT_RACE_SIGNAL;
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<typeof ABORT_RACE_SIGNAL>((resolve) => {
+    onAbort = () => {
+      void promise.catch(() => undefined);
+      resolve(ABORT_RACE_SIGNAL);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export function buildLocalRunnerIdentity(
   status: VerifiedLocalRunnerStatus,
   defaultRunnerId = LOCAL_UNBOUND_RUNNER_ID,
@@ -107,7 +145,13 @@ export function isCacheableLocalLiveSnapshot(snap: LocalRunnerLiveSnapshot | nul
   return true;
 }
 
-export function toLocalLightSnapshot(snap: LocalRunnerLiveSnapshot): LocalRunnerLightSnapshot {
+export function isCacheableLocalSessionSnapshot(snap: LocalRunnerSessionSnapshot | null | undefined): boolean {
+  if (!snap) return false;
+  if (detectBindingHostGenerationMismatch(snap.hostGeneration, snap.sessions)) return false;
+  return true;
+}
+
+export function toLocalLightSnapshot(snap: LocalRunnerLightSnapshot): LocalRunnerLightSnapshot {
   return {
     runnerId: snap.runnerId,
     deviceName: snap.deviceName,
@@ -118,6 +162,46 @@ export function toLocalLightSnapshot(snap: LocalRunnerLiveSnapshot): LocalRunner
     pendingQuestions: snap.pendingQuestions,
     cursor: snap.cursor,
   };
+}
+
+export function selectFreshCachedSessionSnapshot(
+  cachedSession: CachedSnapshotEntry<LocalRunnerSessionSnapshot> | null,
+  cachedLive: CachedSnapshotEntry<LocalRunnerLiveSnapshot> | null,
+  expectedIdentity?: LocalRunnerIdentity | null,
+  now = Date.now(),
+): LocalRunnerSessionSnapshot | null {
+  const session =
+    cachedSession &&
+    now - cachedSession.at < LOCAL_SNAPSHOT_TTL_MS &&
+    isCacheableLocalSessionSnapshot(cachedSession.snap) &&
+    (!expectedIdentity || matchesLocalRunnerIdentity(cachedSession.snap, expectedIdentity))
+      ? cachedSession
+      : null;
+  const live =
+    cachedLive &&
+    now - cachedLive.at < LOCAL_SNAPSHOT_TTL_MS &&
+    isCacheableLocalSessionSnapshot(cachedLive.snap) &&
+    (!expectedIdentity || matchesLocalRunnerIdentity(cachedLive.snap, expectedIdentity))
+      ? cachedLive
+      : null;
+  if (session && (!live || session.at >= live.at)) return session.snap;
+  if (live) {
+    const s = live.snap;
+    return {
+      runnerId: s.runnerId,
+      deviceName: s.deviceName,
+      hostGeneration: s.hostGeneration,
+      port: s.port,
+      workspaces: s.workspaces,
+      workspaceLabels: s.workspaceLabels,
+      sessions: s.sessions,
+      pendingApprovals: s.pendingApprovals,
+      pendingQuestions: s.pendingQuestions,
+      cursor: s.cursor,
+      ...(typeof s.codexTurnSteer === 'boolean' ? { codexTurnSteer: s.codexTurnSteer } : {}),
+    };
+  }
+  return null;
 }
 
 export function getFreshCachedLiveCatalog(
@@ -251,6 +335,144 @@ export async function reconcileLocalSnapshotGenerationMismatch(params: {
   return { status: refreshed, payload: nextPayload, allowCache };
 }
 
+export function parseLocalSessionSnapshot(params: {
+  status: VerifiedLocalRunnerStatus;
+  statusResJson: unknown;
+  snapResJson: unknown;
+  defaultRunnerId?: string;
+}): LocalRunnerSessionSnapshot | null {
+  const { status, statusResJson, snapResJson, defaultRunnerId = LOCAL_UNBOUND_RUNNER_ID } = params;
+  const payload = extractLocalSnapshotPayload(snapResJson);
+  if (!payload) return null;
+  const statusObj = unwrapDaemonResult(statusResJson) ?? {};
+  const hostGeneration =
+    typeof statusObj.host_generation === 'string' && statusObj.host_generation.trim()
+      ? statusObj.host_generation.trim()
+      : status.hostGeneration;
+  const { workspaces, workspaceLabels } = localWorkspaces(statusObj.workspaces);
+  return {
+    runnerId: status.deviceId?.trim() || defaultRunnerId,
+    deviceName: status.deviceName?.trim() || '本机 osmat-runner',
+    port: status.port,
+    hostGeneration,
+    workspaces,
+    workspaceLabels,
+    sessions: payload.sessions,
+    pendingApprovals: payload.pendingApprovals,
+    pendingQuestions: payload.pendingQuestions,
+    cursor: payload.cursor,
+  };
+}
+
+async function reconcileStatusSnapshotCore<T extends LocalRunnerLightSnapshot>(params: {
+  initialStatus: VerifiedLocalRunnerStatus;
+  parsed: T;
+  getVerifiedStatus: () => Promise<VerifiedLocalRunnerStatus | null>;
+  refetch: (refreshed: VerifiedLocalRunnerStatus) => Promise<T | null>;
+  filterOnPersistentMismatch: boolean;
+  defaultRunnerId: string;
+}): Promise<{ snapshot: T; stable: boolean }> {
+  const { initialStatus, parsed, getVerifiedStatus, refetch, filterOnPersistentMismatch, defaultRunnerId } = params;
+  const refreshed = await getVerifiedStatus();
+  if (!refreshed) {
+    return {
+      snapshot: filterOnPersistentMismatch
+        ? { ...parsed, sessions: filterBindingsMatchingHostGeneration(parsed.hostGeneration, parsed.sessions) }
+        : parsed,
+      stable: false,
+    };
+  }
+  const initialRunnerId = initialStatus.deviceId?.trim() || defaultRunnerId;
+  const refreshedRunnerId = refreshed.deviceId?.trim() || defaultRunnerId;
+  const needsRetry =
+    refreshed.port !== initialStatus.port ||
+    refreshed.hostGeneration !== initialStatus.hostGeneration ||
+    refreshedRunnerId !== initialRunnerId ||
+    parsed.hostGeneration !== initialStatus.hostGeneration ||
+    parsed.hostGeneration !== refreshed.hostGeneration ||
+    detectBindingHostGenerationMismatch(refreshed.hostGeneration, parsed.sessions);
+  if (!needsRetry) return { snapshot: parsed, stable: true };
+
+  const retryParsed = await refetch(refreshed);
+  if (!retryParsed) {
+    const sessions = filterOnPersistentMismatch
+      ? filterBindingsMatchingHostGeneration(refreshed.hostGeneration, parsed.sessions)
+      : parsed.sessions;
+    return {
+      snapshot: {
+        ...parsed,
+        runnerId: refreshedRunnerId,
+        deviceName: refreshed.deviceName?.trim() || '本机 osmat-runner',
+        port: refreshed.port,
+        hostGeneration: refreshed.hostGeneration,
+        sessions,
+      },
+      stable: false,
+    };
+  }
+  const retryDrifted = retryParsed.hostGeneration !== refreshed.hostGeneration;
+  const retryMismatch =
+    detectBindingHostGenerationMismatch(refreshed.hostGeneration, retryParsed.sessions) ||
+    detectBindingHostGenerationMismatch(retryParsed.hostGeneration, retryParsed.sessions);
+  if (retryDrifted || retryMismatch) {
+    const sessions = filterOnPersistentMismatch
+      ? filterBindingsMatchingHostGeneration(refreshed.hostGeneration, retryParsed.sessions)
+      : retryParsed.sessions;
+    return { snapshot: { ...retryParsed, sessions }, stable: false };
+  }
+  return { snapshot: retryParsed, stable: true };
+}
+
+export async function loadLocalSessionSnapshot(params: {
+  status: VerifiedLocalRunnerStatus;
+  fetchSessionResponses: (port: number) => Promise<{
+    statusRes: { ok: boolean; json: unknown | null };
+    snapRes: { ok: boolean; json: unknown | null };
+  }>;
+  getVerifiedStatus: (force: boolean) => Promise<VerifiedLocalRunnerStatus | null>;
+  onMismatchBeforeReconcile: () => { isCurrent: boolean; beforeInv: number; afterInv: number };
+  defaultRunnerId?: string;
+}): Promise<{ snapshot: LocalRunnerSessionSnapshot; allowCache: boolean; selfInv?: { beforeInv: number; afterInv: number } } | null> {
+  const defaultRunnerId = params.defaultRunnerId ?? LOCAL_UNBOUND_RUNNER_ID;
+  const { statusRes, snapRes } = await params.fetchSessionResponses(params.status.port);
+  if (!snapRes.ok) return null;
+  const parsed = parseLocalSessionSnapshot({
+    status: params.status,
+    statusResJson: statusRes.ok ? statusRes.json : null,
+    snapResJson: snapRes.json,
+    defaultRunnerId,
+  });
+  if (!parsed) return null;
+  const drifted = parsed.hostGeneration !== params.status.hostGeneration;
+  const mismatch = detectBindingHostGenerationMismatch(parsed.hostGeneration, parsed.sessions);
+  if (!drifted && !mismatch) {
+    return { snapshot: parsed, allowCache: isCacheableLocalSessionSnapshot(parsed) };
+  }
+  const { isCurrent, beforeInv, afterInv } = params.onMismatchBeforeReconcile();
+  const { snapshot, stable } = await reconcileStatusSnapshotCore({
+    initialStatus: params.status,
+    parsed,
+    getVerifiedStatus: () => params.getVerifiedStatus(!isCurrent),
+    filterOnPersistentMismatch: true,
+    defaultRunnerId,
+    refetch: async (refreshed) => {
+      const retry = await params.fetchSessionResponses(refreshed.port);
+      if (!retry.snapRes.ok) return null;
+      return parseLocalSessionSnapshot({
+        status: refreshed,
+        statusResJson: retry.statusRes.ok ? retry.statusRes.json : null,
+        snapResJson: retry.snapRes.json,
+        defaultRunnerId,
+      });
+    },
+  });
+  return {
+    snapshot,
+    allowCache: isCurrent && stable && isCacheableLocalSessionSnapshot(snapshot),
+    selfInv: { beforeInv, afterInv },
+  };
+}
+
 export function parseLocalLiveSnapshot(params: {
   status: VerifiedLocalRunnerStatus;
   statusResJson: unknown;
@@ -320,50 +542,17 @@ export async function reconcileLocalLiveCatalogMismatch(params: {
   allowLiveCache: boolean;
   allowLightCache: boolean;
 }> {
-  const {
-    initialStatus,
-    parsed,
-    getVerifiedStatus,
-    fetchCatalog,
-    filterOnPersistentMismatch = true,
-    defaultRunnerId = LOCAL_UNBOUND_RUNNER_ID,
-  } = params;
-  const refreshed = await getVerifiedStatus();
-  if (!refreshed) {
-    return {
-      snapshot: filterOnPersistentMismatch
-        ? { ...parsed, sessions: filterBindingsMatchingHostGeneration(parsed.hostGeneration, parsed.sessions) }
-        : parsed,
-      allowLiveCache: false,
-      allowLightCache: false,
-    };
-  }
-
-  const initialRunnerId = initialStatus.deviceId?.trim() || defaultRunnerId;
-  const refreshedRunnerId = refreshed.deviceId?.trim() || defaultRunnerId;
-  const statusChanged =
-    refreshed.port !== initialStatus.port ||
-    refreshed.hostGeneration !== initialStatus.hostGeneration ||
-    refreshedRunnerId !== initialRunnerId;
-  const parsedDrifted =
-    parsed.hostGeneration !== initialStatus.hostGeneration ||
-    parsed.hostGeneration !== refreshed.hostGeneration;
-  const needsRetry =
-    statusChanged ||
-    parsedDrifted ||
-    detectBindingHostGenerationMismatch(refreshed.hostGeneration, parsed.sessions);
-
-  if (!needsRetry) {
-    return {
-      snapshot: parsed,
-      allowLiveCache: isCacheableLocalLiveSnapshot(parsed),
-      allowLightCache: true,
-    };
-  }
-
-  const retry = await fetchCatalog(refreshed.port);
-  const retryParsed = retry.snapRes.ok
-    ? parseLocalLiveSnapshot({
+  const defaultRunnerId = params.defaultRunnerId ?? LOCAL_UNBOUND_RUNNER_ID;
+  const { snapshot, stable } = await reconcileStatusSnapshotCore({
+    initialStatus: params.initialStatus,
+    parsed: params.parsed,
+    getVerifiedStatus: params.getVerifiedStatus,
+    filterOnPersistentMismatch: params.filterOnPersistentMismatch ?? true,
+    defaultRunnerId,
+    refetch: async (refreshed) => {
+      const retry = await params.fetchCatalog(refreshed.port);
+      if (!retry.snapRes.ok) return null;
+      return parseLocalLiveSnapshot({
         status: refreshed,
         statusResJson: retry.statusRes.json,
         snapResJson: retry.snapRes.json,
@@ -371,45 +560,13 @@ export async function reconcileLocalLiveCatalogMismatch(params: {
         discoverResJson: retry.discoverRes.json,
         modelsResJson: retry.modelsRes?.json,
         defaultRunnerId,
-      })
-    : null;
-  if (!retryParsed) {
-    const sessions = filterOnPersistentMismatch
-      ? filterBindingsMatchingHostGeneration(refreshed.hostGeneration, parsed.sessions)
-      : parsed.sessions;
-    return {
-      snapshot: {
-        ...parsed,
-        runnerId: refreshedRunnerId,
-        deviceName: refreshed.deviceName?.trim() || '本机 osmat-runner',
-        port: refreshed.port,
-        hostGeneration: refreshed.hostGeneration,
-        sessions,
-      },
-      allowLiveCache: false,
-      allowLightCache: false,
-    };
-  }
-
-  const retryDrifted = retryParsed.hostGeneration !== refreshed.hostGeneration;
-  const retryMismatch =
-    detectBindingHostGenerationMismatch(refreshed.hostGeneration, retryParsed.sessions) ||
-    detectBindingHostGenerationMismatch(retryParsed.hostGeneration, retryParsed.sessions);
-  if (retryDrifted || retryMismatch) {
-    const sessions = filterOnPersistentMismatch
-      ? filterBindingsMatchingHostGeneration(refreshed.hostGeneration, retryParsed.sessions)
-      : retryParsed.sessions;
-    return {
-      snapshot: { ...retryParsed, sessions },
-      allowLiveCache: false,
-      allowLightCache: false,
-    };
-  }
-
+      });
+    },
+  });
   return {
-    snapshot: retryParsed,
-    allowLiveCache: isCacheableLocalLiveSnapshot(retryParsed),
-    allowLightCache: true,
+    snapshot,
+    allowLiveCache: stable && isCacheableLocalLiveSnapshot(snapshot),
+    allowLightCache: stable,
   };
 }
 
@@ -439,7 +596,7 @@ export function syncCachedCloudWorkspaceLabels(
 export function upsertLocalRunnerEntry(params: {
   baseRunners: Array<Record<string, unknown>>;
   live: LocalRunnerLightSnapshot;
-  local?: LocalRunnerLiveSnapshot;
+  local?: LocalRunnerWorkspaceMeta;
   fresh?: LocalRunnerLiveSnapshot;
 }): { prevCloudLabels: Record<string, string> | null; prevCloudWorkspaces: string[] | null } {
   const { baseRunners, live, local, fresh } = params;
@@ -469,7 +626,7 @@ export function upsertLocalRunnerEntry(params: {
         pending_approvals: live.pendingApprovals,
         pending_questions: live.pendingQuestions,
         ...(mergedWs ? { workspaces: mergedWs.workspaces, workspace_labels: mergedWs.workspaceLabels } : {}),
-        ...(local?.availableAgents.length ? { available_agents: local.availableAgents } : {}),
+        ...(local?.availableAgents?.length ? { available_agents: local.availableAgents } : {}),
       },
     };
     return { prevCloudLabels, prevCloudWorkspaces };
@@ -494,6 +651,55 @@ export function upsertLocalRunnerEntry(params: {
     },
   });
   return { prevCloudLabels: null, prevCloudWorkspaces: null };
+}
+
+export function buildEnrichedRemoteSessionsResponse(params: {
+  cloudStatus: number;
+  cloudBody: Record<string, unknown>;
+  mode: boolean | 'live' | 'catalog';
+  cloudRetryAfterMs?: number;
+  baseRunners: Array<Record<string, unknown>>;
+  live: LocalRunnerLightSnapshot;
+  local?: LocalRunnerWorkspaceMeta;
+  fresh?: LocalRunnerLiveSnapshot;
+  cachedPathToWsId: Map<string, string>;
+}): { status: number; body: Record<string, unknown> } {
+  const { cloudStatus, cloudBody, mode, cloudRetryAfterMs, baseRunners, live, local, fresh, cachedPathToWsId } = params;
+  const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
+  const baseSessions = cloudOk && Array.isArray(cloudBody.sessions)
+    ? (cloudBody.sessions as Array<Record<string, unknown>>).map((session) => ({
+        ...session,
+        gateway_history: session.runner_id === live.runnerId,
+      }))
+    : [];
+  const { prevCloudLabels, prevCloudWorkspaces } = upsertLocalRunnerEntry({ baseRunners, live, local, fresh });
+  if (prevCloudWorkspaces !== null) {
+    syncCachedCloudWorkspaceLabels(cachedPathToWsId, prevCloudWorkspaces, prevCloudLabels);
+  }
+  const pathToWsId = new Map([...buildWorkspacePathToIdMap(local?.workspaceLabels), ...cachedPathToWsId]);
+  // Sidebar deduplication can hide a busy binding behind an idle preview of the same thread.
+  const runnerHostGenerations = buildRunnerHostGenerationMap(baseRunners);
+  const sessions = fresh
+    ? fresh.sessions.map((binding) =>
+        buildLocalSessionEnvelope(fresh.runnerId, fresh.hostGeneration, binding, pathToWsId),
+      )
+    : mergeDedupedRemoteSessions(baseSessions, live.runnerId, live.hostGeneration, live.sessions, pathToWsId, runnerHostGenerations);
+  const localOnly = mode === true || mode === 'live';
+  const gatewayMeta = buildGatewayDegradationMeta(cloudStatus, cloudBody, localOnly, cloudRetryAfterMs);
+  const cloudCursor = cloudOk && typeof cloudBody.cursor === 'number' ? cloudBody.cursor : 0;
+  const localCursor = Number.isSafeInteger(live.cursor) && live.cursor >= 0 ? live.cursor : 0;
+  return {
+    status: 200,
+    body: {
+      ...(cloudOk ? cloudBody : {}),
+      ok: true,
+      local_direct: true,
+      local_cursor: localCursor,
+      ...(gatewayMeta ?? { cursor: cloudCursor }),
+      runners: baseRunners,
+      sessions,
+    },
+  };
 }
 
 export function buildLocalConversationSnapshotResponse(params: {
