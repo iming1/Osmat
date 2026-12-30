@@ -50,7 +50,10 @@ export async function checkSidechatFocus(cdp, sessionId, mobile) {
       await cdp.eval(sessionId, `${menuItem}.focus()`);
       await dispatchKey(cdp, sessionId, 'Enter', 13);
     }
-    if (!await waitForExpr(cdp, sessionId, `document.activeElement?.id === 'osmat-context-sidebar'`)) {
+    const focusTarget = mobile
+      ? `document.activeElement?.id === 'osmat-context-sidebar'`
+      : `document.activeElement?.matches('#osmat-context-sidebar textarea')`;
+    if (!await waitForExpr(cdp, sessionId, focusTarget)) {
       return `${action}: focus did not enter drawer from ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 120)')}`;
     }
     const semanticsIssue = await checkPanelSemantics(cdp, sessionId, mobile);

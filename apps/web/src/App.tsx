@@ -649,7 +649,7 @@ export function App() {
               </div>
             </div>
 
-            {hasActiveChat && supportsSidechat(store.connectionMode) && <LazySidechatSlot host={sidechatHost} store={store} remote={agentHub} isEn={prefs.locale === 'en'}
+            {hasActiveChat && supportsSidechat(store.connectionMode) && <LazySidechatSlot host={sidechatHost} store={store} remote={agentHub} isEn={prefs.locale === 'en'} isMobile={isMobile}
               key={JSON.stringify([activeKey, store.connectionMode, store.gatewayBaseUrl, store.settings?.agentHubAuthFingerprint, agentHub.endpointKey, agentHub.draftScope?.account])} />}
             {store.rightSidebarOpen ? (
               <LazyStageSlot scope="context-sidebar" locale={prefs.locale} loadingLabel={msg.lazyLoadingSidebar} fallbackVariant="sidebar" onDismiss={() => store.setRightSidebarOpen(false)}>

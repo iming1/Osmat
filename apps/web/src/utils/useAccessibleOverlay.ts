@@ -564,7 +564,11 @@ export function useOverlayPanelFocus({
   });
 
   useEffect(() => {
-    if (activeFocus) panelRef.current?.focus?.({ preventScroll: true });
+    const panel = panelRef.current;
+    if (!activeFocus || !panel) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && active !== panel && panel.contains(active as Node)) return;
+    panel.focus?.({ preventScroll: true });
   }, [activeFocus, tabKey, panelRef]);
 
   const panelProps = useMemo<OverlayPanelAriaProps>(
