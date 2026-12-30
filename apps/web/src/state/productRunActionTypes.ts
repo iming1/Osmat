@@ -7,7 +7,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
   ModelGenerationParams, ModelStrengthProfile, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
-  WireDocumentAttachment, WireImageAttachment,
+  WebSearchMode, WireDocumentAttachment, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
   ActiveStreamingRun, ComposerDocumentAttachment, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
@@ -38,13 +38,16 @@ export interface ProductRunActionsDeps {
   models: ModelDescriptor[];
   selectedWorkspacePath: string;
   selectedAgentId: string;
+  selectedAssistantId?: string;
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   harnessMode: HarnessMode;
   permissionPolicy?: PermissionPolicy | null;
+  webSearchMode?: WebSearchMode;
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
   generationParams?: ModelGenerationParams;
+  setDraftGenerationParams?: Dispatch<SetStateAction<ModelGenerationParams | undefined>>;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
   imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
   documentsByScopeRef?: MutableRefObject<Record<string, ComposerDocumentAttachment[]>>;
@@ -58,6 +61,7 @@ export interface ProductRunActionsDeps {
   submittingApprovalIdsRef?: MutableRefObject<Set<string>>;
   setActivePageState: Dispatch<SetStateAction<MainPageId>>;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
+  markSessionHistoryComplete?: (sessionId: string, entryCount: number) => void;
   setStreamingRun: Dispatch<SetStateAction<ActiveStreamingRun | null>>;
   setLastRunAborted: Dispatch<SetStateAction<boolean>>;
   setLastRunOutcome?: Dispatch<SetStateAction<LastRunOutcome | undefined>>;

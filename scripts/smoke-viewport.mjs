@@ -34,6 +34,8 @@ import {
   prepareSafeProfileDir,
   stopChildProcess,
 } from './smoke-cdp-harness.mjs';
+import { checkContextOverlayFocus, checkSidechatFocus } from './smoke-sidebar-focus.mjs';
+import { runLandscapeDrawerSmoke } from './smoke-landscape-drawer.mjs';
 
 const ROOT = process.cwd();
 const args = process.argv.slice(2);
@@ -42,45 +44,6 @@ const screenshotsDir = ssIdx >= 0 && args[ssIdx + 1] ? resolve(args[ssIdx + 1]) 
 if (screenshotsDir) mkdirSync(screenshotsDir, { recursive: true });
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function checkSidechatFocus(cdp, sessionId, mobile) {
-  const trigger = mobile ? '.session-actions > button' : '.header-action-pill[aria-controls="osmat-context-sidebar"]';
-  const key = async (key, windowsVirtualKeyCode) => {
-    for (const type of ['keyDown', 'keyUp']) {
-      const text = type === 'keyDown' && key === 'Enter' ? '\r' : '';
-      await cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode, text }, sessionId);
-    }
-  };
-  const waitFor = expression => cdp.eval(sessionId, `(async () => {
-    const until = performance.now() + 3000;
-    while (performance.now() < until) {
-      if (${expression}) return true;
-      await new Promise(requestAnimationFrame);
-    }
-    return false;
-  })()`);
-  for (const action of mobile ? ['escape', 'back'] : ['escape', 'back', 'outside']) {
-    await cdp.eval(sessionId, `document.querySelector('${trigger}').focus()`);
-    await key('Enter', 13);
-    if (mobile) {
-      const menuItem = `Array.from(document.querySelectorAll('.session-actions-menu button')).find(button => /侧聊|Sidechat/.test(button.textContent))`;
-      if (!await waitFor(menuItem)) return 'missing sidechat menu item';
-      await cdp.eval(sessionId, `${menuItem}.focus()`);
-      await key('Enter', 13);
-    }
-    if (!await waitFor(`document.activeElement?.id === 'osmat-context-sidebar'`)) {
-      return `${action}: focus did not enter drawer from ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 120)')}`;
-    }
-    const target = action === 'outside' ? '.remote-composer-card .is-model' : trigger;
-    if (action === 'outside') await cdp.eval(sessionId, `document.querySelector('${target}').focus()`);
-    if (action === 'back') await cdp.eval(sessionId, `document.querySelector('.ctx-sidebar-header button').focus()`);
-    if (action === 'back') await key('Enter', 13);
-    else await key('Escape', 27);
-    if (!await waitFor(`!document.getElementById('osmat-context-sidebar') && document.activeElement === document.querySelector('${target}')`)) {
-      return `${action}: focus lost to ${await cdp.eval(sessionId, 'document.activeElement.outerHTML.slice(0, 85)')}`;
-    }
-  }
-}
 
 async function runScenario(cdp, baseUrl, spec, failures) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
@@ -365,6 +328,15 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       }
       const item = sidebar.querySelector('.ah-tree-row-main');
       const more = sidebar.querySelector('.ah-tree-copy-btn');
+      if (item && !${spec.mobile}) {
+        item.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+        await new Promise(resolve => setTimeout(resolve, 390));
+        const preview = document.querySelector('.session-preview');
+        if (!preview?.textContent.includes(item.querySelector('.ah-tree-title').textContent)) issues.push('session preview missing');
+        item.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+        await new Promise(resolve => setTimeout(resolve, 210));
+        if (preview?.isConnected) issues.push('session preview stuck');
+      }
       more?.click();
       await new Promise(requestAnimationFrame);
       const menu = sidebar.querySelector('.session-menu-popover');
@@ -388,15 +360,18 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       else issues.push('seeded chat missing');
       return issues;
     })()`);
-    if (sidebarIssues.length > 0) {
-      failures.push(`[${spec.name}] Sidebar issues: ${sidebarIssues.join(', ')}`);
-    }
+    if (sidebarIssues.length) failures.push(`[${spec.name}] Sidebar issues: ${sidebarIssues.join(', ')}`);
     await delay(350);
 
     // Verify seeded assistant message has NO 3px clay left border in glass mode & text contrast is readable
     const chatAudit = await cdp.eval(sessionId, `(() => {
       const msg = document.querySelector('.remote-message.assistant');
-      if (!msg) return { found: false };
+      if (!msg) return { error: 'Seeded conversation failed to open (.remote-message.assistant not found)' };
+      const host = msg.closest('.remote-scroll-area');
+      const card = document.querySelector('.remote-composer-dock .remote-composer-card');
+      const edge = host?.getBoundingClientRect().bottom;
+      const box = card?.getBoundingClientRect();
+      if (!edge || !box || edge <= box.top || edge >= box.bottom) return { error: 'Timeline must end behind the composer, above its bottom edge' };
       const st = getComputedStyle(msg);
       const borderLeftW = parseFloat(st.borderLeftWidth || '0');
       const overflowX = document.documentElement.scrollWidth - window.innerWidth;
@@ -410,15 +385,13 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       const contrastOk = fgLum < 0 ? true : (isDark ? fgLum >= 0.65 : fgLum <= 0.35);
       return { found: true, borderLeftW, overflowX, paddingLeft: parseFloat(st.paddingLeft || '0'), fgLum: Number(fgLum.toFixed(2)), contrastOk };
     })()`);
-    if (!chatAudit.found) {
-      failures.push(`[${spec.name}] Seeded conversation failed to open (.remote-message.assistant not found)`);
+    if (chatAudit.error) {
+      failures.push(`[${spec.name}] ${chatAudit.error}`);
     } else {
       if (chatAudit.borderLeftW >= 2.5) {
         failures.push(`[${spec.name}] Assistant message regressed thick left border (${chatAudit.borderLeftW}px)`);
       }
-      if (chatAudit.overflowX > 1) {
-        failures.push(`[${spec.name}] Chat timeline horizontal overflow: +${chatAudit.overflowX}px`);
-      }
+      if (chatAudit.overflowX > 1) failures.push(`[${spec.name}] Chat timeline horizontal overflow: +${chatAudit.overflowX}px`);
       if (!chatAudit.contrastOk) {
         failures.push(`[${spec.name}] Assistant message ink luminance mismatch for theme=${audit.theme} (fgLum=${chatAudit.fgLum})`);
       }
@@ -472,11 +445,13 @@ async function runScenario(cdp, baseUrl, spec, failures) {
 
     const focusIssue = await checkSidechatFocus(cdp, sessionId, spec.mobile);
     if (focusIssue) failures.push(`[${spec.name}] Sidechat ${focusIssue}`);
+    const overlayIssue = await checkContextOverlayFocus(cdp, sessionId, spec.mobile);
+    if (overlayIssue) failures.push(`[${spec.name}] Context overlay ${overlayIssue}`);
     const effort = await cdp.eval(sessionId, `(async () => {
       const button = document.querySelector('.remote-composer-card .is-model');
       button.click();
       await new Promise(requestAnimationFrame);
-      const menu = document.querySelector('.ah-effort-bar');
+      const menu = document.querySelector('[data-composer-popover="model"]');
       if (!menu) return 'missing';
       await Promise.all(menu.getAnimations().map(animation => animation.finished));
       const trigger = button.getBoundingClientRect();
@@ -485,35 +460,37 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       const ideal = innerWidth <= 700 ? card.left + (card.width - bounds.width) / 2 : trigger.left;
       const left = Math.max(12, Math.min(ideal, innerWidth - 12 - bounds.width));
       const frame = () => new Promise(requestAnimationFrame);
-      const row = index => document.querySelector('.ah-model-list .composer-model-scroll button:nth-child(' + index + ')');
+      const row = index => document.querySelectorAll('.ah-model-list .composer-model-scroll button.composer-tier-option')[index - 1] ?? null;
       const slider = () => document.querySelector('.ah-effort-strip input');
-      if (!row(2) || !slider()) return 'missing model list or effort';
+      const field = menu.querySelector('.composer-ws-search');
+      if (!row(2) || !field || slider() || menu.querySelector('.ah-effort-picker')) return 'model picker mixed with effort';
+      if (getComputedStyle(field).outlineStyle !== 'none') return 'outlined model search';
       if (innerWidth <= 700 && document.activeElement.matches('textarea, input[type=search]')) return 'automatic keyboard';
-      const sliderBottom = slider().getBoundingClientRect().bottom;
+      if (innerWidth > 700 && !field.contains(document.activeElement)) return 'model search not focused';
       row(1).click();
       await frame();
-      if (row(1) || !slider() || Math.abs(sliderBottom - slider().getBoundingClientRect().bottom) > 1) return 'effort moved';
-      document.querySelector('.ah-effort-model').click();
+      if (document.querySelector('.ah-picker') || document.activeElement !== button) return 'adjustable selection did not close';
+      button.click();
       await frame();
       row(2).focus();
       row(2).click();
       await frame();
-      if (document.querySelector('.ah-effort-bar, .is-model-wrap .is-effort')) return 'fixed model left a stale effort';
+      if (document.querySelector('.ah-picker, .is-model-wrap .is-effort')) return 'fixed model left a stale effort';
       if (document.activeElement !== button) return 'fixed model selection lost focus';
       button.click();
       await frame();
       row(1).click();
       await frame();
-      if (!slider() || row(1)) return 'fixed to adjustable did not reveal the slider';
+      if (document.querySelector('.ah-picker')) return 'fixed to adjustable auto-opened effort';
       const effortButton = document.querySelector('.is-model-wrap .is-effort');
+      if (!effortButton) return 'missing effort trigger';
+      effortButton.click();
+      await frame();
+      if (!slider() || !slider().closest('[data-composer-popover="effort"]') || document.querySelector('.ah-model-list')) return 'effort did not open alone';
+      if (effortButton.getAttribute('aria-expanded') !== 'true' || button.getAttribute('aria-expanded') !== 'false') return 'wrong expanded trigger';
       effortButton.click();
       await frame();
       if (slider()) return 'effort did not close';
-      effortButton.click();
-      await frame();
-      if (!slider() || row(1)) return 'effort did not open directly';
-      effortButton.click();
-      await frame();
       return bounds.right <= innerWidth - 11 && Math.abs(bounds.left - left) < 1.5 &&
         button.innerText.trim() ? null : { left, actual: bounds.left, width: bounds.width };
     })()`);
@@ -534,7 +511,7 @@ async function runScenario(cdp, baseUrl, spec, failures) {
             const trigger = card.querySelector('.' + button);
             trigger.click();
             await settle();
-            const menu = document.querySelector(name === 'model' ? '.ah-effort-bar' : '[data-composer-popover="' + name + '"]');
+            const menu = document.querySelector('[data-composer-popover="' + name + '"]');
             if (!menu) { issues.push(name + ' missing'); break; }
             await Promise.all(menu.getAnimations().map(animation => animation.finished));
             const gap = () => trigger.getBoundingClientRect().top - menu.getBoundingClientRect().bottom;
@@ -763,6 +740,7 @@ async function main() {
     for (const spec of scenarios) {
       await runScenario(cdp, url, spec, failures);
     }
+    await runLandscapeDrawerSmoke(cdp, url, failures, server.productStore);
   } finally {
     if (cdp) cdp.close();
     await stopChildProcess(child);
