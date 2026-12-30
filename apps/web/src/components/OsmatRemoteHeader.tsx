@@ -4,7 +4,7 @@
  * eliminating mode errors between Local Osmat Chat and Remote AgentHub Workstations.
  * Author: Tanner
  */
-import { Suspense, lazy, memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { formatShortcutLabel } from '../constants/keyboardShortcuts';
 import { useI18n } from '../i18n/messages';
 import { useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
@@ -44,8 +44,6 @@ import { useRealElapsedLabel, useStabilizedStatusLabel } from './LiveTurnProgres
 import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
 import { SessionExportMenu } from './SessionExportMenu';
 import { SessionActionsMenu } from './SessionActionsMenu';
-
-const LazySidechat = lazy(() => import('./Sidechat').then((m) => ({ default: m.Sidechat })));
 
 export interface OsmatRemoteHeaderProps {
   store: OsmatProductStore;
@@ -111,16 +109,11 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
   const hasActiveChat = Boolean(activeSession || remoteSession);
   const chatKey = JSON.stringify([store.connectionMode, store.gatewayBaseUrl, agentHub?.endpointKey, store.settings?.agentHubAuthFingerprint,
     remoteSession?.runnerId, remoteSession?.hubSessionId, activeSession?.sessionId]);
-  const [sidechatKey, setSidechatKey] = useState<string | null>(null);
-  const [mountedSidechatKey, setMountedSidechatKey] = useState<string | null>(null);
+  const sidechatOpen = store.rightSidebarOpen && store.rightSidebarTab === 'sidechat';
+  const openSidechat = () => sidechatOpen ? store.setRightSidebarOpen(false) : store.openContextSidebar('sidechat');
   useEffect(() => {
-    setSidechatKey(null);
-    setMountedSidechatKey(null);
-  }, [chatKey]);
-  const openSidechat = () => {
-    setMountedSidechatKey(chatKey);
-    setSidechatKey(chatKey);
-  };
+    if (!hasActiveChat && sidechatOpen) store.setRightSidebarOpen(false);
+  }, [hasActiveChat, sidechatOpen, store.setRightSidebarOpen]);
   const sessionCheckpointCount = activeSession
     ? store.checkpoints.filter((c) => c.sessionId === activeSession.sessionId).length
     : 0;
@@ -445,7 +438,8 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
                 <span>{t.findInChat}</span>
               </button>
 
-              <button type="button" className="header-action-pill" onClick={openSidechat}>
+              <button type="button" className={`header-action-pill${sidechatOpen ? ' active' : ''}`}
+                aria-expanded={sidechatOpen} aria-controls="osmat-context-sidebar" onClick={openSidechat}>
                 <IconChat size={15} /><span>{isEn ? 'Sidechat' : '侧聊'}</span>
               </button>
               <SessionExportMenu variant="pill" onSelectAction={handleHeaderExport} />
@@ -494,18 +488,6 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           <DesktopWindowControls inTauriHost={inTauriHost} />
         </div>
       </header>
-      {hasActiveChat && mountedSidechatKey === chatKey ? (
-        <Suspense fallback={null}>
-          <LazySidechat
-            key={chatKey}
-            store={store}
-            remote={agentHub}
-            isEn={isEn}
-            open={sidechatKey === chatKey}
-            onClose={() => setSidechatKey(null)}
-          />
-        </Suspense>
-      ) : null}
 
       {showInAppBanner && isMobile && !store.drawerOpen && primaryNativeApproval ? (
         <div className="remote-mobile-attention-banner" role="region" aria-label={t.awaitingConfirm} inert={inert || undefined}>

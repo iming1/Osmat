@@ -3,11 +3,22 @@
  * Composes scoped `OsmatErrorBoundary` containment with localized `Suspense` loading fallbacks.
  * Author: Tanner
  */
-import { Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { MESSAGES, useI18n, type OsmatLocale } from '../i18n/messages';
 import { OsmatErrorBoundary, type ErrorBoundaryVariant } from './OsmatErrorBoundary';
 
 export type LazyFallbackVariant = ErrorBoundaryVariant;
+
+const LazySidechat = lazy(() => import('./Sidechat').then(module => ({ default: module.Sidechat })));
+
+export function LazySidechatSlot(props: ComponentProps<typeof LazySidechat>) {
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (props.host) setOpened(true);
+  }, [props.host]);
+  if (!props.host && !opened) return null;
+  return <Suspense fallback={null}><LazySidechat {...props} /></Suspense>;
+}
 
 export interface LazyStageSlotProps {
   scope: string;

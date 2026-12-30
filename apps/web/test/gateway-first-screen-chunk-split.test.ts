@@ -2,7 +2,6 @@
  * Behavioral regression tests for Web gateway first-screen chunk splitting
  * (`gateway-first-screen-chunk-split.test.ts`).
  * Covers:
- * 1. Lazy `Sidechat` gating in `OsmatRemoteHeader` (unmounted before first open, preserved on same-session close/reopen, reset on chat switch).
  * 2. Pure `remoteComposerDockState` quote handoff, active dock delegation, and tenant cache reset cleanup.
  * 3. Active-locale-only loading in `storeToastMessages.ts` (`ensureStoreToastMessages` + `getActiveStoreMessages`).
  * 4. Isolation of `packages/protocol` from `osmat-plugins` in `vite.config.ts` and built gateway `index-*.js`.
@@ -22,12 +21,10 @@ import {
   writeRemoteSessionQuotes,
 } from '../src/state/remoteComposerDockState';
 import { clearPlatformTenantCaches } from '../src/lib/platformCacheReset';
-import { OsmatRemoteHeader, type OsmatRemoteHeaderProps } from '../src/components/OsmatRemoteHeader';
+import { LazySidechatSlot } from '../src/components/LazyStageSlot';
 import { Sidechat } from '../src/components/Sidechat';
 import type { OsmatProductStore } from '../src/types/product';
 import viteConfig from '../vite.config';
-
-const HeaderInner = (OsmatRemoteHeader as unknown as { type: (p: OsmatRemoteHeaderProps) => ReactElement }).type;
 
 interface HookState {
   states: unknown[];
@@ -51,7 +48,7 @@ function createHookHarness(): HookState {
   };
 }
 
-function renderWithHooks<P>(component: (props: P) => ReactElement, harness: HookState, props: P): ReactElement {
+function renderWithHooks<Props, Output>(component: (props: Props) => Output, harness: HookState, props: Props): Output {
   const reactModule = require('react') as {
     __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: Record<string, unknown> | null };
   };
@@ -134,10 +131,6 @@ function unmountHookHarness(harness: HookState): void {
   harness.effectCleanups = [];
 }
 
-function renderHeaderWithHooks(harness: HookState, props: OsmatRemoteHeaderProps): ReactElement {
-  return renderWithHooks(HeaderInner, harness, props);
-}
-
 function findElements(node: ReactNode, predicate: (el: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>>[] {
   const results: ReactElement<Record<string, unknown>>[] = [];
   const walk = (cur: unknown) => {
@@ -154,9 +147,9 @@ function findElements(node: ReactNode, predicate: (el: ReactElement<Record<strin
   return results;
 }
 
-function makeHeaderProps(sessionId: string): OsmatRemoteHeaderProps {
+function makeSlotProps(sessionId: string, host: HTMLDivElement | null) {
   const store = {
-    connectionMode: 'platform-gateway',
+    connectionMode: 'server-hub',
     gatewayBaseUrl: 'https://gateway.example.test',
     activeSession: {
       sessionId,
@@ -166,53 +159,17 @@ function makeHeaderProps(sessionId: string): OsmatRemoteHeaderProps {
       entries: [],
       activeLeafId: null,
     },
-    checkpoints: [],
-    streamingRun: null,
-    drawerOpen: false,
-    sidebarCollapsed: false,
-    findInChatOpen: false,
-    rightSidebarOpen: false,
-    rightSidebarTab: 'files',
-    pendingApproval: null,
-    pendingApprovalsBySession: {},
     settings: { agentHubAuthFingerprint: 'fp-1' },
-    openWelcome: vi.fn(),
-    renameSession: vi.fn(),
-    selectSession: vi.fn(),
-    setDrawerOpen: vi.fn(),
-    toggleSidebarCollapsed: vi.fn(),
-    setFindInChatOpen: vi.fn(),
-    openContextSidebar: vi.fn(),
-    exportSession: vi.fn(),
-    exportSessionMarkdown: vi.fn(),
-    pushToast: vi.fn(),
   } as unknown as OsmatProductStore;
-
-  return {
-    store,
-    primaryStage: 'local',
-    onSwitchStage: vi.fn(),
-    onOpenRemoteSession: vi.fn(),
-    onManageRemote: vi.fn(),
-    isMobile: false,
-    inTauriHost: false,
-    themeMode: 'light',
-    onToggleQuickTheme: vi.fn(),
-  };
+  return { store, host, isEn: true };
 }
 
-describe('OsmatRemoteHeader lazy Sidechat gating', () => {
+describe('lazy Sidechat sidebar', () => {
+  const host = { nodeType: 1 } as HTMLDivElement;
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
-
-  function findSidechatButton(tree: ReactNode) {
-    return findElements(tree, (el) => {
-      if (el.type !== 'button' || typeof el.props.onClick !== 'function') return false;
-      const text = JSON.stringify(el.props.children ?? '');
-      return text.includes('侧聊') || text.includes('Sidechat');
-    })[0];
-  }
 
   function extractLazySidechatChild(tree: ReactNode): ReactElement<Record<string, unknown>> | null {
     const suspenseEl = findElements(tree, (el) => el.type === Suspense)[0];
@@ -221,48 +178,19 @@ describe('OsmatRemoteHeader lazy Sidechat gating', () => {
     return child ?? null;
   }
 
-  it('does not mount Sidechat Suspense boundary until first open, keeps it mounted on same-session close, and unmounts on chat switch', () => {
+  it('loads on first host attachment and keeps the lazy component while detached', () => {
     const harness = createHookHarness();
-    const propsA = makeHeaderProps('sess-a');
-
-    const treeInitial = renderHeaderWithHooks(harness, propsA);
-    expect(findElements(treeInitial, (el) => el.type === Suspense)).toHaveLength(0);
-
-    const sidechatBtn = findSidechatButton(treeInitial);
-    expect(sidechatBtn).toBeDefined();
-
-    // First open mounts LazySidechat with open=true.
-    (sidechatBtn!.props.onClick as () => void)();
-    const treeOpen = renderHeaderWithHooks(harness, propsA);
-    const lazyOpen = extractLazySidechatChild(treeOpen);
-    expect(lazyOpen).not.toBeNull();
-    expect(lazyOpen!.props.open).toBe(true);
-    const keyA = lazyOpen!.key;
-
-    // Closing within the same session keeps LazySidechat mounted with open=false and the same key.
-    (lazyOpen!.props.onClose as () => void)();
-    const treeClosedSameSession = renderHeaderWithHooks(harness, propsA);
-    const lazyClosed = extractLazySidechatChild(treeClosedSameSession);
-    expect(lazyClosed).not.toBeNull();
-    expect(lazyClosed!.key).toBe(keyA);
-    expect(lazyClosed!.props.open).toBe(false);
-
-    // Reopening within the same session flips open back to true on the same mounted instance.
-    const reopenBtn = findSidechatButton(treeClosedSameSession);
-    (reopenBtn!.props.onClick as () => void)();
-    const treeReopened = renderHeaderWithHooks(harness, propsA);
-    const lazyReopened = extractLazySidechatChild(treeReopened);
-    expect(lazyReopened).not.toBeNull();
-    expect(lazyReopened!.key).toBe(keyA);
-    expect(lazyReopened!.props.open).toBe(true);
-
-    // Switching to another session unmounts Sidechat and does not mount it until opened there.
-    const treeSwitchedB = renderHeaderWithHooks(harness, makeHeaderProps('sess-b'));
-    expect(findElements(treeSwitchedB, (el) => el.type === Suspense)).toHaveLength(0);
-
-    // Returning to sess-a does not auto-mount stale Sidechat until explicitly opened again.
-    const treeReturnedA = renderHeaderWithHooks(harness, propsA);
-    expect(findElements(treeReturnedA, (el) => el.type === Suspense)).toHaveLength(0);
+    const render = (target: HTMLDivElement | null) =>
+      extractLazySidechatChild(renderWithHooks(LazySidechatSlot, harness, makeSlotProps('sess-a', target)));
+    expect(render(null)).toBeNull();
+    const opened = render(host)!;
+    expect(opened.props.host).toBe(host);
+    const closed = render(null)!;
+    expect(closed.type).toBe(opened.type);
+    expect(closed.props.host).toBeNull();
+    expect(render(host)!.type).toBe(opened.type);
+    const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    expect(app).toMatch(/<LazySidechatSlot\b[^>]*key=\{JSON\.stringify\(\[activeKey,[^\]]*agentHub\.endpointKey/);
   });
 
   it('preserves Sidechat draft and history across same-session close/reopen and resets on session switch', async () => {
@@ -273,45 +201,22 @@ describe('OsmatRemoteHeader lazy Sidechat gating', () => {
       }),
     );
 
-    const headerHarness = createHookHarness();
-    let mountedKey: string | null = null;
-    let sidechatHarness: HookState | null = null;
-
-    const reconcileSidechat = (headerTree: ReactNode): ReactElement | null => {
-      const lazyChild = extractLazySidechatChild(headerTree);
-      if (!lazyChild) {
-        if (sidechatHarness) unmountHookHarness(sidechatHarness);
-        mountedKey = null;
-        sidechatHarness = null;
-        return null;
-      }
-      const nextKey = String(lazyChild.key ?? '');
-      if (!sidechatHarness || mountedKey !== nextKey) {
-        if (sidechatHarness) unmountHookHarness(sidechatHarness);
-        mountedKey = nextKey;
-        sidechatHarness = createHookHarness();
-      }
-      return renderWithHooks(Sidechat, sidechatHarness, lazyChild.props as Parameters<typeof Sidechat>[0]);
+    let sidechatHarness = createHookHarness();
+    const render = (sessionId: string, target: HTMLDivElement | null) => {
+      const portal = renderWithHooks(Sidechat, sidechatHarness, makeSlotProps(sessionId, target));
+      return portal?.children ?? null;
     };
-
-    const propsA = makeHeaderProps('sess-a');
-    let headerTree = renderHeaderWithHooks(headerHarness, propsA);
-    expect(reconcileSidechat(headerTree)).toBeNull();
-
-    // Open Sidechat in sess-a.
-    (findSidechatButton(headerTree)!.props.onClick as () => void)();
-    headerTree = renderHeaderWithHooks(headerHarness, propsA);
-    let sidechatTree = reconcileSidechat(headerTree)!;
+    let sidechatTree = render('sess-a', host)!;
     expect(sidechatTree).not.toBeNull();
 
     // Type a question and submit to populate history.
     const textarea1 = findElements(sidechatTree, (el) => el.type === 'textarea')[0]!;
     (textarea1.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'First side question' } });
-    sidechatTree = reconcileSidechat(headerTree)!;
+    sidechatTree = render('sess-a', host)!;
     const form = findElements(sidechatTree, (el) => el.type === 'form')[0]!;
     (form.props.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault: () => {} });
     await vi.waitFor(() => {
-      sidechatTree = reconcileSidechat(headerTree)!;
+      sidechatTree = render('sess-a', host)!;
       const questions = findElements(sidechatTree, (el) => el.type === 'p' && el.props.className === 'sidechat-question');
       expect(questions).toHaveLength(1);
       expect(questions[0]!.props.children).toBe('First side question');
@@ -322,33 +227,23 @@ describe('OsmatRemoteHeader lazy Sidechat gating', () => {
     // Type an unsent draft.
     const textarea2 = findElements(sidechatTree, (el) => el.type === 'textarea')[0]!;
     (textarea2.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'Unsent follow-up draft' } });
-    sidechatTree = reconcileSidechat(headerTree)!;
+    sidechatTree = render('sess-a', host)!;
     expect(findElements(sidechatTree, (el) => el.type === 'textarea')[0]!.props.value).toBe('Unsent follow-up draft');
 
     // Close Sidechat in sess-a.
-    (extractLazySidechatChild(headerTree)!.props.onClose as () => void)();
-    headerTree = renderHeaderWithHooks(headerHarness, propsA);
-    expect(extractLazySidechatChild(headerTree)!.props.open).toBe(false);
-    reconcileSidechat(headerTree);
+    expect(render('sess-a', null)).toBeNull();
 
     // Reopen Sidechat in sess-a: history and unsent draft must both survive.
-    (findSidechatButton(headerTree)!.props.onClick as () => void)();
-    headerTree = renderHeaderWithHooks(headerHarness, propsA);
-    expect(extractLazySidechatChild(headerTree)!.props.open).toBe(true);
-    sidechatTree = reconcileSidechat(headerTree)!;
+    sidechatTree = render('sess-a', host)!;
     expect(findElements(sidechatTree, (el) => el.type === 'textarea')[0]!.props.value).toBe('Unsent follow-up draft');
     expect(findElements(sidechatTree, (el) => el.type === 'p' && el.props.className === 'sidechat-question')[0]!.props.children)
       .toBe('First side question');
     expect(findElements(sidechatTree, (el) => el.props.content === 'Sidechat reply for A')).toHaveLength(1);
 
     // Switch to sess-b: Sidechat unmounts; opening in sess-b starts with clean state.
-    const propsB = makeHeaderProps('sess-b');
-    headerTree = renderHeaderWithHooks(headerHarness, propsB);
-    expect(reconcileSidechat(headerTree)).toBeNull();
-
-    (findSidechatButton(headerTree)!.props.onClick as () => void)();
-    headerTree = renderHeaderWithHooks(headerHarness, propsB);
-    sidechatTree = reconcileSidechat(headerTree)!;
+    unmountHookHarness(sidechatHarness);
+    sidechatHarness = createHookHarness();
+    sidechatTree = render('sess-b', host)!;
     expect(findElements(sidechatTree, (el) => el.type === 'textarea')[0]!.props.value).toBe('');
     expect(findElements(sidechatTree, (el) => el.type === 'p' && el.props.className === 'sidechat-question')).toHaveLength(0);
     expect(findElements(sidechatTree, (el) => el.props.className === 'sidechat-empty')).toHaveLength(1);
