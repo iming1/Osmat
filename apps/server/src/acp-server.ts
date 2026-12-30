@@ -690,7 +690,7 @@ export class OsmatAcpServer {
         session.cancelled ||
         abort.signal.aborted ||
         (this.cancelGenerations.get(session.sessionId) ?? 0) !== expectedCancelGen;
-      settleCompletedAcpTurn({
+      const persistedTurn = settleCompletedAcpTurn({
         session,
         store: this.sessionStore,
         snap: preTurnSnap,
@@ -706,15 +706,17 @@ export class OsmatAcpServer {
         return out;
       }
 
-      if (loopRes.turnsExecuted > 0) {
-        pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
-      } else {
-        const compactionUsage = buildAcpCompactionUsageUpdatePayload(
-          loopRes.entries.slice(preTurnSnap.priorEntryCount),
-          model.contextWindow,
-        );
-        if (compactionUsage) {
-          pushUpdate('usage_update', compactionUsage);
+      if (!wasCancelled || persistedTurn) {
+        if (loopRes.turnsExecuted > 0) {
+          pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
+        } else {
+          const compactionUsage = buildAcpCompactionUsageUpdatePayload(
+            loopRes.entries.slice(preTurnSnap.priorEntryCount),
+            model.contextWindow,
+          );
+          if (compactionUsage) {
+            pushUpdate('usage_update', compactionUsage);
+          }
         }
       }
 

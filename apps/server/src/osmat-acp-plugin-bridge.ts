@@ -21,6 +21,7 @@ import {
   buildAcpBridgeHubDiscoverySnippet,
   buildAcpBridgePromptSnippet,
 } from './acp-session-helpers.js';
+import { buildAcpBridgeLiveBufferSnippet } from './osmat-acp-bridge-live-buffer.js';
 import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
 
@@ -189,6 +190,10 @@ ${buildAcpBridgeRedactionSnippet()}
 
 ${buildAcpBridgeHistoryFilterSnippet()}
 
+${buildAcpBridgeLiveBufferSnippet()}
+
+const liveBuffer = createAcpBridgeLiveBuffer();
+
 ${buildAcpBridgeSessionFetchSnippet()}
 
 ${buildAcpBridgeStreamHelpersSnippet()}
@@ -346,7 +351,7 @@ async function handleRequest(req) {
     const fetched = await fetchHubActiveSession(sid, 3500);
     if (!fetched.ok) { sendErr(id, fetched.code, fetched.message); return; }
     const entries = Array.isArray(fetched.session.entries) ? fetched.session.entries : [];
-    const items = projectEntriesToAcpHistory(entries);
+    const items = liveBuffer.mergeHistory(sid, projectEntriesToAcpHistory(entries));
     sendRes(id, { sessionId: addPrefix(sid), items });
     return;
   }
@@ -376,7 +381,7 @@ async function handleRequest(req) {
     if (!fetched.ok) { sendErr(id, fetched.code, fetched.message); return; }
     const s = fetched.session;
     const entries = Array.isArray(s.entries) ? s.entries : [];
-    const items = projectEntriesToAcpHistory(entries);
+    const items = liveBuffer.mergeHistory(sid, projectEntriesToAcpHistory(entries));
     const modelVal = typeof s.modelId === 'string' ? s.modelId : '';
     sendRes(id, {
       sessionId: addPrefix(sid),
@@ -492,12 +497,20 @@ async function handleRequest(req) {
         let payload = null;
         try { payload = JSON.parse(line.slice(5).trim()); } catch { return; }
         const evType = evName || String(payload?.type || '');
-        if (evType === 'text_delta' || evType === 'delta') {
+        if (evType === 'turn_start') {
+          liveBuffer.startTurn(sid, runState, payload?.assistantEntryId);
+        } else if (evType === 'text_delta' || evType === 'delta') {
           const text = typeof payload?.delta === 'string' ? payload.delta : typeof payload?.text === 'string' ? payload.text : '';
-          if (text) pushUpdate('agent_message_chunk', { content: { type: 'text', text } });
+          if (text) {
+            liveBuffer.appendText(sid, runState, text);
+            pushUpdate('agent_message_chunk', { content: { type: 'text', text } });
+          }
         } else if (evType === 'thinking_delta' || evType === 'thinking') {
           const text = typeof payload?.delta === 'string' ? payload.delta : typeof payload?.text === 'string' ? payload.text : '';
-          if (text) pushUpdate('agent_thought_chunk', { content: { type: 'text', text } });
+          if (text) {
+            liveBuffer.appendThinking(sid, runState, text);
+            pushUpdate('agent_thought_chunk', { content: { type: 'text', text } });
+          }
         } else if (evType === 'tool_start') {
           toolTracker.onToolStart(payload);
         } else if (evType === 'tool_output_delta') {
@@ -535,10 +548,12 @@ async function handleRequest(req) {
             }
           }
         } else if (evType === 'run_done') {
+          liveBuffer.clear(sid, runState);
           const usagePayload = buildBridgeUsageUpdatePayload(payload);
           if (usagePayload) pushUpdate('usage_update', usagePayload);
           runDone = true;
         } else if (evType === 'run_error') {
+          liveBuffer.clear(sid, runState);
           if (payload?.aborted === true) {
             abortedExternally = true;
             runState.cancelled = true;
@@ -604,6 +619,7 @@ async function handleRequest(req) {
         sendErr(id, -32000, msg);
       }
     } finally {
+      liveBuffer.clear(sid, runState);
       if (runState.headerAbortTimer) { clearTimeout(runState.headerAbortTimer); runState.headerAbortTimer = null; }
       if (activeRuns.get(sid) === runState) activeRuns.delete(sid);
     }
