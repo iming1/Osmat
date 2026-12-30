@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 优化 Hub SQLite 中文与带符号会话搜索性能：schema 升级至 v14（事务内自动重建），`session_fts` 改为无内容表（`content='', contentless_delete=1, detail=none`）并引入轻量 `session_fts_map` 行号映射表，中文改用重叠双字分词与单字前缀检索避免位置短语交集与 `session_fts_content` 预读取；无非 ASCII 大小写字母的 `fts-like`/`like` 检索改用 SQLite 原生 `lower()` 并在安全场景下先做原始 `payload_json LIKE` 预筛（保留 `\u` 与 JSON 转义字符回退），同时保持单字中文、标点、Emoji、异常 JSON 与孤立行号回退契约。
+- 优化 Hub SQLite 中文与带符号会话搜索性能：schema 升级至 v14（事务内自动重建），`session_fts` 改为无内容表（`content='', contentless_delete=1, detail=none`）并引入轻量 `session_fts_map` 行号映射表，中文改用重叠双字分词与单字前缀检索避免位置短语交集与 `session_fts_content` 预读取；连续中英/混合脚本词（如 `AI助手`、`UI设计`）自动走 `fts-like` 精确子串校验以保持相邻语义，无非 ASCII 大小写字母的 `fts-like`/`like` 检索改用 SQLite 原生 `lower()` 并在安全场景下先做原始 `payload_json LIKE` 预筛（保留 `\u` 与 JSON 转义字符回退），同时保持单字中文、标点、Emoji、异常 JSON 与孤立行号回退契约。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。

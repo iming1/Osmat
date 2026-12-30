@@ -302,8 +302,9 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(engine.searchSessions('数据库 迁移', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed', 'sess_exact_older']);
     expect(engine.searchSessions('数据库 - 迁移', 10)).toEqual([]);
 
-    // Mixed CJK+ASCII matches both adjacent and space-separated variants
-    expect(engine.searchSessions('SQLite数据库', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed', 'sess_exact_older']);
+    // Contiguous mixed CJK+ASCII verifies exact adjacency via fts-like; space-separated mixed terms stay on pure FTS
+    expect(engine.searchSessions('SQLite数据库', 10).map((h) => h.sessionId)).toEqual(['sess_exact_older']);
+    expect(engine.searchSessions('SQLite 数据库', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed', 'sess_exact_older']);
 
     // File paths verify exact punctuation via FTS5 pre-filter + LIKE without full LIKE fallback
     expect(engine.searchSessions('product-sqlite.ts', 10).map((h) => h.sessionId)).toEqual(['sess_exact_older']);

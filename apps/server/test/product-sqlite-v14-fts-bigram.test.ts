@@ -12,6 +12,7 @@ import { ProductSqliteEngine, tryLoadNodeSqlite } from '../src/product-sqlite.js
 import {
   buildFtsLikePrefilterQuery,
   buildFtsMatchQuery,
+  buildSessionSearchPlan,
   hasJsonEscapedChars,
   hasNonAsciiCasedChars,
   tokenizeForFts,
@@ -257,5 +258,92 @@ describe('SQLite v14 contentless bigram FTS5 & fast LIKE filtering', () => {
       snippet: '孤立回退标题',
     });
     expect(orphanHits[0]!.entryId).toBeUndefined();
+  });
+
+  it('routes contiguous mixed-script queries through fts-like exact verification and rejects reversed or separated false positives', async () => {
+    expect(buildSessionSearchPlan('AI助手', true)).toEqual({
+      mode: 'fts-like',
+      ftsQuery: '"助手"',
+      likePattern: '%ai助手%',
+    });
+    expect(buildSessionSearchPlan('UI设计', true)).toEqual({
+      mode: 'fts-like',
+      ftsQuery: '"设计"',
+      likePattern: '%ui设计%',
+    });
+    expect(buildSessionSearchPlan('助手AI', true)).toEqual({
+      mode: 'fts-like',
+      ftsQuery: '"ai"* "助手"',
+      likePattern: '%助手ai%',
+    });
+    expect(buildSessionSearchPlan('SQLite数据库', true)).toEqual({
+      mode: 'fts-like',
+      ftsQuery: '"数据" "据库"',
+      likePattern: '%sqlite数据库%',
+    });
+    expect(buildSessionSearchPlan('2个', true)).toEqual({
+      mode: 'fts-like',
+      ftsQuery: '"个"*',
+      likePattern: '%2个%',
+    });
+    expect(buildSessionSearchPlan('AI㐀', true)).toEqual({
+      mode: 'like',
+      ftsQuery: '',
+      likePattern: '%ai㐀%',
+    });
+    // Space-separated mixed queries stay on fast pure FTS
+    expect(buildSessionSearchPlan('AI 助手', true)).toEqual({
+      mode: 'fts',
+      ftsQuery: '"AI" "助手"',
+      likePattern: '%ai 助手%',
+    });
+    expect(buildSessionSearchPlan('turn 数据库', true)).toEqual({
+      mode: 'fts',
+      ftsQuery: '"turn" "数据" "据库"',
+      likePattern: '%turn 数据库%',
+    });
+
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-v14-mixed-script-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const engine = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    cleanups.push(async () => { engine.close(); });
+
+    engine.scheduleCreateSession(makeSession('s_ai_exact_entry', '常规对话', '2026-12-28T00:00:01Z', [
+      { id: 'e_ai_1', content: '启用 AI助手 完成自动排障与 UI设计 评审' },
+    ]));
+    engine.scheduleCreateSession(makeSession('s_ai_exact_title', 'AI助手 工作流', '2026-12-28T00:00:02Z', [
+      { id: 'e_ai_2', content: '普通正文内容' },
+    ]));
+    engine.scheduleCreateSession(makeSession('s_ai_reversed', '反向词序测试', '2026-12-28T00:00:03Z', [
+      { id: 'e_ai_3', content: '助手 其他内容 AI 以及 设计 其他内容 UI' },
+    ]));
+    engine.scheduleCreateSession(makeSession('s_ai_separated', '分离词序测试', '2026-12-28T00:00:04Z', [
+      { id: 'e_ai_4', content: 'AI 其他内容 助手 以及 UI 其他内容 设计' },
+    ]));
+    engine.scheduleCreateSession(makeSession('s_ai_suffix', '后缀混合测试', '2026-12-28T00:00:05Z', [
+      { id: 'e_ai_5', content: '我的助手AIBot 支持 2个 并发任务与 ÜBER助手 模式' },
+    ]));
+    engine.scheduleCreateSession(makeSession('s_unicode_reversed', 'Unicode 反向测试', '2026-12-28T00:00:06Z', [
+      { id: 'e_ai_6', content: '助手 其他内容 ÜBER' },
+    ]));
+    engine.flushSync();
+
+    // Positive contiguous matches (entry + title + case-insensitive) and strict rejection of reversed/separated texts
+    expect(engine.searchSessions('AI助手', 10).map((h) => h.sessionId)).toEqual(['s_ai_exact_title', 's_ai_exact_entry']);
+    expect(engine.searchSessions('ai助手', 10).map((h) => h.sessionId)).toEqual(['s_ai_exact_title', 's_ai_exact_entry']);
+    expect(engine.searchSessions('UI设计', 10).map((h) => h.sessionId)).toEqual(['s_ai_exact_entry']);
+    expect(engine.searchSessions('助手AI', 10).map((h) => h.sessionId)).toEqual(['s_ai_suffix']);
+    expect(engine.searchSessions('2个', 10).map((h) => h.sessionId)).toEqual(['s_ai_suffix']);
+    expect(engine.searchSessions('über助手', 10).map((h) => h.sessionId)).toEqual(['s_ai_suffix']);
+
+    // Space-separated mixed query still performs multi-term FTS AND across contiguous, separated, and reversed texts
+    expect(engine.searchSessions('AI 助手', 10).map((h) => h.sessionId)).toEqual([
+      's_ai_separated',
+      's_ai_reversed',
+      's_ai_exact_title',
+      's_ai_exact_entry',
+    ]);
   });
 });

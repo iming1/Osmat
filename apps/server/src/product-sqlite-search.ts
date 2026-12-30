@@ -133,6 +133,8 @@ export function buildSearchSessionsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const CJK_RUN_RE = /[\u3400-\u9fff\uf900-\ufaff]+/g;
 const FTS_QUERY_TOKEN_RE = /([\u3400-\u9fff\uf900-\ufaff]+)|((?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])+)/gu;
+const CONTIGUOUS_MIXED_CJK_RE =
+  /[\u3400-\u9fff\uf900-\ufaff](?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])|(?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])[\u3400-\u9fff\uf900-\ufaff]/u;
 const JSON_ESCAPED_CHAR_RE = /["\\\x00-\x1f]/;
 
 export function hasNonAsciiCasedChars(raw: string): boolean {
@@ -196,7 +198,9 @@ export function escapeLikePattern(raw: string): string {
 
 export function requiresLikeFallback(raw: string): boolean {
   if (!/[\p{L}\p{N}]/u.test(raw)) return true;
-  return /[^\p{L}\p{N}\p{M}\s]/u.test(raw);
+  if (/[^\p{L}\p{N}\p{M}\s]/u.test(raw)) return true;
+  // detail=none FTS5 cannot express cross-script phrase adjacency; route contiguous mixed-script words (e.g. AI助手, UI设计) through fts-like exact verification
+  return CONTIGUOUS_MIXED_CJK_RE.test(raw);
 }
 
 const GUARANTEED_FTS_BOUNDARY_RE = /^[\x01-\x2f\x3a-\x40\x5b-\x60\x7b-\x7f\u3400-\u9fff\uf900-\ufaff]$/;
