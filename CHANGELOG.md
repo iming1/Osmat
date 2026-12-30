@@ -66,6 +66,7 @@
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
 - 本机及工作站的进度圈按当前回合的实际操作显示检索、读取、修改、Git、构建、测试、回复等状态。工具输出不再替换原命令，后台任务不抢占前台图标。
 - 侧栏移除常驻的分组加号与批量入口。长按会话或按 `Shift+Space` 进入多选，松手不会误点归档。会话菜单按可用空间上下展开并可滚动，置顶项排在分组前；工作站会话的置顶按连接、账号和工作站在本机保存。
+- 修复远程桌面画布（`RemoteDesktopCanvasSurface`）在拖拽中途意外丢失指针捕获（`lostpointercapture`）后未释放已按鼠标键、导致后续左键点击被吞的问题：在 `<canvas>` 绑定 `onLostPointerCapture`，忽略 `touch` 事件并按 `activePointerIdRef` 校验，仅在活跃指针仍有按住按键时调用 `releaseAllInputs()`（无按住按键时仅清空 `activePointerIdRef`），确保正常抬键、取消与指针交接不产生重复 `mouseup`，并补充行为回归测试。
 - 优化远端会话缓存字节统计：追加时核对整个旧前缀的事件引用，只估算新增内容，不重读旧消息体。即使首尾不变，中间事件替换、截断或快照压缩也会重新估算，保证 12 MiB 淘汰预算按实际内容计算。
 - 同步 Windows Gate-4 安全策略清单并加固未知进程身份 fail-closed 拦截：在 `@osmat/protocol` 新增 `Gate4_UnverifiedProcessIdentity` 阶段标识，将 `packages/mobile-bridge/src/windows-guard.ts` 与 Rust `win-driver`（`safety_gate_policy.rs`）统一至同一 24 项凭据库/安全界面黑名单（补齐 `lsass.exe` 与 11 项 Rust 独有条目）和 5 项 SelfSet 二进制清单（补齐 `osmat.exe`、`osmat-runner.exe`、`agenthub-runner.exe`），移除 `/v1/desktop/evaluate` 对空 `targetExe` 的 `chrome.exe` 默认回退，并新增 TS/Rust 策略一致性 Vitest 门禁与路由回归测试。
 - 修复远端增量折叠在收到 `host_lost` 事件时未重算回合失败态导致残留 `retrying: true` 的问题，并共享 `toCoreCandidate` 保留发现会话的 `provider`、`model` 与 `totalTokens`（同时纳入 `resolveIncrementalContextUsage` 缓存键），确保增量与回退路径的上下文用量与 `@xiaoran7/agenthub-remote-core` 一致。
