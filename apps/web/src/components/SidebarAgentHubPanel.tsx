@@ -39,6 +39,9 @@ import {
   type SidebarArchiveDeps,
 } from '../state/sidebarArchiveController';
 import { useSidebarBatchState } from '../state/useSidebarBatchState';
+import { useRemoteSessionPins } from '../state/useRemoteSessionPins';
+import { useStreamingReply } from '../state/ephemeralStores';
+import { registerOverlayBackHandler } from '../utils/overlayBackStack';
 import {
   openSidebarConversation,
   type SidebarOpenSessionDeps,
@@ -86,9 +89,11 @@ export interface SidebarAgentHubPanelProps {
   onSearch?: (open: boolean) => void;
   openContextSidebar?: OsmatProductStore['openContextSidebar'];
   isMobile?: boolean;
+  hidden?: boolean;
   onOpenLocalSession?: (sessionId: string) => void;
   onOpenLocalSessionEntry?: (sessionId: string, entryId?: string, query?: string) => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onOpenAuthSettings?: () => void;
   onForkSession?: (sessionId: string) => void;
 }
 
@@ -100,9 +105,11 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   onSearch,
   openContextSidebar = store?.openContextSidebar,
   isMobile = false,
+  hidden = false,
   onOpenLocalSession,
   onOpenLocalSessionEntry,
   onOpenRemoteSession,
+  onOpenAuthSettings,
   onForkSession,
 }: SidebarAgentHubPanelProps) {
   const { locale, t } = useI18n();
@@ -117,15 +124,15 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   );
   const [selectedRunnerId, setSelectedRunnerId] = useState('all');
   const [selectedAgentId, setSelectedAgentId] = useState<string>('all');
-  const searchQuery = product.sessionSearchQuery;
-  const setSearchQuery = product.setSessionSearchQuery;
+  const { sessionSearchQuery: searchQuery, setSessionSearchQuery: setSearchQuery } = product;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [expandClicks, setExpandClicks] = useState<number>(0);
   const resetListSelection = () => {
     setVisibleCount(PAGE_SIZE);
     setExpandClicks(0);
-    setBatchSelectedKeys(new Set());
+    setBatchSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    if (treeRef.current) treeRef.current.scrollTop = 0;
   };
   const searchInputRef = useRef<HTMLButtonElement>(null);
   const showArchived = product.sessionFilter === 'archived';
@@ -140,6 +147,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const [expandedOverrides, setExpandedOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 
   const archiveStore = useArchivedRemoteSessions();
+  const { isPinned, togglePin } = useRemoteSessionPins(product.pushToast, isEn);
+  const replying = useStreamingReply(product.streamingSessionId);
+  const localActivity = product.streamingActivity ?? (replying ? 'reply' : undefined);
   const sessionGroups = product.sessionGroups ?? [];
   const groupCtl = useSidebarSessionGroups({
     groups: sessionGroups,
@@ -151,6 +161,13 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   });
   const undoStackRef = useRef<ArchiveUndoEntry[]>([]);
   const lastLocalRunnerIdRef = useRef<string | undefined>(undefined);
+  const treeRef = useRef<HTMLElement | null>(null);
+  const prevSearchQueryRef = useRef(searchQuery);
+  useEffect(() => {
+    if (prevSearchQueryRef.current === searchQuery) return;
+    prevSearchQueryRef.current = searchQuery;
+    resetListSelection();
+  }, [searchQuery]);
   useEffect(() => {
     undoStackRef.current.length = 0;
     lastLocalRunnerIdRef.current = undefined;
@@ -187,7 +204,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   useEffect(() => {
     if (localRunner?.id) lastLocalRunnerIdRef.current = localRunner.id;
   }, [localRunner?.id, archiveStore.scope, hub.endpointKey, product.gatewayBaseUrl]);
-  const treeRef = useRef<HTMLElement | null>(null);
   const nativeApprovalCounts = useMemo(
     () => countNativeApprovalsBySession(getNativeApprovalsList(product)),
     [product.pendingApprovals, product.pendingApproval],
@@ -247,9 +263,10 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   }, [warmRemoteSession, cancelWarm]);
   const isRemoteArchived = archiveStore.isArchived;
   const partitioned = useMemo(
-    () => partitionConversationsByTab(conversations, isRemoteArchived),
-    [conversations, isRemoteArchived],
+    () => partitionConversationsByTab(conversations, isRemoteArchived, isPinned),
+    [conversations, isRemoteArchived, isPinned],
   );
+  const pinned = useMemo(() => new Set(partitioned.pinned), [partitioned]);
   const tabPool = showArchived ? partitioned.archived : showPinned ? partitioned.pinned : partitioned.active;
   const model = useMemo(
     () => filterConversations(tabPool, device, selectedAgentId, deferredSearchQuery, isEn),
@@ -258,6 +275,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const groupedModel = useMemo(
     () => buildGroupedSidebarEntries({
       items: model.items,
+      pinned,
       groups: sessionGroups,
       collapsedGroupIds: groupCtl.collapsedIds,
       getRemoteGroupId: groupCtl.remoteGroups.getGroupId,
@@ -266,7 +284,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
       showArchived,
       isEn,
     }),
-    [model.items, sessionGroups, groupCtl.collapsedIds, groupCtl.remoteGroups.getGroupId, batchMode, deferredSearchQuery, showArchived, isEn],
+    [model.items, pinned, sessionGroups, groupCtl.collapsedIds, groupCtl.remoteGroups.getGroupId, batchMode, deferredSearchQuery, showArchived, isEn],
   );
   const displayedPool = groupedModel.entries;
   const activeFiltered = useMemo(
@@ -276,8 +294,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [showArchived, showPinned, model.items, partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn],
   );
   const hasPinnedItems = useMemo(
-    () => activeFiltered.some((item) => item.kind === 'local' && item.session.pinned),
-    [activeFiltered],
+    () => activeFiltered.some((item) => pinned.has(item)),
+    [activeFiltered, pinned],
   );
   const visibleItems = useMemo(() => displayedPool.slice(0, visibleCount), [displayedPool, visibleCount]);
   const visibleBatchConversations = useMemo(
@@ -361,6 +379,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
 
   const {
     batchDeleting,
+    batchPressGuard,
+    resetBatchState,
     selection: batchSelection,
     toggleBatchMode,
     toggleBatchKey,
@@ -378,6 +398,14 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     archiveControllerRef,
     scopeResetKey: `${archiveStore.scope}|${hub.endpointKey ?? ''}|${product.gatewayBaseUrl}`,
   });
+  useEffect(() => {
+    if (!batchMode) return;
+    if (hidden) {
+      if (!batchDeleting) resetBatchState();
+      return;
+    }
+    return registerOverlayBackHandler(() => toggleBatchMode());
+  }, [batchMode, batchDeleting, hidden, resetBatchState, toggleBatchMode]);
 
   const openDeps: SidebarOpenSessionDeps = {
     batchMode,
@@ -515,7 +543,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const showDeviceTagOnRow = device === 'all' && deviceCount > 1;
 
   return (
-    <div className="ah-sb-panel">
+    <div className="ah-sb-panel" {...batchPressGuard}>
       {/* 1. Full-Width Symmetrical Filter Controls */}
       <div className="ah-sb-controls">
         {deviceCount > 1 || device !== 'all' ? (
@@ -583,28 +611,14 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           ) : null}
         </div>
 
-        {/* Archive Filter, New Folder & Batch Bar */}
         {SidebarTabActionBar({
           isEn, activeTab: activeArchiveTab, activeCount: activeFiltered.length,
-          hasPinnedItems, showPinned, showArchived,
-          batchMode, batchDeleting, canBatch: model.items.length > 0,
+          hasPinnedItems, showPinned,
+          batchMode, batchDeleting, selectedCount: batchSelection.selectedCount,
           filterAllLabel: t.filterAll, filterPinnedLabel: t.filterPinned, filterArchivedLabel: t.filterArchived,
           onSelectTab: selectArchiveTab,
-          onCreateGroup: () => { triggerTactileFeedback('tick'); groupCtl.openCreateDialog(); },
-          onToggleBatchMode: toggleBatchMode,
+          onFinishBatch: () => toggleBatchMode(),
         })}
-
-        {batchMode ? (
-          <SidebarBatchBar
-            isEn={isEn} showArchived={showArchived} visibleCount={visibleBatchConversations.length}
-            selectedCount={batchSelection.selectedCount} localSelectedCount={batchSelection.localSelectedCount}
-            remoteSelectedCount={batchSelection.remoteSelectedCount} allVisibleSelected={batchSelection.allVisibleSelected}
-            selectedItems={batchSelection.selectedItems} deleting={batchDeleting}
-            groups={sessionGroups} onApplyBatchMoveToGroup={(gid) => { void handleApplyBatchMoveToGroup(gid); }}
-            onToggleSelectAll={toggleAllVisibleBatch} onApplyArchive={() => { void handleApplyBatchArchive(); }}
-            onConfirmDelete={handleApplyBatchDelete}
-          />
-        ) : null}
       </div>
 
       {/* 2. Urgent Pending Approval & Question Strip */}
@@ -658,7 +672,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                     item={item}
                     taskLabel={taskLabel}
                     activity={item.kind === 'local'
-                      ? item.session.sessionId === product.streamingSessionId ? product.streamingActivity : undefined
+                      ? item.session.sessionId === product.streamingSessionId ? localActivity : undefined
                       : rowState.selectedChildKey || (item.runnerId === hub.activeTarget?.runnerId && item.hubSessionId === hub.activeTarget.hubSessionId)
                         ? hub.activeActivity : undefined}
                     isSelected={rowState.isSelected}
@@ -670,6 +684,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                     showDeviceTagOnRow={showDeviceTagOnRow}
                     isEn={isEn}
                     filterPinnedLabel={t.filterPinned}
+                    pinned={pinned.has(item)}
+                    onTogglePin={togglePin}
+                    onStartBatch={toggleBatchMode}
                     localActions={localActions}
                     selectedChildKey={rowState.selectedChildKey}
                     onOpenSubagents={handleOpenSubagents}
@@ -755,8 +772,23 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             ) : null}
           </div>
         )}
-        <SidebarStatusBanner error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} />
+        <SidebarStatusBanner
+          error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} onSignIn={onOpenAuthSettings}
+          onRetry={hub.refreshSnapshot ? () => void hub.refreshSnapshot?.({ forceHello: true }) : undefined}
+        />
       </nav>
+      {batchMode && (
+        <SidebarBatchBar
+          isEn={isEn} showArchived={showArchived} visibleCount={visibleBatchConversations.length}
+          selectedCount={batchSelection.selectedCount} localSelectedCount={batchSelection.localSelectedCount}
+          remoteSelectedCount={batchSelection.remoteSelectedCount} allVisibleSelected={batchSelection.allVisibleSelected}
+          selectedItems={batchSelection.selectedItems} deleting={batchDeleting}
+          groups={sessionGroups} onApplyBatchMoveToGroup={(gid) => { void handleApplyBatchMoveToGroup(gid); }}
+          onCreateGroupForBatch={() => { groupCtl.openCreateDialogForBatch(batchSelection.selectedItems); }}
+          onToggleSelectAll={toggleAllVisibleBatch} onApplyArchive={() => { void handleApplyBatchArchive(); }}
+          onConfirmDelete={handleApplyBatchDelete}
+        />
+      )}
       <SidebarGroupDialog
         dialog={groupCtl.dialog} groups={sessionGroups} isEn={isEn}
         onClose={groupCtl.closeDialog} onCreate={groupCtl.submitCreateGroup}
