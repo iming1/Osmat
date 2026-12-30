@@ -611,11 +611,14 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     deletedSessionIdsRef, sendPromptRef, commandsRef, suggestedReplies: options?.suggestedReplies,
   });
 
-  const { resetCompareRun, ...compareActions } = useCompareRunActions({
+  const { resetCompareRun, reconcileCompareModels, ...compareActions } = useCompareRunActions({
     connectionMode, models, selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
     activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef, runEpochRef, deletedSessionIdsRef, commandsRef,
   });
+  useEffect(() => {
+    if (models.length > 0) reconcileCompareModels(models);
+  }, [models, reconcileCompareModels]);
 
   const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
     gatewayScopeSeqRef.current += 1;
