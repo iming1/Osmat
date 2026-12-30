@@ -5,7 +5,7 @@
  * - Click opens a portaled stacked-bar breakdown chart with real session, prompt, memory & attachment token metrics.
  * Author: Tanner
  */
-import { resolveActiveBranchContextBuckets } from '@osmat/harness';
+import { estimateDocumentsTokens, resolveActiveBranchContextBuckets } from '@osmat/harness';
 import type { WireTokenUsage } from '@osmat/protocol';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -164,6 +164,7 @@ export function computeContextUsageBreakdown(
   const attachedTokens =
     quotesTokens +
     (store.attachedImages?.length ?? 0) * ESTIMATED_TOKENS_PER_IMAGE +
+    estimateDocumentsTokens(store.attachedDocuments) +
     estimateTextTokens(composerDraft);
   return finalizeContextUsageBreakdown(base, streamingTokens, attachedTokens);
 }
@@ -360,9 +361,10 @@ export function ComposerContextRing({
         liveStreamingTokens,
         quotesTokens +
           (store.attachedImages?.length ?? 0) * ESTIMATED_TOKENS_PER_IMAGE +
+          estimateDocumentsTokens(store.attachedDocuments) +
           estimateTextTokens(composerDraft),
       ),
-    [baseUsage, liveStreamingTokens, quotesTokens, store.attachedImages, composerDraft],
+    [baseUsage, liveStreamingTokens, quotesTokens, store.attachedImages, store.attachedDocuments, composerDraft],
   );
 
   const compactLabel = `${formatTokensCompactK(summary.usedTokens)} / ${formatTokensCompactK(summary.maxTokens)}`;

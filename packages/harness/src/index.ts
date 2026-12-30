@@ -20,6 +20,14 @@ export {
 } from './pi-sovereign.js';
 
 export {
+  ESTIMATED_TOKENS_PER_NATIVE_DOCUMENT,
+  estimateDocumentChars,
+  estimateDocumentTokens,
+  estimateDocumentsTokens,
+} from './document-tokens.js';
+export type { DocumentTokenLike } from './document-tokens.js';
+
+export {
   checkNoSleepPollingCommand,
   computeLineHash2,
   formatHashlines,
@@ -230,3 +238,10 @@ export type {
   ContextPromptBaseline,
   ResolvedContextBuckets,
 } from './session-context-summary.js';
+
+export { extractShellIgnoreTargets } from './shell-ignore-guard.js';
+export type {
+  ShellIgnoreExtractionResult,
+  ShellIgnoreTarget,
+  ShellIgnoreTargetKind,
+} from './shell-ignore-guard.js';

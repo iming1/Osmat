@@ -52,10 +52,11 @@ function entryTokenBucket(kind: SessionTreeEntry['kind']): 'messages' | 'tools' 
 
 export function estimateSessionEntryTokens(entry: SessionTreeEntry): number {
   const stamped = typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0 ? entry.tokenEstimate : 0;
-  const hasAssistantPayload =
-    entry.kind === 'assistant' &&
-    Boolean(entry.thinkingBlocks?.length || entry.thinkingSignature || entry.redactedThinking || entry.toolCalls?.length);
-  if (stamped > 0 && !hasAssistantPayload) return stamped;
+  const hasUnderstampedPayload =
+    (entry.kind === 'assistant' &&
+      Boolean(entry.thinkingBlocks?.length || entry.thinkingSignature || entry.redactedThinking || entry.toolCalls?.length)) ||
+    (entry.kind === 'user' && Boolean(entry.documents?.length));
+  if (stamped > 0 && !hasUnderstampedPayload) return stamped;
   const payloadTokens = estimateEntryPayloadTokens(entry);
   return stamped > 0 ? Math.max(stamped, payloadTokens) : payloadTokens;
 }
