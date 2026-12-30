@@ -552,4 +552,55 @@ describe('@osmat/web Sidechat Scroll Stage & JumpToLatest', () => {
     expect((jumpButtons[0].props as { isEn: boolean; running: boolean }).running).toBe(true);
     unmountHarness(h);
   });
+
+  it('scrolls error-only alert into view after first-turn failure with empty history', () => {
+    const h = createHarness();
+    const firstHost = new FakeElement() as unknown as HTMLDivElement;
+    const store = { activeSession: null, connectionMode: 'local-hub' } as unknown as OsmatProductStore;
+
+    // Initial empty render
+    runRender(h, () => Sidechat({ host: firstHost, store, isEn: true }));
+    const logEl = new FakeElement();
+    logEl.clientHeight = 400;
+    logEl.scrollHeight = 400;
+    logEl.scrollTop = 0;
+    h.refs[0] = { current: logEl };
+
+    // First question enters pending state
+    h.states[5] = 'First side question';
+    runRender(h, () => Sidechat({ host: firstHost, store, isEn: true }));
+
+    // First question fails: history=[], pending='', error non-empty; .sidechat-empty (100%) + role=alert overflows to 440px
+    h.states[2] = [];
+    h.states[5] = '';
+    h.states[6] = 'Configure a default model first.';
+    logEl.scrollHeight = 440;
+    logEl.scrollTop = 0;
+    const tree = runRender(h, () => Sidechat({ host: firstHost, store, isEn: true }));
+
+    expect(logEl.scrollTop).toBe(40);
+    const alerts = collectElements(tree, (el) => (el.props as { role?: string }).role === 'alert');
+    expect(alerts).toHaveLength(1);
+    expect((alerts[0].props as { children?: ReactNode }).children).toBe('Configure a default model first.');
+
+    // Closing and reopening the right rail while error-only still scrolls the alert into view
+    h.refs[0] = { current: null };
+    runRender(h, () => Sidechat({ host: null, store, isEn: true }));
+    const reopenedLog = new FakeElement();
+    reopenedLog.clientHeight = 400;
+    reopenedLog.scrollHeight = 440;
+    reopenedLog.scrollTop = 0;
+    const secondHost = new FakeElement() as unknown as HTMLDivElement;
+    h.refs[0] = { current: reopenedLog };
+    runRender(h, () => Sidechat({ host: secondHost, store, isEn: true }));
+    expect(reopenedLog.scrollTop).toBe(40);
+
+    // Clearing the error returns to empty state cleanly
+    h.states[6] = '';
+    reopenedLog.scrollHeight = 400;
+    reopenedLog.scrollTop = 0;
+    const clearedTree = runRender(h, () => Sidechat({ host: secondHost, store, isEn: true }));
+    expect(collectElements(clearedTree, (el) => el.type === JumpToLatest)).toHaveLength(0);
+    unmountHarness(h);
+  });
 });

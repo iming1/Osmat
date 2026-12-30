@@ -38,7 +38,7 @@ export function Sidechat({ host, store, remote, isEn }: {
   const { showScrollToBottom, scrollToBottom } = useSidechatScrollStage({
     logRef: log,
     host,
-    hasContent: history.length > 0 || Boolean(pending),
+    hasContent: history.length > 0 || Boolean(pending) || Boolean(error),
     contentVersion: `${history.length}:${pending}:${error}`,
   });
   if (!host) return null;
