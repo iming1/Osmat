@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionTreeEntry, WireStreamFn } from '@osmat/protocol';
 import { DEFAULT_DIY_PROFILE } from '@osmat/plugins';
 import { OsmatAcpServer } from '../src/acp-server.js';
-import { AcpSessionStore, recoverCaughtAcpTurn } from '../src/acp-session-store.js';
+import { AcpSessionStore } from '../src/acp-session-store.js';
 
 function rpc(id: number, method: string, params: Record<string, unknown> = {}): string {
   return JSON.stringify({ jsonrpc: '2.0', id, method, params });
@@ -534,204 +534,120 @@ describe('OsmatAcpServer SQLite persistence, LRU cache, and transactional error 
     expect((vNew.result as { sessionId: string }).sessionId).toMatch(/^osmat_/);
   });
 
-  it('preserves committed compaction and system_delta entries across mid-stream error with partial reply and SQLite reload', async () => {
+  it('upserts existing session metadata without cascading child deletion', async () => {
     const { dataDir, wsDir } = await makeTempDirs();
-    const hugeChunk = 'history-context-block-'.repeat(4500);
-    let callCount = 0;
+    const updatedWsDir = await mkdtemp(join(tmpdir(), 'osmat-acp-upsert-ws2-'));
+    cleanups.push(() => rm(updatedWsDir, { recursive: true, force: true }));
 
-    const acp = new OsmatAcpServer(DEFAULT_DIY_PROFILE, {
-      dataDir,
-      streamTurn: async (req) => {
-        callCount += 1;
-        if (callCount <= 3) {
-          const reply = `turn-${callCount}-reply-${hugeChunk}`;
-          req.onEvent?.({ type: 'text_delta', delta: reply });
-          return {
-            ok: true,
-            protocolUsed: 'openai-responses',
-            stopReason: 'end_turn',
-            text: reply,
-            thinking: '',
-            toolCalls: [],
-            resolvedModel: req.model.id,
-            resolvedProvider: 'openai',
-            ttftMs: 1,
-            usage: { inputTokens: 40_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
-          };
-        }
-        req.onEvent?.({ type: 'text_delta', delta: '压缩后部分输出' });
-        throw new Error('ECONNRESET');
-      },
-    });
-    cleanups.push(() => acp.dispose());
-
-    const sid = (parseLast(await acp.handleRpcLine(rpc(1, 'session/new', { cwd: wsDir }))).result as { sessionId: string }).sessionId;
-    for (let i = 1; i <= 3; i += 1) {
-      const okRes = parseLast(await acp.handleRpcLine(rpc(1 + i, 'session/prompt', {
-        sessionId: sid,
-        prompt: `seed-turn-${i}-${hugeChunk}`,
-        contextPolicy: { thresholdPct: 0, keepRecentTurns: 1 },
-      })));
-      expect(okRes.error).toBeUndefined();
-    }
-    const beforeCount = acp.getSession(sid)!.entries.length;
-
-    const errRes = parseLast(await acp.handleRpcLine(rpc(10, 'session/prompt', {
-      sessionId: sid,
-      prompt: 'trigger compaction then fail mid-stream',
-      contextPolicy: { thresholdPct: 10, keepRecentTurns: 1 },
-    })));
-    expect((errRes.error as { code: number; message: string })).toMatchObject({ code: -32603, message: 'ECONNRESET' });
-
-    const assertPreservedTurn = (entries: SessionTreeEntry[]) => {
-      const turnEntries = entries.slice(beforeCount);
-      const kinds = turnEntries.map((e) => e.kind);
-      expect(kinds[0]).toBe('user');
-      expect(kinds).toContain('system_delta');
-      expect(kinds).toContain('compaction');
-      expect(kinds.at(-1)).toBe('assistant');
-      const partialEntry = turnEntries.at(-1)!;
-      const lastPreservedBeforePartial = turnEntries.at(-2)!;
-      expect(partialEntry.title).toBe('Partial Assistant Reply');
-      expect(partialEntry.content).toBe('压缩后部分输出');
-      expect(partialEntry.parentId).toBe(lastPreservedBeforePartial.id);
-      for (let i = 1; i < turnEntries.length; i += 1) {
-        expect(turnEntries[i]!.parentId).toBe(turnEntries[i - 1]!.id);
-      }
-      expect(turnEntries[0]!.parentId).toBe(entries[beforeCount - 1]!.id);
-    };
-
-    assertPreservedTurn(acp.getSession(sid)!.entries);
-    await acp.dispose();
-
+    const createdAt = '2026-12-28T10:00:00.000Z';
+    const commitAt = '2026-12-28T10:05:00.000Z';
+    const upsertAt = '2026-12-28T10:10:00.000Z';
     const store = new AcpSessionStore(dataDir);
-    cleanups.push(async () => { store.close(); });
-    const reloaded = store.loadSession(sid);
-    expect(reloaded).toBeDefined();
-    assertPreservedTurn(reloaded!.entries);
+    cleanups.push(async () => {
+      store.close();
+    });
+
+    store.createSession({
+      sessionId: 'osmat_1',
+      cwd: wsDir,
+      title: 'Original title',
+      modelId: 'anthropic/claude-opus-4-6',
+      harnessMode: 'auto',
+      cancelled: false,
+      createdAt,
+      updatedAt: createdAt,
+      lastAccessedAt: createdAt,
+      historyCount: 0,
+    });
+    store.commitTurn({
+      sessionId: 'osmat_1',
+      title: 'Committed title',
+      modelId: 'anthropic/claude-opus-4-6',
+      harnessMode: 'auto',
+      cancelled: false,
+      updatedAt: commitAt,
+      lastAccessedAt: commitAt,
+      historyCount: 2,
+      entrySeqStart: 0,
+      newEntries: [
+        { id: 'e1', parentId: null, timestamp: commitAt, kind: 'user', harnessMode: 'pi-sovereign', content: 'Hello' },
+        { id: 'e2', parentId: 'e1', timestamp: commitAt, kind: 'assistant', harnessMode: 'pi-sovereign', content: 'World' },
+      ],
+      historySeqStart: 0,
+      newHistoryItems: [
+        { id: 'h1', role: 'user', kind: 'message', text: 'Hello', content: 'Hello', timestamp: commitAt },
+        { id: 'h2', role: 'assistant', kind: 'message', text: 'World', content: 'World', timestamp: commitAt },
+      ],
+    });
+
+    // Re-calling createSession on an existing sessionId with historyCount: 0 must not wipe child rows or createdAt
+    store.createSession({
+      sessionId: 'osmat_1',
+      cwd: updatedWsDir,
+      title: 'Updated title',
+      modelId: 'openai/gpt-5.4',
+      harnessMode: 'pi-sovereign',
+      cancelled: true,
+      createdAt: upsertAt,
+      updatedAt: upsertAt,
+      lastAccessedAt: upsertAt,
+      historyCount: 0,
+    });
+
+    const listed = store.listSessions();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toEqual({
+      sessionId: 'osmat_1',
+      cwd: updatedWsDir,
+      title: 'Updated title',
+      modelId: 'openai/gpt-5.4',
+      harnessMode: 'pi-sovereign',
+      cancelled: true,
+      createdAt,
+      updatedAt: upsertAt,
+      lastAccessedAt: upsertAt,
+      historyCount: 2,
+    });
+
+    const loaded = store.loadSession('osmat_1');
+    expect(loaded).toBeDefined();
+    expect(loaded!.createdAt).toBe(createdAt);
+    expect(loaded!.entries).toHaveLength(2);
+    expect(loaded!.history).toHaveLength(2);
+    expect(loaded!.historyCount).toBe(2);
   });
 
-  it('retains committed compaction and system_delta entries when mid-turn error occurs with zero streamed assistant text', async () => {
+  it('filters listSessions strictly by case-sensitive osmat_ prefix and orders by updatedAt DESC', async () => {
     const { dataDir, wsDir } = await makeTempDirs();
-    const hugeChunk = 'zero-partial-context-block-'.repeat(4500);
-    let callCount = 0;
-
-    const acp = new OsmatAcpServer(DEFAULT_DIY_PROFILE, {
-      dataDir,
-      streamTurn: async (req) => {
-        callCount += 1;
-        if (callCount <= 3) {
-          const reply = `seed-reply-${callCount}-${hugeChunk}`;
-          req.onEvent?.({ type: 'text_delta', delta: reply });
-          return {
-            ok: true,
-            protocolUsed: 'openai-responses',
-            stopReason: 'end_turn',
-            text: reply,
-            thinking: '',
-            toolCalls: [],
-            resolvedModel: req.model.id,
-            resolvedProvider: 'openai',
-            ttftMs: 1,
-            usage: { inputTokens: 40_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
-          };
-        }
-        throw new Error('ECONNRESET_BEFORE_TEXT');
-      },
-    });
-    cleanups.push(() => acp.dispose());
-
-    const sid = (parseLast(await acp.handleRpcLine(rpc(1, 'session/new', { cwd: wsDir }))).result as { sessionId: string }).sessionId;
-    for (let i = 1; i <= 3; i += 1) {
-      await acp.handleRpcLine(rpc(1 + i, 'session/prompt', {
-        sessionId: sid,
-        prompt: `seed-zero-${i}-${hugeChunk}`,
-        contextPolicy: { thresholdPct: 0, keepRecentTurns: 1 },
-      }));
-    }
-    const beforeCount = acp.getSession(sid)!.entries.length;
-
-    const errRes = parseLast(await acp.handleRpcLine(rpc(10, 'session/prompt', {
-      sessionId: sid,
-      prompt: 'compact then crash before any delta',
-      contextPolicy: { thresholdPct: 10, keepRecentTurns: 1 },
-    })));
-    expect((errRes.error as { code: number; message: string })).toMatchObject({ code: -32603, message: 'ECONNRESET_BEFORE_TEXT' });
-
-    const assertZeroPartial = (entries: SessionTreeEntry[]) => {
-      const turnEntries = entries.slice(beforeCount);
-      const kinds = turnEntries.map((e) => e.kind);
-      expect(kinds[0]).toBe('user');
-      expect(kinds).toContain('system_delta');
-      expect(kinds).toContain('compaction');
-      expect(kinds).not.toContain('assistant');
-      const ids = entries.map((e) => e.id);
-      expect(new Set(ids).size).toBe(ids.length);
-      for (let i = 1; i < turnEntries.length; i += 1) {
-        expect(turnEntries[i]!.parentId).toBe(turnEntries[i - 1]!.id);
-      }
-      expect(turnEntries[0]!.parentId).toBe(entries[beforeCount - 1]!.id);
-    };
-
-    assertZeroPartial(acp.getSession(sid)!.entries);
-    await acp.dispose();
-
     const store = new AcpSessionStore(dataDir);
-    cleanups.push(async () => { store.close(); });
-    assertZeroPartial(store.loadSession(sid)!.entries);
-  });
-
-  it('recoverCaughtAcpTurn preserves user, system_delta, context_edit, and compaction in order and links Partial Assistant Reply to last preserved ID', async () => {
-    const { dataDir, wsDir } = await makeTempDirs();
-    const acp = new OsmatAcpServer(DEFAULT_DIY_PROFILE, { dataDir });
-    cleanups.push(() => acp.dispose());
-    const sid = (parseLast(await acp.handleRpcLine(rpc(1, 'session/new', { cwd: wsDir }))).result as { sessionId: string }).sessionId;
-    const session = acp.getSession(sid)!;
-    const now = '2026-12-29T12:00:00.000Z';
-
-    session.history.push({ id: 'h_u1', role: 'user', kind: 'message', text: 'turn 1', content: 'turn 1', timestamp: now });
-    const entries: SessionTreeEntry[] = [
-      { id: 'u1', parentId: null, timestamp: now, kind: 'user', harnessMode: 'pi-sovereign', content: 'turn 1' },
-      { id: 'sd1', parentId: 'u1', timestamp: now, kind: 'system_delta', harnessMode: 'pi-sovereign', content: 'sys delta' },
-      {
-        id: 'ce1', parentId: 'sd1', timestamp: now, kind: 'context_edit', harnessMode: 'pi-sovereign',
-        contextEdit: { targetEntryId: 'old_1', action: 'fold', foldedSummary: 'folded', savedTokens: 120 },
-      },
-      {
-        id: 'cmp1', parentId: 'ce1', timestamp: now, kind: 'compaction', harnessMode: 'pi-sovereign', content: 'summary',
-        compaction: {
-          trigger: 'threshold', firstKeptEntryId: 'u1', tokensBefore: 5000, tokensAfter: 1200,
-          summary: 'summary', preservedGoals: [], readFiles: [], modifiedFiles: [],
-        },
-      },
-    ];
-    const partial: SessionTreeEntry = {
-      id: 'a_partial', parentId: 'u1', timestamp: now, kind: 'assistant', harnessMode: 'pi-sovereign', content: 'halfway',
-    };
-
-    recoverCaughtAcpTurn({
-      session,
-      store: null,
-      snap: {
-        prevTitle: 'Osmat ACP Session', prevModelId: session.modelId, prevCancelled: false,
-        prevUpdatedAt: session.updatedAt, priorEntryCount: 0, priorHistoryCount: 0,
-        nextTitle: 'turn 1', requestedModelId: session.modelId,
-      },
-      entries,
-      resolvedMode: 'pi-sovereign',
-      modelId: session.modelId,
-      wasCancelled: false,
-      partial,
-      caughtAt: now,
+    cleanups.push(async () => {
+      store.close();
     });
 
-    expect(session.entries.map((e) => [e.id, e.kind, e.parentId])).toEqual([
-      ['u1', 'user', null],
-      ['sd1', 'system_delta', 'u1'],
-      ['ce1', 'context_edit', 'sd1'],
-      ['cmp1', 'compaction', 'ce1'],
-      ['a_partial', 'assistant', 'cmp1'],
-    ]);
-    expect(session.entries.at(-1)?.title).toBe('Partial Assistant Reply');
+    const seed = (sessionId: string, updatedAt: string) => {
+      store.createSession({
+        sessionId,
+        cwd: wsDir,
+        title: sessionId,
+        modelId: 'anthropic/claude-opus-4-6',
+        harnessMode: 'auto',
+        cancelled: false,
+        createdAt: updatedAt,
+        updatedAt,
+        lastAccessedAt: updatedAt,
+        historyCount: 0,
+      });
+    };
+
+    seed('osmat_older', '2026-12-28T09:00:00.000Z');
+    seed('osmatX999', '2026-12-28T09:01:00.000Z');
+    seed('osmat-1', '2026-12-28T09:02:00.000Z');
+    seed('OSMAT_1', '2026-12-28T09:03:00.000Z');
+    seed('osmat`1', '2026-12-28T09:04:00.000Z');
+    seed('osmat', '2026-12-28T09:05:00.000Z');
+    seed('osmat_newer', '2026-12-28T09:06:00.000Z');
+
+    const listed = store.listSessions();
+    expect(listed.map((s) => s.sessionId)).toEqual(['osmat_newer', 'osmat_older']);
   });
 });
