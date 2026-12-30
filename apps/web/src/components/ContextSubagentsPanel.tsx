@@ -236,7 +236,7 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
         <IconSwarm size={24} />{isEn ? 'No subagents in this session' : '此会话暂无子代理'}
       </div>}
       {children.map((item, position) => (
-        <button type="button" key={item.key} className="ah-tree-subrow" onClick={() => void read(item)}>
+        <button type="button" key={conversationSelectionKey(item)} className="ah-tree-subrow" onClick={() => void read(item)}>
           <span className={`ah-tree-subdot is-${item.status.dotClass}`} aria-hidden="true" />
           <span className="ah-tree-subcopy">
             <span className="ah-tree-subtitle">{labels[position]}</span>
