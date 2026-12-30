@@ -3,6 +3,13 @@ import {
   type SessionTreeEntry,
   type WireProtocol,
 } from '@osmat/protocol';
+import {
+  ESTIMATED_TOKENS_PER_NATIVE_DOCUMENT,
+  estimateDocumentChars,
+  estimateDocumentTokens,
+  estimateDocumentsTokens,
+  type DocumentTokenLike,
+} from './document-tokens.js';
 
 /**
  * Lightweight isomorphic entry token estimator (`@osmat/harness/entry-tokens`).
@@ -11,7 +18,14 @@ import {
  * Author: Tanner
  */
 
-export { ESTIMATED_TOKENS_PER_IMAGE };
+export {
+  ESTIMATED_TOKENS_PER_IMAGE,
+  ESTIMATED_TOKENS_PER_NATIVE_DOCUMENT,
+  estimateDocumentChars,
+  estimateDocumentTokens,
+  estimateDocumentsTokens,
+  type DocumentTokenLike,
+};
 
 export function estimateEntryPayloadTokens(entry: SessionTreeEntry, protocol?: WireProtocol): number {
   let textLen =
@@ -70,7 +84,9 @@ export function estimateEntryPayloadTokens(entry: SessionTreeEntry, protocol?: W
 
   const imageTokens =
     entry.kind !== 'assistant' ? (entry.images?.length ?? 0) * ESTIMATED_TOKENS_PER_IMAGE : 0;
-  return Math.max(12, Math.ceil(textLen / 4) + 12) + imageTokens;
+  const documentTokens =
+    entry.kind === 'user' ? estimateDocumentsTokens(entry.documents) : 0;
+  return Math.max(12, Math.ceil(textLen / 4) + 12) + imageTokens + documentTokens;
 }
 
 export function estimateEntryTokens(entry: SessionTreeEntry): number {

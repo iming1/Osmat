@@ -5,9 +5,14 @@
  */
 import { lazy, Suspense, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { MESSAGES, useI18n, type OsmatLocale } from '../i18n/messages';
+import type { OsmatProductStore } from '../types/product';
 import { OsmatErrorBoundary, type ErrorBoundaryVariant } from './OsmatErrorBoundary';
 
 export type LazyFallbackVariant = ErrorBoundaryVariant;
+
+export function supportsSidechat(mode: OsmatProductStore['connectionMode']): boolean {
+  return mode === 'server-hub' || mode === 'android-standalone';
+}
 
 const LazySidechat = lazy(() => import('./Sidechat').then(module => ({ default: module.Sidechat })));
 
