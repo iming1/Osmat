@@ -9,7 +9,7 @@ import {
   splitMarkdownBlocks,
   splitMarkdownBlocksWithSettleOffset,
 } from './MarkdownExtras';
-import { normalizeLatexDelimiters } from './MarkdownMath';
+import { findClosingFenceEnd, normalizeLatexDelimiters } from './MarkdownMath';
 
 export interface StreamingMarkdownCache {
   settledPrefix: string;
@@ -57,25 +57,8 @@ function mapNormalizedLatexOffsetToLf(lfTail: string, targetNormOffset: number):
           const nl = lfTail.indexOf('\n', run);
           const openLineEnd = nl === -1 ? len : nl;
           if (isValidFenceInfoString(ch, lfTail.slice(run, openLineEnd))) {
-            const fence = ch.repeat(fenceLen);
             if (nl === -1) return 0;
-            let scan = nl + 1;
-            let endPos = -1;
-            while (scan <= len) {
-              const nextNl = lfTail.indexOf('\n', scan);
-              const lineEnd = nextNl === -1 ? len : nextNl;
-              const trimmed = lfTail.slice(scan, lineEnd).trim();
-              if (
-                trimmed.length >= fenceLen &&
-                trimmed.startsWith(fence) &&
-                /^[`~]+$/.test(trimmed)
-              ) {
-                endPos = nextNl === -1 ? len : nextNl + 1;
-                break;
-              }
-              if (nextNl === -1) break;
-              scan = nextNl + 1;
-            }
+            const endPos = findClosingFenceEnd(lfTail, nl + 1, ch.repeat(fenceLen));
             if (endPos === -1) return 0;
             const spanLen = endPos - i;
             if (targetNormOffset < normPos + spanLen) return 0;

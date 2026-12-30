@@ -12,19 +12,30 @@ export function isValidFenceInfoString(fenceChar: string, infoString: string): b
   return fenceChar !== '`' || !infoString.includes('`');
 }
 
-const INVALID_BACKTICK_FENCE_LINE_RE = /(?:^|\n)[ \t]*`{3,}[^`\n]+`/;
+export function closesMarkdownFence(line: string, marker: string): boolean {
+  return /^[ \t]*(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1]?.startsWith(marker) ?? false;
+}
+
+export function findClosingFenceEnd(source: string, start: number, marker: string): number {
+  let cursor = start;
+  while (cursor < source.length) {
+    const next = source.indexOf('\n', cursor);
+    const end = next === -1 ? source.length : next;
+    if (closesMarkdownFence(source.slice(cursor, end), marker)) return next === -1 ? end : end + 1;
+    cursor = end + 1;
+  }
+  return -1;
+}
 
 /**
  * Normalizes `\[...\]` and `\(...\)` LaTeX delimiters to `$$...$$` and `$...$` outside
  * valid CommonMark fenced code blocks and inline code spans.
- * Delegates to `@xiaoran7/agenthub-remote-core/chat-ux` on the fast path when no
- * line-start backtick run has a backtick in its info string (CommonMark 0.31.2 §4.5).
  */
 export function normalizeLatexDelimiters(markdown: string): string {
   if (!markdown.includes('\\(') && !markdown.includes('\\[')) {
     return markdown;
   }
-  if (!INVALID_BACKTICK_FENCE_LINE_RE.test(markdown)) {
+  if (!/(?:^|\n)[ \t]*(?:`{3,}|~{3,})/.test(markdown)) {
     return vendorNormalizeLatexDelimiters(markdown);
   }
   const len = markdown.length;
@@ -49,24 +60,8 @@ export function normalizeLatexDelimiters(markdown: string): string {
               out += markdown.slice(i);
               break;
             }
-            const fence = ch.repeat(fenceLen);
-            let scan = nl + 1;
-            let endPos = len;
-            while (scan <= len) {
-              const nextNl = markdown.indexOf('\n', scan);
-              const lineEnd = nextNl === -1 ? len : nextNl;
-              const trimmed = markdown.slice(scan, lineEnd).trim();
-              if (
-                trimmed.length >= fenceLen &&
-                trimmed.startsWith(fence) &&
-                /^[`~]+$/.test(trimmed)
-              ) {
-                endPos = nextNl === -1 ? len : nextNl + 1;
-                break;
-              }
-              if (nextNl === -1) break;
-              scan = nextNl + 1;
-            }
+            const endPos = findClosingFenceEnd(markdown, nl + 1, ch.repeat(fenceLen));
+            if (endPos === -1) return out + markdown.slice(i);
             out += markdown.slice(i, endPos);
             i = endPos;
             atLineStart = true;

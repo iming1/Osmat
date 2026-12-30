@@ -8,7 +8,7 @@
  * Author: Tanner
  */
 import { useEffect, useState, type ReactNode } from 'react';
-import { isValidFenceInfoString, normalizeLatexDelimiters } from './MarkdownMath';
+import { closesMarkdownFence, findClosingFenceEnd, isValidFenceInfoString, normalizeLatexDelimiters } from './MarkdownMath';
 
 export { isValidFenceInfoString };
 
@@ -53,25 +53,9 @@ function findUnclosedBracketMathOffset(markdown: string): number {
           const nl = markdown.indexOf('\n', run);
           const openLineEnd = nl === -1 ? len : nl;
           if (isValidFenceInfoString(ch, markdown.slice(run, openLineEnd))) {
-            const fence = ch.repeat(fenceLen);
             if (nl === -1) return -1;
-            let scan = nl + 1;
-            let endPos = len;
-            while (scan <= len) {
-              const nextNl = markdown.indexOf('\n', scan);
-              const lineEnd = nextNl === -1 ? len : nextNl;
-              const trimmed = markdown.slice(scan, lineEnd).trim();
-              if (
-                trimmed.length >= fenceLen &&
-                trimmed.startsWith(fence) &&
-                /^[`~]+$/.test(trimmed)
-              ) {
-                endPos = nextNl === -1 ? len : nextNl + 1;
-                break;
-              }
-              if (nextNl === -1) break;
-              scan = nextNl + 1;
-            }
+            const endPos = findClosingFenceEnd(markdown, nl + 1, ch.repeat(fenceLen));
+            if (endPos === -1) return -1;
             i = endPos;
             atLineStart = true;
             continue;
@@ -193,7 +177,7 @@ export function splitMarkdownBlocksWithSettleOffset(
 
   const flush = () => {
     if (buf.length > 0) {
-      const joined = buf.join('\n').trimEnd();
+      const joined = fenceMarker ? buf.join('\n') : buf.join('\n').trimEnd();
       if (joined.trim()) blocks.push(joined);
       buf = [];
     }
@@ -214,12 +198,7 @@ export function splitMarkdownBlocksWithSettleOffset(
 
     if (fenceMarker) {
       buf.push(line);
-      if (
-        fenceHit &&
-        fenceHit[1]![0] === fenceMarker[0] &&
-        fenceHit[1]!.length >= fenceMarker.length &&
-        trimmed.slice(fenceHit[1]!.length).trim() === ''
-      ) {
+      if (closesMarkdownFence(line, fenceMarker)) {
         fenceMarker = null;
         flush();
         if (hasNewline) markSettled(nextCursor);
@@ -231,14 +210,7 @@ export function splitMarkdownBlocksWithSettleOffset(
     if (detailsDepth > 0) {
       buf.push(line);
       if (detailsFenceMarker) {
-        if (
-          fenceHit &&
-          fenceHit[1]![0] === detailsFenceMarker[0] &&
-          fenceHit[1]!.length >= detailsFenceMarker.length &&
-          trimmed.slice(fenceHit[1]!.length).trim() === ''
-        ) {
-          detailsFenceMarker = null;
-        }
+        if (closesMarkdownFence(line, detailsFenceMarker)) detailsFenceMarker = null;
       } else if (detailsInHtmlComment) {
         detailsInHtmlComment = advanceHtmlCommentState(lineTrimmed, true);
       } else if (fenceOpenHit) {

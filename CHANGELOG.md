@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Markdown 分块、公式转换、会话内查找和流式缓存共用围栏闭合判定。混用反引号与波浪线或在标记后使用全角空格等字符，不再提前结束代码块并改写其中的公式。
 - 修复 Markdown 反引号围栏信息串未按 CommonMark 4.5 拒绝包含反引号的问题：在 `MarkdownMath.tsx` 导出 `isValidFenceInfoString` 并统一保护 `normalizeLatexDelimiters`、`findUnclosedBracketMathOffset`、`splitMarkdownBlocksWithSettleOffset`、`parseFencedCodeBlock` 与 `mapNormalizedLatexOffsetToLf`，行首多反引号行内代码不再劫持正文渲染、会话内查找、`<details>` 闭合、LaTeX 公式归一化或流式缓存定型，同时保留含反引号信息串的波浪线围栏（`~~~`）。
 - 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。

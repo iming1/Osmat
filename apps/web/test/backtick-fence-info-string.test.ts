@@ -30,6 +30,16 @@ function collectHighlightSegments(md: string): string[] {
 }
 
 describe('CommonMark backtick fence info-string guard', () => {
+  it.each(['```\u00a0', '```\u3000', '```~'])('keeps a false closer %j and math inside the fence', suffix => {
+    const code = ['```txt', suffix, '\\(literal\\)', '```` \t'].join('\n');
+    const tail = '\n\n\\(outside\\)';
+    const expected = [code.trimEnd(), '$outside$'];
+    expect(splitMarkdownBlocks(code + tail)).toEqual(expected);
+    expect(stepStreamingMarkdownCache(EMPTY_STREAMING_CACHE, code + tail).blocks).toEqual(expected);
+    expect(parseFencedCodeBlock(`\`\`\`txt\n${suffix}`)?.isValidClosingFence).toBe(false);
+    expect(splitMarkdownBlocks('```inline```\n\n' + code + tail)).toEqual(['```inline```', ...expected]);
+  });
+
   it('renders line-start triple-backtick inline code as paragraphs in MarkdownView and AgentHubThinkingAccordion', () => {
     const md = [
       '```const x = 1``` 是行内代码示例。',
