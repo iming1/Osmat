@@ -102,12 +102,32 @@ export function isLegacyRunnerFileCompatible(
   legacyData: Record<string, unknown>,
 ): boolean {
   const osmatId = extractRunnerDeviceId(readValidRunnerJson(join(osmatDir, 'identity.json'), true)?.data);
-  if (!osmatId) return true;
+  if (!osmatId) return false;
   const fileId = extractRunnerDeviceId(legacyData);
   if (fileId && fileId !== osmatId) return false;
   const legacyId = extractRunnerDeviceId(readValidRunnerJson(join(legacyDir, 'identity.json'), true)?.data);
   if (legacyId && legacyId !== osmatId) return false;
   return fileId === osmatId || legacyId === osmatId;
+}
+
+export function isLegacyRuntimeStateCompatible(osmatDir: string, legacyDir: string): boolean {
+  const osmatId = extractRunnerDeviceId(readValidRunnerJson(join(osmatDir, 'identity.json'), true)?.data);
+  if (!osmatId) return false;
+  const legacyId = extractRunnerDeviceId(readValidRunnerJson(join(legacyDir, 'identity.json'), true)?.data);
+  return legacyId === osmatId;
+}
+
+function isReadableLegacyMetadata(
+  osmatDir: string,
+  legacyDir: string,
+  legacyData: Record<string, unknown>,
+): boolean {
+  if (isLegacyRunnerFileCompatible(osmatDir, legacyDir, legacyData)) return true;
+  if (readValidRunnerJson(join(osmatDir, 'identity.json'), true)) return false;
+  const legacyId = extractRunnerDeviceId(readValidRunnerJson(join(legacyDir, 'identity.json'), true)?.data);
+  if (!legacyId) return false;
+  const fileId = extractRunnerDeviceId(legacyData);
+  return !fileId || fileId === legacyId;
 }
 
 export function migrateLegacyRunnerConfigToDir(
@@ -210,7 +230,7 @@ function readFreshestRunnerJson(
   }
   const rawLegacy = readPlainJsonFile(legacyPath);
   const legacyData =
-    rawLegacy && isLegacyRunnerFileCompatible(osmatRunnerDir, legacyAgentHubDir, rawLegacy) ? rawLegacy : null;
+    rawLegacy && isReadableLegacyMetadata(osmatRunnerDir, legacyAgentHubDir, rawLegacy) ? rawLegacy : null;
   if (osmatData && legacyData && isFileStrictlyNewer(legacyPath, osmatPath)) return legacyData;
   return osmatData ?? legacyData;
 }

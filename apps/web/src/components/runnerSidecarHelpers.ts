@@ -6,6 +6,7 @@
 import { getMessages, type OsmatLocale } from '../i18n/messages';
 import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import { createBoundedAbort, raceWithAbortSignal } from '../utils/boundedAbort';
+import { OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 import type {
   DesktopOsmatRunnerStatus,
   DesktopRunnerActionOutcome,
@@ -166,6 +167,23 @@ export function resolveRunnerBindAction(
     return { forceRebind: true, idleLabel: m.ahRunnerRebindIdle, busyLabel: m.ahRunnerRebindBusy };
   }
   return null;
+}
+
+export function subscribeWakeRefresh(onResume: () => void): () => void {
+  const doc = typeof document !== 'undefined' ? document : null;
+  const win = typeof window !== 'undefined' ? window : null;
+  const handleResume = () => {
+    if (doc && doc.visibilityState !== 'visible') return;
+    onResume();
+  };
+  doc?.addEventListener?.('visibilitychange', handleResume);
+  win?.addEventListener?.('online', handleResume);
+  win?.addEventListener?.(OSMAT_POWER_RESUMED_EVENT, handleResume);
+  return () => {
+    doc?.removeEventListener?.('visibilitychange', handleResume);
+    win?.removeEventListener?.('online', handleResume);
+    win?.removeEventListener?.(OSMAT_POWER_RESUMED_EVENT, handleResume);
+  };
 }
 
 export function formatLocalClockTime(ms: number): string {
