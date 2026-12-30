@@ -20,6 +20,7 @@ import type {
 } from '@osmat/protocol';
 import { firstPromptTitle } from '../lib/codexTranscript';
 import { formatQuotedPrompt, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
+import { resolveModelPriceFromCatalog } from '../lib/usageCost';
 import type {
   ActiveCompareRun,
   ActiveStreamingRun,
@@ -32,7 +33,7 @@ import type {
   RetryCompareTargetParams,
   SendComparePromptOptions,
 } from '../types/product';
-import { getComposerText, setComposerTextValue } from './ephemeralStores';
+import { getComposerText, recordSessionRunUsage, setComposerTextValue } from './ephemeralStores';
 import {
   createProductSession,
   fetchProductJson,
@@ -117,6 +118,25 @@ function updateTarget(
     return updater(t);
   });
   return changed ? { ...run, targets } : run;
+}
+
+export function recordCompareTargetUsage(
+  sessionId: string,
+  ev: Pick<CompareSsePayload, 'type' | 'sessionId' | 'modelId' | 'resolvedModel' | 'usage' | 'ok'>,
+  models: ReadonlyArray<ModelDescriptor>,
+): boolean {
+  if (ev.type !== 'compare_target_done' || (!ev.usage && !ev.ok)) return false;
+  const targetSessionId = (ev.sessionId || sessionId).trim();
+  if (!targetSessionId) return false;
+  const price =
+    resolveModelPriceFromCatalog(models, ev.resolvedModel) ??
+    resolveModelPriceFromCatalog(models, ev.modelId);
+  recordSessionRunUsage(targetSessionId, {
+    turnsExecuted: 1,
+    usage: ev.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reported: false },
+    ...(price ? { price } : {}),
+  });
+  return true;
 }
 
 export function applyCompareSseEvent(
@@ -367,6 +387,8 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
   const [activeCompareRun, setActiveCompareRun] = useState<ActiveCompareRun | null>(null);
   const activeCompareRunRef = useRef<ActiveCompareRun | null>(null);
   activeCompareRunRef.current = activeCompareRun;
+  const modelsRef = useRef<ModelDescriptor[]>(models);
+  modelsRef.current = models;
   const compareStreamAbortsRef = useRef<Set<AbortController>>(new Set());
   const startingCompareCtrlRef = useRef<AbortController | null>(null);
 
@@ -611,6 +633,9 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
                   );
                 }
               } else if (runEpochRef.current === entryEpoch) {
+                if (ev.type === 'compare_target_done') {
+                  recordCompareTargetUsage(sid, ev, modelsRef.current);
+                }
                 deltaBatcher.flush();
                 updateActiveCompareRun((prev) => applyCompareSseEvent(prev, ev));
               }

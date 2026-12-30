@@ -165,8 +165,8 @@ function historicalEntryToCard(
     errorMessage: entry.isError ? (entry.content || undefined) : undefined,
     errorCode: entry.errorCode,
     durationMs,
-    ttftMs: null,
-    usage: null,
+    ttftMs: typeof entry.ttftMs === 'number' && Number.isFinite(entry.ttftMs) && entry.ttftMs > 0 ? entry.ttftMs : null,
+    usage: entry.usage ?? null,
   };
 }
 

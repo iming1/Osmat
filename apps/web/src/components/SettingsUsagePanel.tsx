@@ -9,7 +9,7 @@ import { useI18n } from '../i18n/messages';
 import { useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
 import { formatCompactTokens } from '../lib/agenthubRemoteClient';
 import { formatOptionalUsd } from '../lib/usageCost';
-import { getLocalUsageAggregate } from '../state/ephemeralStores';
+import { getSessionReportedRunCount, useLocalUsageAggregate, useSessionRunUsage } from '../state/ephemeralStores';
 import { knownSessionEntryCount } from '../state/productSessionTree';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -39,6 +39,37 @@ export interface SettingsUsagePanelProps {
   onOpenPluginConfig?: (pluginId: string) => void;
 }
 
+interface LocalUsageMetricsSummary {
+  totalTokens: number;
+  runCount: number;
+  reportedRunCount: number;
+  hasUnreportedRuns: boolean;
+  hasUnpricedRuns: boolean;
+  totalCostUsd: number | null;
+}
+
+function formatLocalTokensMetric(metrics: LocalUsageMetricsSummary | undefined, isEn: boolean): string {
+  if (!metrics || metrics.runCount <= 0) return '--';
+  if (metrics.totalTokens > 0) {
+    return `${formatCompactTokens(metrics.totalTokens)}${metrics.hasUnreportedRuns ? (isEn ? ' (partial)' : '（部分）') : ''}`;
+  }
+  if (metrics.reportedRunCount === 0 && metrics.hasUnreportedRuns) {
+    return isEn ? 'Unavailable' : '未提供';
+  }
+  return '--';
+}
+
+function formatLocalCostMetric(metrics: LocalUsageMetricsSummary | undefined, isEn: boolean): string {
+  if (!metrics || metrics.runCount <= 0) return '--';
+  if (metrics.totalCostUsd !== null) {
+    return `${formatOptionalUsd(metrics.totalCostUsd)}${metrics.hasUnpricedRuns ? (isEn ? ' (partial)' : '（部分）') : ''}`;
+  }
+  if (metrics.reportedRunCount === 0 && metrics.hasUnreportedRuns) {
+    return isEn ? 'Unavailable' : '未提供';
+  }
+  return '--';
+}
+
 export function SettingsUsagePanel({
   store,
   agentHub,
@@ -54,6 +85,8 @@ export function SettingsUsagePanel({
 }: SettingsUsagePanelProps) {
   const { locale, m } = useI18n();
   const isEn = locale === 'en';
+  const localUsage = useLocalUsageAggregate();
+  const activeSessionRunUsage = useSessionRunUsage(store.activeSession?.sessionId);
   const { containerRef, captureOpener } = useSettingsSubViewFocus({
     subView,
     rootView: 'root',
@@ -139,11 +172,22 @@ export function SettingsUsagePanel({
   if (subView === 'local') {
     const archivedCount = store.sessions.filter((s) => s.archived).length;
     const totalCheckpoints = store.checkpoints.length;
-    const localUsage = getLocalUsageAggregate();
-    const localTokensValue = localUsage.totalTokens > 0 ? formatCompactTokens(localUsage.totalTokens) : '--';
-    const localCostValue = localUsage.totalCostUsd !== null
-      ? `${formatOptionalUsd(localUsage.totalCostUsd)}${localUsage.hasUnpricedRuns ? (isEn ? ' (partial)' : '（部分）') : ''}`
-      : '--';
+    const activeSessionCumulative = activeSessionRunUsage?.sessionUsage;
+    const activeReportedRunCount = getSessionReportedRunCount(store.activeSession?.sessionId);
+    const activeSessionMetrics: LocalUsageMetricsSummary | undefined = activeSessionCumulative
+      ? {
+          totalTokens: activeSessionCumulative.inputTokens + activeSessionCumulative.outputTokens,
+          runCount: activeSessionCumulative.runCount,
+          reportedRunCount: activeReportedRunCount,
+          hasUnreportedRuns: activeReportedRunCount < activeSessionCumulative.runCount,
+          hasUnpricedRuns: activeSessionCumulative.hasUnpricedRuns,
+          totalCostUsd: activeSessionCumulative.totalCostUsd,
+        }
+      : undefined;
+    const activeTokensValue = formatLocalTokensMetric(activeSessionMetrics, isEn);
+    const activeCostValue = formatLocalCostMetric(activeSessionMetrics, isEn);
+    const workspaceTokensValue = formatLocalTokensMetric(localUsage, isEn);
+    const workspaceCostValue = formatLocalCostMetric(localUsage, isEn);
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <SettingsSection title={isEn ? 'Local Workspace Summary' : '本机会话与上下文概览'}>
@@ -158,13 +202,23 @@ export function SettingsUsagePanel({
           <SettingsInfoRow title={isEn ? 'Available Models' : '可用模型数'} value={String(store.models.length)} />
           <SettingsDivider />
           <SettingsInfoRow
-            title={isEn ? 'Current Session Tokens (In-Memory)' : '本次会话 Token（内存统计）'}
-            value={localTokensValue}
+            title={isEn ? 'Active Session Tokens (In-Memory)' : '当前会话 Token（内存统计）'}
+            value={activeTokensValue}
           />
           <SettingsDivider />
           <SettingsInfoRow
-            title={isEn ? 'Current Session Est. Spend (In-Memory)' : '本次会话预估费用（内存统计）'}
-            value={localCostValue}
+            title={isEn ? 'Active Session Est. Spend (In-Memory)' : '当前会话预估费用（内存统计）'}
+            value={activeCostValue}
+          />
+          <SettingsDivider />
+          <SettingsInfoRow
+            title={isEn ? 'Workspace Tokens (In-Memory)' : '工作区累计 Token（内存统计）'}
+            value={workspaceTokensValue}
+          />
+          <SettingsDivider />
+          <SettingsInfoRow
+            title={isEn ? 'Workspace Est. Spend (In-Memory)' : '工作区预估费用（内存统计）'}
+            value={workspaceCostValue}
           />
         </SettingsSection>
       </div>
