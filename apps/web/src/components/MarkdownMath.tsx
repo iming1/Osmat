@@ -6,9 +6,123 @@
  * Author: Tanner
  */
 import { memo, useEffect, useState } from 'react';
-import { normalizeLatexDelimiters } from '@xiaoran7/agenthub-remote-core/chat-ux';
+import { normalizeLatexDelimiters as vendorNormalizeLatexDelimiters } from '@xiaoran7/agenthub-remote-core/chat-ux';
 
-export { normalizeLatexDelimiters };
+export function isValidFenceInfoString(fenceChar: string, infoString: string): boolean {
+  return fenceChar !== '`' || !infoString.includes('`');
+}
+
+const INVALID_BACKTICK_FENCE_LINE_RE = /(?:^|\n)[ \t]*`{3,}[^`\n]+`/;
+
+/**
+ * Normalizes `\[...\]` and `\(...\)` LaTeX delimiters to `$$...$$` and `$...$` outside
+ * valid CommonMark fenced code blocks and inline code spans.
+ * Delegates to `@xiaoran7/agenthub-remote-core/chat-ux` on the fast path when no
+ * line-start backtick run has a backtick in its info string (CommonMark 0.31.2 §4.5).
+ */
+export function normalizeLatexDelimiters(markdown: string): string {
+  if (!markdown.includes('\\(') && !markdown.includes('\\[')) {
+    return markdown;
+  }
+  if (!INVALID_BACKTICK_FENCE_LINE_RE.test(markdown)) {
+    return vendorNormalizeLatexDelimiters(markdown);
+  }
+  const len = markdown.length;
+  let out = '';
+  let i = 0;
+  let atLineStart = true;
+
+  while (i < len) {
+    if (atLineStart) {
+      let ws = i;
+      while (ws < len && (markdown[ws] === ' ' || markdown[ws] === '\t')) ws += 1;
+      const ch = markdown[ws];
+      if (ch === '`' || ch === '~') {
+        let run = ws;
+        while (run < len && markdown[run] === ch) run += 1;
+        const fenceLen = run - ws;
+        if (fenceLen >= 3) {
+          const nl = markdown.indexOf('\n', run);
+          const openLineEnd = nl === -1 ? len : nl;
+          if (isValidFenceInfoString(ch, markdown.slice(run, openLineEnd))) {
+            if (nl === -1) {
+              out += markdown.slice(i);
+              break;
+            }
+            const fence = ch.repeat(fenceLen);
+            let scan = nl + 1;
+            let endPos = len;
+            while (scan <= len) {
+              const nextNl = markdown.indexOf('\n', scan);
+              const lineEnd = nextNl === -1 ? len : nextNl;
+              const trimmed = markdown.slice(scan, lineEnd).trim();
+              if (
+                trimmed.length >= fenceLen &&
+                trimmed.startsWith(fence) &&
+                /^[`~]+$/.test(trimmed)
+              ) {
+                endPos = nextNl === -1 ? len : nextNl + 1;
+                break;
+              }
+              if (nextNl === -1) break;
+              scan = nextNl + 1;
+            }
+            out += markdown.slice(i, endPos);
+            i = endPos;
+            atLineStart = true;
+            continue;
+          }
+        }
+      }
+    }
+
+    const ch = markdown[i]!;
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < len && markdown[i + ticks] === '`') ticks += 1;
+      const delim = '`'.repeat(ticks);
+      const close = markdown.indexOf(delim, i + ticks);
+      if (close !== -1) {
+        out += markdown.slice(i, close + ticks);
+        i = close + ticks;
+        atLineStart = false;
+        continue;
+      }
+    }
+
+    if (ch === '\\' && i + 1 < len) {
+      const next = markdown[i + 1]!;
+      if (next === '(') {
+        const close = markdown.indexOf('\\)', i + 2);
+        if (close !== -1 && !markdown.slice(i + 2, close).includes('\n\n')) {
+          const inner = markdown.slice(i + 2, close).trim();
+          if (inner.length > 0) {
+            out += `$${inner}$`;
+            i = close + 2;
+            atLineStart = false;
+            continue;
+          }
+        }
+      } else if (next === '[') {
+        const close = markdown.indexOf('\\]', i + 2);
+        if (close !== -1) {
+          const inner = markdown.slice(i + 2, close).trim();
+          if (inner.length > 0) {
+            out += `\n$$\n${inner}\n$$\n`;
+            i = close + 2;
+            atLineStart = false;
+            continue;
+          }
+        }
+      }
+    }
+
+    out += ch;
+    atLineStart = ch === '\n';
+    i += 1;
+  }
+  return out;
+}
 
 interface KatexModule {
   renderToString: (

@@ -105,7 +105,7 @@ describe('CommonMark backtick fence info-string guard', () => {
     expect(splitMarkdownBlocks(tabbed)).toHaveLength(2);
   });
 
-  it('settles streaming blocks after line-start inline code and defers safely when LaTeX delimiters coexist', () => {
+  it('settles streaming blocks after line-start inline code and keeps late-arriving inline/display LaTeX identical to full split', () => {
     const paragraphs = [
       '```const seed = 0``` 首段行内代码。',
       ...Array.from({ length: 39 }, (_, idx) => `第 ${idx + 2} 段常规流式正文内容。`),
@@ -121,17 +121,48 @@ describe('CommonMark backtick fence info-string guard', () => {
     }
     expect(cache.settledBlocks.length).toBeGreaterThanOrEqual(39);
 
-    // Coexistence with vendored normalizeLatexDelimiters (`\(` / `\[`) defers settlement safely
-    const latexDoc = [
-      '```inlineCode()``` 与公式共存。',
+    // Two-step streaming: chunk 1 has no LaTeX (settles invalid-fence head),
+    // chunk 2 appends inline `\(...\)` or display `\[...\]` LaTeX — every step must match full split.
+    const headChunk = '```sample``` inline.\n\nSecond paragraph.';
+    const headStep = stepStreamingMarkdownCache(EMPTY_STREAMING_CACHE, headChunk);
+    expect(headStep.nextCache.settledBlocks).toEqual(['```sample``` inline.']);
+    expect(headStep.blocks).toEqual(splitMarkdownBlocks(headChunk));
+
+    const fullInline = `${headChunk}\n\nMath \\(x + 1\\).\n\nLast paragraph.`;
+    const inlineStep = stepStreamingMarkdownCache(headStep.nextCache, fullInline);
+    expect(inlineStep.blocks).toEqual(splitMarkdownBlocks(fullInline));
+    expect(inlineStep.blocks).toContain('Math $x + 1$.');
+
+    const fullDisplay = `${headChunk}\n\n\\[\na^2 + b^2 = c^2\n\\]\n\nLast paragraph.`;
+    const displayStep = stepStreamingMarkdownCache(headStep.nextCache, fullDisplay);
+    expect(displayStep.blocks).toEqual(splitMarkdownBlocks(fullDisplay));
+    expect(displayStep.blocks).toContain('$$\na^2 + b^2 = c^2\n$$');
+
+    // LaTeX inside inline code spans and valid tilde fences stays verbatim while following LaTeX normalizes.
+    const mixedDoc = [
+      '```\\(not_math\\)``` and \\(real_math\\).',
       '',
-      '这里有行内公式 \\(x + 1\\) 以及后续段落。',
+      '~~~',
+      '```sample``` inline.',
+      '\\(inside_tilde\\)',
+      '~~~',
       '',
-      '末尾段落。',
+      '\\[',
+      'y = x + 1',
+      '\\]',
     ].join('\n');
-    const latexStep = stepStreamingMarkdownCache(EMPTY_STREAMING_CACHE, latexDoc);
-    expect(latexStep.nextCache.settledBlocks).toHaveLength(0);
-    expect(latexStep.blocks).toEqual(splitMarkdownBlocks(latexDoc));
+    let replayCache = EMPTY_STREAMING_CACHE;
+    for (let cut = 5; cut < mixedDoc.length; cut += 5) {
+      const partial = mixedDoc.slice(0, cut);
+      const step = stepStreamingMarkdownCache(replayCache, partial);
+      replayCache = step.nextCache;
+      expect(step.blocks).toEqual(splitMarkdownBlocks(partial));
+    }
+    const finalMixed = stepStreamingMarkdownCache(replayCache, mixedDoc);
+    expect(finalMixed.blocks).toEqual(splitMarkdownBlocks(mixedDoc));
+    expect(finalMixed.blocks[0]).toBe('```\\(not_math\\)``` and $real_math$.');
+    expect(finalMixed.blocks[1]).toContain('\\(inside_tilde\\)');
+    expect(finalMixed.blocks[2]).toBe('$$\ny = x + 1\n$$');
 
     // Unclosed `\[` after line-start triple-backtick inline code must still block settlement past `\[`
     const unclosedMathDoc = [

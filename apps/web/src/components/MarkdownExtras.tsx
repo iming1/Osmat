@@ -8,7 +8,9 @@
  * Author: Tanner
  */
 import { useEffect, useState, type ReactNode } from 'react';
-import { normalizeLatexDelimiters } from '@xiaoran7/agenthub-remote-core/chat-ux';
+import { isValidFenceInfoString, normalizeLatexDelimiters } from './MarkdownMath';
+
+export { isValidFenceInfoString };
 
 export interface MarkdownBlockSplitResult {
   blocks: string[];
@@ -25,10 +27,6 @@ const BLOCK_DETAILS_CLOSE_RE = /^<\/details>\s*$/i;
 
 export function normalizeMarkdownLineEndings(raw: string): string {
   return raw.indexOf('\r') === -1 ? raw : raw.replace(/\r\n?/g, '\n');
-}
-
-export function isValidFenceInfoString(fenceChar: string, infoString: string): boolean {
-  return fenceChar !== '`' || !infoString.includes('`');
 }
 
 /**

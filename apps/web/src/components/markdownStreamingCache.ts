@@ -3,13 +3,13 @@
  * - Shared by top-level `MarkdownView` and nested container bodies (`NestedMarkdownBody`) without circular imports.
  * Author: Tanner
  */
-import { normalizeLatexDelimiters } from '@xiaoran7/agenthub-remote-core/chat-ux';
 import {
   isValidFenceInfoString,
   normalizeMarkdownLineEndings,
   splitMarkdownBlocks,
   splitMarkdownBlocksWithSettleOffset,
 } from './MarkdownExtras';
+import { normalizeLatexDelimiters } from './MarkdownMath';
 
 export interface StreamingMarkdownCache {
   settledPrefix: string;
@@ -34,8 +34,7 @@ export const EMPTY_STREAMING_CACHE: StreamingMarkdownCache = {
  */
 function mapNormalizedLatexOffsetToLf(lfTail: string, targetNormOffset: number): number {
   if (targetNormOffset <= 0) return 0;
-  const hasLatexDelimiters = lfTail.includes('\\(') || lfTail.includes('\\[');
-  if (!hasLatexDelimiters && !lfTail.includes('`')) {
+  if (!lfTail.includes('\\(') && !lfTail.includes('\\[') && !lfTail.includes('`')) {
     return targetNormOffset <= lfTail.length ? targetNormOffset : 0;
   }
 
@@ -57,9 +56,7 @@ function mapNormalizedLatexOffsetToLf(lfTail: string, targetNormOffset: number):
         if (fenceLen >= 3) {
           const nl = lfTail.indexOf('\n', run);
           const openLineEnd = nl === -1 ? len : nl;
-          if (!isValidFenceInfoString(ch, lfTail.slice(run, openLineEnd))) {
-            if (hasLatexDelimiters) return 0;
-          } else {
+          if (isValidFenceInfoString(ch, lfTail.slice(run, openLineEnd))) {
             const fence = ch.repeat(fenceLen);
             if (nl === -1) return 0;
             let scan = nl + 1;
