@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Android 设置页开启 Shizuku 控屏时生物识别桥接失败静默回退到无签名 `/v1/android/shizuku/arm` 请求的问题：新增 `parseBridgeBiometricApprovalResult` 解析 `requestBiometricApproval` 返回值，桥接返回 `ok: false`、异常 JSON、抛出错误或缺少桥接方法时立即快速失败，直接展示对应本地化错误提示并刷新 Android 状态，不再触发必败的 `403 HARDWARE_SIGNATURE_REQUIRED`。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
