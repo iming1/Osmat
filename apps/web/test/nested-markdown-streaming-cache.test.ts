@@ -189,6 +189,7 @@ describe('NestedMarkdownBody streaming cache & parity', () => {
     };
     expect(render('100. Alpha\n\n\t\t- Beta')).toContain('md-list-nested');
     expect(render('1. Alpha\n\n\t- Beta')).not.toContain('md-list-nested');
+    expect(render('```invalid`info\n\n1. Alpha\n\n\t- Beta')).not.toContain('md-list-nested');
     expect(render('10000. Alpha\n\n\t\t- Beta')).not.toContain('md-list-nested');
     expect(render('1.\tAlpha\n\n     - Beta')).not.toContain('md-list-nested');
     expect(render('1.\tAlpha\n\n      - Beta')).toContain('md-list-nested');

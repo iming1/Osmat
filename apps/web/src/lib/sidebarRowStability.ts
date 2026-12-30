@@ -8,7 +8,7 @@
 import type { AgentHubSidebarSubItem, SessionLiveStatus } from './agenthubSessionTree';
 import type { RemoteRunnerInfo } from './agenthubRemoteClient';
 import { uniqueRunnerDevices } from './agenthubRunnerLabels';
-import { canonicalSubagentLookupKeys, subItemMatchesQuery } from './agenthubSubagentTree';
+import { canonicalSubagentLookupKeys } from './agenthubSubagentTree';
 import { conversationSelectionKey, type Conversation } from './conversationList';
 import type { ActiveRemoteTarget } from '../state/useAgentHubActions';
 
@@ -72,6 +72,7 @@ export function areConversationsDisplayEqual(prev: Conversation, next: Conversat
     prev.workspacePath !== next.workspacePath ||
     prev.workspaceLeaf !== next.workspaceLeaf ||
     prev.model !== next.model ||
+    prev.lastActivityAtMs !== next.lastActivityAtMs ||
     prev.canOpen !== next.canOpen ||
     prev.pendingCount !== next.pendingCount ||
     !isStatusEqual(prev.status, next.status)
@@ -88,6 +89,7 @@ export function areConversationsDisplayEqual(prev: Conversation, next: Conversat
       (prev.session.groupId ?? null) === (next.session.groupId ?? null) &&
       prev.session.workspacePath === next.session.workspacePath &&
       prev.session.workspaceLabel === next.session.workspaceLabel &&
+      prev.session.activeLeafId === next.session.activeLeafId &&
       prev.mirror?.runnerId === next.mirror?.runnerId &&
       prev.mirror?.hubSessionId === next.mirror?.hubSessionId &&
       prev.mirror?.providerSessionId === next.mirror?.providerSessionId
@@ -98,6 +100,8 @@ export function areConversationsDisplayEqual(prev: Conversation, next: Conversat
     return (
       prev.hubSessionId === next.hubSessionId &&
       prev.providerSessionId === next.providerSessionId &&
+      prev.boundSession?.hostGeneration === next.boundSession?.hostGeneration &&
+      prev.boundSession?.currentTurnId === next.boundSession?.currentTurnId &&
       prev.runnerOnline === next.runnerOnline &&
       prev.executionState === next.executionState &&
       prev.controlConnected === next.controlConnected &&
@@ -147,11 +151,9 @@ export interface SidebarRowRenderContext {
   activeSessionId: string;
   activeProviderKey?: string;
   activeCanonicalKeys: ReadonlySet<string> | null;
-  searchLower: string;
   hasActiveRetry: boolean;
   batchMode: boolean;
   batchSelectedKeys: ReadonlySet<string>;
-  expandedOverrides: ReadonlyMap<string, boolean>;
   renamingId: string | null;
 }
 
@@ -160,11 +162,9 @@ export function buildSidebarRowRenderContext(params: {
   activeSessionId: string;
   activeSessionProviderId?: string;
   activeSessionAgent?: string;
-  searchQuery: string;
   hasActiveRetry: boolean;
   batchMode: boolean;
   batchSelectedKeys: ReadonlySet<string>;
-  expandedOverrides: ReadonlyMap<string, boolean>;
   renamingId: string | null;
 }): SidebarRowRenderContext {
   return {
@@ -178,11 +178,9 @@ export function buildSidebarRowRenderContext(params: {
           params.activeSessionAgent,
         ))
       : null,
-    searchLower: params.searchQuery.trim().toLowerCase(),
     hasActiveRetry: params.hasActiveRetry,
     batchMode: params.batchMode,
     batchSelectedKeys: params.batchSelectedKeys,
-    expandedOverrides: params.expandedOverrides,
     renamingId: params.renamingId,
   };
 }
@@ -198,26 +196,20 @@ export function resolveSidebarRowRenderState(
       (source.hubSessionId === ctx.activeTarget.hubSessionId ||
         (!!source.providerSessionId && ctx.activeProviderKey === source.providerSessionId.toLowerCase()))
     : item.kind === 'local' && item.session.sessionId === ctx.activeSessionId);
-  const selectedChild = !ctx.batchMode && item.kind !== 'local' && ctx.activeTarget && item.childItems?.length
-    ? item.childItems.find((sub) =>
+  const selectedChild = !ctx.batchMode && ctx.activeTarget && source?.childItems?.length
+    ? source.childItems.find((sub) =>
         sub.runnerId === ctx.activeTarget!.runnerId &&
         (sub.hubSessionId === ctx.activeTarget!.hubSessionId ||
           (ctx.activeCanonicalKeys !== null &&
             canonicalSubagentLookupKeys(sub.runnerId, sub.providerSessionId, item.agent, sub.rawId)
               .some((ck) => ctx.activeCanonicalKeys!.has(ck)))))
     : undefined;
-  const hasSearchMatchChild = Boolean(
-    ctx.searchLower && item.kind !== 'local' && item.childItems?.some((sub) => subItemMatchesQuery(sub, ctx.searchLower)),
-  );
-  const manualExpand = ctx.expandedOverrides.get(selectionKey);
-  const isExpanded = manualExpand !== undefined ? manualExpand : Boolean(selectedChild || hasSearchMatchChild);
   const isChecked = ctx.batchMode && ctx.batchSelectedKeys.has(selectionKey);
   const reconnecting = isSelected && item.status.dotClass === 'running' && ctx.hasActiveRetry;
   const isRenaming = item.kind === 'local' && ctx.renamingId === item.session.sessionId;
   return {
     isSelected,
     selectedChildKey: selectedChild?.key ?? null,
-    isExpanded,
     isChecked,
     reconnecting,
     isRenaming,

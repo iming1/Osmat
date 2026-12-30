@@ -167,6 +167,7 @@ import { AgentHubComposer, type AgentHubComposerProps, type AgentHubComposerSubm
 import { AgentHubComposerDock, type AgentHubComposerDockProps, type ComposerDraftHandoff } from '../src/components/AgentHubComposerDock';
 import { AgentHubQueuedBanner } from '../src/components/AgentHubQueuedBanner';
 import { ComposerToolbar } from '../src/components/ComposerToolbar';
+import type { ComposerPromptToolbarConfig } from '../src/components/ComposerPromptToolbarControl';
 
 const DockFn = (AgentHubComposerDock as unknown as { type: (p: AgentHubComposerDockProps) => ReactElement }).type;
 const ComposerFn = (AgentHubComposer as unknown as { type: (p: AgentHubComposerProps) => ReactElement }).type;
@@ -236,6 +237,7 @@ function makeRunningSession(hubSessionId: string): RemoteSessionInfo {
 
 function createDockHarness(options: {
   hubSessionId: string;
+  onOpenLibrary?: () => void;
   isMobile?: boolean;
   codexGoal?: boolean;
   canSendGoalNow?: boolean;
@@ -273,6 +275,7 @@ function createDockHarness(options: {
     modelOptions: [],
     codexGoal: options.codexGoal ?? false,
     canSendGoalNow: options.canSendGoalNow ?? false,
+    onOpenLibrary: options.onOpenLibrary,
     nativeCommands: [
       { id: 'compact', name: 'compact', description: 'Compact context' },
       { id: 'review', name: 'review', description: 'Review diff' },
@@ -326,6 +329,20 @@ describe('Quoted slash steer guard and slash-first quote formatting', () => {
   afterEach(() => {
     while (activeHarnesses.length > 0) unmountHarness(activeHarnesses.pop()!);
     vi.unstubAllGlobals();
+  });
+
+  it('opens the prompt library from a connected session without sending or clearing the draft', () => {
+    installFakeDom();
+    const onOpenLibrary = vi.fn();
+    const ctx = createDockHarness({ hubSessionId: 'hub_manage_prompts', onOpenLibrary });
+    activeHarnesses.push(ctx.dockH, ctx.compH);
+    ctx.renderBoth().composerProps.onPromptDraftChange('/review');
+    const picker = ctx.renderBoth().toolbar.props.promptPicker as ComposerPromptToolbarConfig;
+    picker.onOpenLibrary!();
+    expect(onOpenLibrary).toHaveBeenCalledOnce();
+    expect(ctx.renderBoth().composerProps.promptDraft).toBe('/review');
+    expect(ctx.onDispatchPayload).not.toHaveBeenCalled();
+    expect(ctx.enqueue).not.toHaveBeenCalled();
   });
 
   it('queues quoted /compact and /review with leading slash preserved and matching "Add to queue" label', async () => {
@@ -512,7 +529,7 @@ describe('Quoted slash steer guard and slash-first quote formatting', () => {
     expect(ctx.onDispatchPayload.mock.calls[0]?.[1]).toBe(false);
   });
 
-  it('hides Send Now in AgentHubQueuedBanner for quoted slash prompts and handles queued retry cleanly', async () => {
+  it('only offers immediate steering for regular queued prompts', async () => {
     installFakeDom();
 
     const slashBannerHtml = renderToStaticMarkup(
@@ -524,14 +541,13 @@ describe('Quoted slash steer guard and slash-first quote formatting', () => {
         queueLength: 1,
         queueIndex: 0,
         sendingQueued: false,
-        canSend: false,
         canSteer: true,
         onFlushQueuedNow: vi.fn(),
         onEditQueued: vi.fn(),
         onCancelQueued: vi.fn(),
       }),
     );
-    expect(slashBannerHtml).not.toContain('Send Now');
+    expect(slashBannerHtml).not.toContain('Steer now');
 
     const normalBannerHtml = renderToStaticMarkup(
       createElement(AgentHubQueuedBanner, {
@@ -542,14 +558,13 @@ describe('Quoted slash steer guard and slash-first quote formatting', () => {
         queueLength: 1,
         queueIndex: 0,
         sendingQueued: false,
-        canSend: false,
         canSteer: true,
         onFlushQueuedNow: vi.fn(),
         onEditQueued: vi.fn(),
         onCancelQueued: vi.fn(),
       }),
     );
-    expect(normalBannerHtml).toContain('Send Now');
+    expect(normalBannerHtml).toContain('aria-label="Steer now"');
 
     // Failed quoted /compact at queue head while active turn is running: retry re-enqueues without steering
     const retrySlash = createDockHarness({

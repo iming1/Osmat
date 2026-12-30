@@ -4,10 +4,12 @@ import android.content.Context
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -176,35 +178,33 @@ class ShizukuStepExecutor(
         includeScreenshot: Boolean = false,
         displayMode: String? = null,
     ): JsonObject = mutex.withLock {
-        val status = backend.refreshStatus()
-        if (!status.binderAlive) {
-            return@withLock errorJson("SHIZUKU_NOT_RUNNING", status.lastError ?: "Shizuku service is not running.", recoverable = true)
+        val job = currentCoroutineContext().job
+        backend.attachStepJob(job)
+        try {
+            checkActuationPreflight()?.let { return@withLock it }
+            val requestedMode = displayMode?.trim().orEmpty()
+            val activeVdId = (virtualDisplaySession?.displayId ?: backend.activeDisplayId())?.takeIf { it > 0 }
+            val targetDisplayId = when {
+                requestedMode.isEmpty() -> activeVdId ?: 0
+                requestedMode.equals(MODE_MAIN_SCREEN, ignoreCase = true) -> 0
+                requestedMode.equals(MODE_VIRTUAL_DISPLAY, ignoreCase = true) -> activeVdId ?: return@withLock errorJson(
+                    "VIRTUAL_DISPLAY_UNAVAILABLE",
+                    "No active VirtualDisplay session is available to observe.",
+                    recoverable = true,
+                )
+                else -> activeVdId ?: 0
+            }
+            val modeLabel = if (targetDisplayId > 0) MODE_VIRTUAL_DISPLAY else MODE_MAIN_SCREEN
+            observeInternal(targetDisplayId, modeLabel, includeScreenshot)
+        } finally {
+            backend.attachStepJob(null)
         }
-        if (!status.permissionGranted) {
-            return@withLock errorJson("SHIZUKU_PERMISSION_NEEDED", "Shizuku permission has not been granted.", recoverable = true)
-        }
-        if (controller.isKeyguardLocked()) {
-            return@withLock errorJson("USER_UNLOCK_REQUIRED", "Device keyguard is locked; unlock screen to observe.", recoverable = true)
-        }
-        val requestedMode = displayMode?.trim().orEmpty()
-        val activeVdId = (virtualDisplaySession?.displayId ?: backend.activeDisplayId())?.takeIf { it > 0 }
-        val targetDisplayId = when {
-            requestedMode.isEmpty() -> activeVdId ?: 0
-            requestedMode.equals(MODE_MAIN_SCREEN, ignoreCase = true) -> 0
-            requestedMode.equals(MODE_VIRTUAL_DISPLAY, ignoreCase = true) -> activeVdId ?: return@withLock errorJson(
-                "VIRTUAL_DISPLAY_UNAVAILABLE",
-                "No active VirtualDisplay session is available to observe.",
-                recoverable = true,
-            )
-            else -> activeVdId ?: 0
-        }
-        val modeLabel = if (targetDisplayId > 0) MODE_VIRTUAL_DISPLAY else MODE_MAIN_SCREEN
-        observeInternal(targetDisplayId, modeLabel, includeScreenshot)
     }
 
     suspend fun executeActions(
         actions: List<String>,
         includeScreenshot: Boolean = false,
+        expectedTap: JsonElement? = null,
     ): JsonObject = mutex.withLock {
         val job = currentCoroutineContext().job
         backend.attachStepJob(job)
@@ -222,6 +222,22 @@ class ShizukuStepExecutor(
                 is LiveScreenVerification.Verified -> verified.screen
             }
             val batchBaselineScreen = cachedScreen ?: currentScreen
+            if (expectedTap != null) {
+                val node = currentScreen.elements.singleOrNull { actions.singleOrNull() == "tap #${it.id}" }
+                if (displayId != 0 || node == null || node.editable || !node.clickable ||
+                    node.packageName != currentScreen.packageName || expectedTap != buildJsonObject {
+                        put("displayId", displayId)
+                        put("packageName", node.packageName)
+                        put("id", node.id)
+                        put("label", node.text.ifEmpty { node.desc })
+                        put("x", node.centerX)
+                        put("y", node.centerY)
+                    }
+                ) {
+                    cachedScreen = null
+                    return@withLock errorJson("STALE_ELEMENT", "Recorded tap no longer matches the screen.", recoverable = true)
+                }
+            }
 
             var needsLiveVerification = false
             var pendingSettle = false
@@ -460,6 +476,14 @@ class ShizukuStepExecutor(
         modeLabel: String,
         includeScreenshot: Boolean,
     ): JsonObject = withDisplay0OverlayHidden(displayId, enabled = includeScreenshot) {
+        currentCoroutineContext().ensureActive()
+        if (!controller.isArmed) {
+            return@withDisplay0OverlayHidden errorJson(
+                "SHIZUKU_DISARMED",
+                "Shizuku actuator is disarmed; arm before observing screen.",
+                recoverable = true,
+            )
+        }
         val (w, h) = backend.displaySize(displayId)
         val parsed = captureParsedTree(displayId, modeLabel, w, h)
         val fence = evaluateFence(parsed)
@@ -582,6 +606,7 @@ class ShizukuStepExecutor(
                 fallbackActivity = activeActivity,
             )
         }
+        currentCoroutineContext().ensureActive()
         val dump = withDisplay0OverlayHidden(0) { backend.dumpUiXml(0) }
         val parsed = ShizukuDisplayInspector.buildMainDisplayScreen(
             query = query,
