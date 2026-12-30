@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 加固 Android 端 `AgentHubGatewayClient` 与跨设备委派的账号代次围栏及工作区校验：为 `POST`/`PUT`/`DELETE` 补齐 `openConnection()` 前、`outputStream.write()` 前与返回响应前的 `accountGeneration` 校验（保留非切换账号网络切换时的单次写语义）；在 `dispatch_session`、`cancel_session`、`buildPeersResponseJson` 与 `resolveRemoteControlSessionOutcome` 入口固定 `accountGeneration` 并透传至网关代理，跨步切换账号时快速失败返回 `409 ACCOUNT_SWITCHED`；将工作区校验收敛为与桌面端一致的 `REMOTE_WORKSPACE_ID_RE`（`^ws-[A-Za-z0-9_-]{1,24}-[0-9a-f]{16}$`），畸形或无合法工作区统一返回 `400 INVALID_WORKSPACE_ID`，并在新建委派回执中附带 `workspaceId`。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。

@@ -278,7 +278,7 @@ class AndroidCrossDeviceReceiptParserTest {
                           "hello": {
                             "device_name": "ReceiptBox",
                             "host_generation": "hg-7",
-                            "workspaces": ["ws-main"]
+                            "workspaces": ["ws-main-0123456789abcdef"]
                           }
                         }
                       ],

@@ -25,10 +25,11 @@ internal object AndroidCrossDeviceReceiptParser {
         hubId: String,
         cmdId: String,
         cursor: Long,
+        workspaceId: String? = null,
     ): AndroidCrossDevicePcClient.PcToolExecutionResult {
         val ack = if (res.ok) json.parseObjectOrNull(res.bodyJson) else null
         if (ack == null) {
-            return indeterminateResult(res, runnerId, hubId, cmdId, cursor)
+            return indeterminateResult(res, runnerId, hubId, cmdId, cursor, workspaceId)
         }
 
         val receipt = ack["receipt"].asJsonObjectOrNull() ?: ack
@@ -45,7 +46,7 @@ internal object AndroidCrossDeviceReceiptParser {
             (envelopeId.isNotEmpty() && envelopeId != cmdId) ||
             (receiptId.isNotEmpty() && receiptId != cmdId)
         ) {
-            return indeterminateResult(res, runnerId, hubId, cmdId, cursor)
+            return indeterminateResult(res, runnerId, hubId, cmdId, cursor, workspaceId)
         }
 
         if (reportedStatus == "rejected" || reportedStatus == "failed" || envelopeOkFalse) {
@@ -69,6 +70,7 @@ internal object AndroidCrossDeviceReceiptParser {
                 put("message", message)
                 put("runnerId", runnerId)
                 put("hubSessionId", hubId)
+                if (!workspaceId.isNullOrBlank()) put("workspaceId", workspaceId)
                 put("commandId", cmdId)
                 put("cursor", cursor)
             }.toString()
@@ -84,7 +86,7 @@ internal object AndroidCrossDeviceReceiptParser {
         val validAccepted = reportedStatus == "accepted" || reportedStatus == "running" || reportedStatus == "succeeded"
 
         if (!validQueued && !validAccepted) {
-            return indeterminateResult(res, runnerId, hubId, cmdId, cursor)
+            return indeterminateResult(res, runnerId, hubId, cmdId, cursor, workspaceId)
         }
 
         val payload = buildJsonObject {
@@ -92,6 +94,7 @@ internal object AndroidCrossDeviceReceiptParser {
             put("status", reportedStatus)
             put("runnerId", runnerId)
             put("hubSessionId", hubId)
+            if (!workspaceId.isNullOrBlank()) put("workspaceId", workspaceId)
             put("commandId", cmdId)
             put("cursor", cursor)
         }.toString()
@@ -118,6 +121,7 @@ internal object AndroidCrossDeviceReceiptParser {
         hubId: String,
         cmdId: String,
         cursor: Long,
+        workspaceId: String? = null,
     ): AndroidCrossDevicePcClient.PcToolExecutionResult {
         val payload = buildJsonObject {
             put("ok", false)
@@ -126,6 +130,7 @@ internal object AndroidCrossDeviceReceiptParser {
             put("message", MSG_OUTCOME_UNKNOWN)
             put("runnerId", runnerId)
             put("hubSessionId", hubId)
+            if (!workspaceId.isNullOrBlank()) put("workspaceId", workspaceId)
             put("commandId", cmdId)
             put("cursor", cursor)
         }.toString()
