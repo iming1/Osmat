@@ -362,6 +362,25 @@ describe('sessionExport formatting & sanitization', () => {
     expect(renderSessionExportHtml(out.document)).toContain('Literal');
   });
 
+  it.each(['\u00a0', '\u3000', '\u2003', '\u202f'])('rejects non-ASCII fence suffixes in lists: %j', space => {
+    for (const prefix of ['- ', '10. ']) {
+      const indent = ' '.repeat(prefix.length);
+      for (const marker of ['```', '````', '~~~', '~~~~']) {
+        const example = [
+          prefix + marker + 'xml',
+          indent + marker + space,
+          indent + '<thinking>Literal</thinking>',
+          indent + marker + ' \t',
+        ].join('\r\n');
+        const out = formatRemoteSessionExport({
+          session: makeRemoteSession(),
+          items: [{ id: 'reply', kind: 'assistant', text: `${example}\r\n<thought>Check</thought>Answer` }],
+        });
+        expect(out.document.transcript[0]).toMatchObject({ content: `${example}\r\nAnswer`, thinking: 'Check' });
+      }
+    }
+  });
+
   it('keeps an indented paragraph continuation distinct from an indented code block', () => {
     const out = formatRemoteSessionExport({
       session: makeRemoteSession(),

@@ -322,11 +322,12 @@ function splitExportThinking(text: string) {
   for (const line of text.replaceAll('&', '&amp;').split(/(?<=\n)/)) {
     const prefix = /^(?: {0,3}>[ \t]?)*/.exec(line)![0];
     const quoteDepth = prefix.split('>').length - 1;
-    const body = line.slice(prefix.length).trimEnd();
-    if (fence && (quoteDepth < fence.depth || (body && !body.startsWith(' '.repeat(fence.indent))))) fence = undefined;
+    const body = line.slice(prefix.length).replace(/\r?\n$/, '');
+    const blank = /^[ \t]*$/.test(body);
+    if (fence && (quoteDepth < fence.depth || (!blank && !body.startsWith(' '.repeat(fence.indent))))) fence = undefined;
     if (fence) {
       const closing = body.slice(fence.indent);
-      if (quoteDepth === fence.depth && /^ {0,3}(?:`{3,}|~{3,})$/.test(closing) && closing.trimStart().startsWith(fence.marker)) {
+      if (quoteDepth === fence.depth && /^ {0,3}(?:`{3,}|~{3,})[ \t]*$/.test(closing) && closing.trimStart().startsWith(fence.marker)) {
         fence = undefined;
       }
       blocks.push(protect(line));
@@ -339,11 +340,11 @@ function splitExportThinking(text: string) {
       flush();
       fence = { marker: opening[2]!, depth, indent: opening[1]?.length ?? 0 };
       blocks.push(protect(line));
-    } else if (!paragraph && /^(?: {4}| {0,3}\t)/.test(body)) {
-      blocks.push(protect(line));
-    } else if (!body) {
+    } else if (blank) {
       flush();
       blocks.push(line);
+    } else if (!paragraph && /^(?: {4}| {0,3}\t)/.test(body)) {
+      blocks.push(protect(line));
     } else {
       paragraph += line;
     }
