@@ -153,7 +153,7 @@ function flushEffects() {
   }
 }
 
-async function flushMicrotasks(turns = 6) {
+async function flushMicrotasks(turns = 20) {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
   }
@@ -325,15 +325,15 @@ describe('RemoteDesktopStage reactive mobileControls', () => {
 
       // Mount on mobile -> initial quality is 'smooth', first JPEG capture uses mobile maxWidth 840
       renderStage(true);
-      await flushMicrotasks(10);
+      await flushMicrotasks();
       expect(captureWidths).toEqual([840]);
 
       // Resize to desktop while first capture is in flight, then complete it and advance capture delay
       renderStage(false);
       releaseCapture();
-      await flushMicrotasks(10);
+      await flushMicrotasks();
       await vi.advanceTimersByTimeAsync(2_000);
-      await flushMicrotasks(10);
+      await flushMicrotasks();
 
       // Next capture iteration uses desktop smooth maxWidth 1024 without restarting DesktopStream
       expect(streamMock.runCount).toBe(1);
