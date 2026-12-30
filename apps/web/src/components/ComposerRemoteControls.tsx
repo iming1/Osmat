@@ -444,6 +444,7 @@ export interface AgentHubComposerProps {
   nativeCommands?: ReadonlyArray<NativeSlashCommand>;
   customCommands?: ReadonlyArray<SlashCommandDocument>;
   promptSnippets?: ReadonlyArray<PromptSnippet>;
+  onOpenLibrary?: () => void;
   isMobile: boolean;
   isEn: boolean;
   stageVisible?: boolean;
@@ -458,6 +459,7 @@ export interface AgentHubComposerProps {
   canEnqueuePrompt?: boolean;
   writeBlockedReason?: string;
   canSteer?: boolean;
+  canFlushQueuedNow?: boolean;
   runningSend?: RunningSendMode;
   queueLength?: number;
   queueItemId?: string;
