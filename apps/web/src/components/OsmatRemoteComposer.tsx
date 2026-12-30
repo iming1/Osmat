@@ -1,15 +1,15 @@
 import {
-  Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
+  Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { supportedReasoningEffort } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
-  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText, isWithinLocalImageBudget,
-  resolveComposerGitBadgeState, resolveComposerWorkspaceInfo, resolveRemoteLaunchReservedSlashCommandIds,
-  submitMidRunPrompt, submitRemoteWorkspaceLaunch,
+  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText,
+  isWithinLocalImageBudget, resolveComposerGitBadgeState, resolveComposerWorkspaceInfo,
+  resolveRemoteLaunchReservedSlashCommandIds, submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
+import { guardLocalModelSubmitReadiness } from '../lib/quickProviderSetup';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { buildCleanRunnerWorkspaces, formatRemoteAgentDisplayName, normalizeReadableWorkspacePath, resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
@@ -404,6 +404,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       return;
     }
     if (!checkLocalImages()) return;
+    if (!guardLocalModelSubmitReadiness(store, t.composerSetupRequiredToast)) return;
     submitLocalOrComparePrompt({
       store, compareModelIds: compareTargets.modelIds, cleanedPrompt: alreadyExpanded ? rawText : compareTargets.cleanedPrompt,
       expandedPrompt: alreadyExpanded ? rawText : undefined,
