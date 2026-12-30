@@ -17,6 +17,7 @@ import { runWithDocumentSubmitPreflight, type DocumentSubmitModelLike } from './
 import type { DocumentExtractFetchFn } from './documentAttachmentIntake';
 import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
 import type { RemoteLaunchTarget } from '../components/ComposerRemoteTargetPicker';
+import { isSameWorkspacePath } from '../components/composerWorkspaceSelection';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { RunningSendMode } from '../state/uiPreferences';
 import type { ComposerImageAttachment, OsmatProductStore, QuotedSnippet } from '../types/product';
@@ -47,15 +48,15 @@ export function isWithinLocalImageBudget(images: ReadonlyArray<{ sizeBytes: numb
 
 export function resolveComposerGitBadgeState(params: {
   workspaces: OsmatProductStore['workspaces'];
-  selectedWorkspacePath: string;
   currentWsPath: string;
   hostCapabilities: OsmatProductStore['hostCapabilities'];
 }) {
-  const activeWorkspaceEntry =
-    params.workspaces.find(
-      (w) => w.path === params.selectedWorkspacePath || (params.currentWsPath && w.path.toLowerCase() === params.currentWsPath.toLowerCase()),
-    ) ?? null;
-  const matchesRoot = Boolean(params.currentWsPath && params.currentWsPath === params.hostCapabilities.workspaceRoot);
+  const { currentWsPath, hostCapabilities } = params;
+  const activeWorkspaceEntry = params.workspaces.find(
+    (entry) => isSameWorkspacePath(entry.path, currentWsPath, hostCapabilities.platform),
+  ) ?? null;
+  const matchesRoot = activeWorkspaceEntry?.isGitRepo !== false &&
+    isSameWorkspacePath(currentWsPath, hostCapabilities.workspaceRoot, hostCapabilities.platform);
   return {
     activeWorkspaceEntry,
     activeGitBranch: activeWorkspaceEntry?.gitBranch || (matchesRoot ? params.hostCapabilities.gitBranch : undefined),
@@ -705,14 +706,8 @@ export function resolveComposerWorkspaceInfo(
   activeSession: OsmatProductStore['activeSession'],
   selectedWorkspacePath: string,
 ): { currentWsPath: string; currentWsLabel: string } {
-  let currentWsPath = '';
-  if (activeSession?.workspacePath) {
-    const raw = activeSession.workspacePath.trim();
-    currentWsPath = raw === '.' ? '' : raw;
-  } else if (!activeSession || activeSession.workspaceLabel !== '') {
-    const raw = (selectedWorkspacePath || '').trim();
-    currentWsPath = raw === '.' ? '' : raw;
-  }
+  const raw = activeSession?.workspacePath || (activeSession?.workspaceLabel === '' ? '' : selectedWorkspacePath);
+  const currentWsPath = raw?.trim() && raw.trim() !== '.' ? raw : '';
   let currentWsLabel = '';
   if (!currentWsPath) {
     const saved = (activeSession?.workspaceLabel ?? '').trim();

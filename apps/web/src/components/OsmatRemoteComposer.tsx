@@ -1,15 +1,16 @@
 import {
-  Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
+  Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { supportedReasoningEffort } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
-  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText, isWithinLocalImageBudget,
+  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText,
   resolveComposerGitBadgeState, resolveComposerWorkspaceInfo, resolveRemoteLaunchReservedSlashCommandIds,
   submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
+import { focusAfterQueueEdit, validateLocalAttachmentBudget } from '../lib/composerQueueEdit';
+import { guardLocalModelSubmitReadiness } from '../lib/quickProviderSetup';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { buildCleanRunnerWorkspaces, formatRemoteAgentDisplayName, normalizeReadableWorkspacePath, resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
@@ -201,10 +202,10 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const agentLabel = activeRemoteAgentLabel || (currentAgent?.id === 'osmat' ? 'Osmat' : currentAgent?.label || store.selectedAgentId);
   const { activeWorkspaceEntry, activeGitBranch, activeGitDirty, activeGitAhead, activeGitBehind } = useMemo(
     () => resolveComposerGitBadgeState({
-      workspaces: store.workspaces, selectedWorkspacePath: store.selectedWorkspacePath,
+      workspaces: store.workspaces,
       currentWsPath, hostCapabilities: store.hostCapabilities,
     }),
-    [currentWsPath, store.hostCapabilities, store.selectedWorkspacePath, store.workspaces],
+    [currentWsPath, store.hostCapabilities, store.workspaces],
   );
 
   const triggerLabel = useMemo(() => {
@@ -360,15 +361,16 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   });
 
   const stopRun = () => void (isCurrentSessionCompareRunning ? store.abortCompareGroup?.() : store.abortRun());
-  const checkLocalImages = () => {
-    if (isWithinLocalImageBudget(attachedImages)) return true;
-    store.pushToast(isEn ? 'Use up to 5 MiB per image and 20 MiB in total.' : '本机图片每张不超过 5 MiB，合计不超过 20 MiB');
+  const checkLocalAttachments = () => {
+    const budgetError = validateLocalAttachmentBudget(attachedImages, attachedDocuments, isEn);
+    if (!budgetError) return true;
+    store.pushToast(budgetError);
     return false;
   };
 
   const dispatchMidRunPrompt = (rawText: string, alternate = false, alreadyExpanded = false) => {
     imeGuard.reset();
-    if (!canSendIdle || !checkLocalImages()) return;
+    if (!canSendIdle || !checkLocalAttachments()) return;
     if (isCurrentSessionCompareRunning) {
       store.pushToast(isEn ? 'Finish the comparison before sending.' : '请等模型对比结束后再发送');
       return;
@@ -403,7 +405,8 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       setOpenMenu('workspace');
       return;
     }
-    if (!checkLocalImages()) return;
+    if (!checkLocalAttachments()) return;
+    if (!guardLocalModelSubmitReadiness(store, t.composerSetupRequiredToast)) return;
     submitLocalOrComparePrompt({
       store, compareModelIds: compareTargets.modelIds, cleanedPrompt: alreadyExpanded ? rawText : compareTargets.cleanedPrompt,
       expandedPrompt: alreadyExpanded ? rawText : undefined,
@@ -649,7 +652,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
           onPromoteToSteer={store.streamingRun && (!isCurrentSessionRunning || store.connectionMode === 'browser-local')
             ? undefined : store.promoteQueuedPromptToSteer}
           onRemoveItem={store.removeQueuedPrompt}
-          onEditItem={store.editQueuedPrompt}
+          onEditItem={store.editQueuedPrompt ? (id) => focusAfterQueueEdit(store.editQueuedPrompt?.(id), textareaRef) : undefined}
           onCancel={() => store.enqueuePrompt('', store.activeSession?.sessionId)}
         />
         <form
