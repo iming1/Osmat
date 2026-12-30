@@ -10,7 +10,7 @@ import { useRemoteTimelineFind } from '../lib/remoteChatFind';
 import { isLiveWaitingExecutionState, isRemoteSessionRunning } from '../lib/agenthubSessionTree';
 import { AgentHubControlStrip, useSessionControl } from './AgentHubControlStrip';
 import { resolveCodexControlView } from '../lib/codexControlView';
-import { resolveAnchoredRemoteTurnStart } from '../lib/liveTurnProgress';
+import { resolveAnchoredRemoteTurnStart, setRemoteTurnAnchorObserved } from '../lib/liveTurnProgress';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
 import {
   isOpaqueWorkspaceId,
@@ -53,6 +53,7 @@ export interface AgentHubMainStageProps {
   onFindInChatOpenChange?: (open: boolean) => void;
   onFindInChatQueryChange?: (query: string) => void;
   onOpenDesktop?: RemoteDesktopStore['openRemoteDesktop'];
+  onOpenLibrary?: () => void;
   onScroll?: (event: UIEvent<HTMLDivElement>) => void;
 }
 
@@ -72,6 +73,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   onFindInChatOpenChange,
   onFindInChatQueryChange,
   onOpenDesktop,
+  onOpenLibrary,
   onScroll,
 }: AgentHubMainStageProps) {
   const { locale, t } = useI18n();
@@ -155,6 +157,12 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     () => resolveAnchoredRemoteTurnStart(sessionScopeKey, activeTurnKey, isRemoteRunning, session.lastActivityAtMs, undefined, { isWaiting: waiting }),
     [activeTurnKey, isRemoteRunning, session.lastActivityAtMs, sessionScopeKey, waiting],
   );
+  useEffect(() => {
+    setRemoteTurnAnchorObserved(sessionScopeKey, true);
+    return () => {
+      setRemoteTurnAnchorObserved(sessionScopeKey, false);
+    };
+  }, [sessionScopeKey]);
 
   const lastItemLen = (activeItems.at(-1)?.text.length ?? 0) + (activeItems.at(-1)?.output?.length ?? 0);
   const contentVersion = `${activeItems.length}:${activePendingApprovals.length}:${activePendingQuestions.length}:${isRemoteRunning ? 1 : 0}:${showToolActivity ? 1 : 0}:${showReasoning ? 1 : 0}:${mergeAdjacentTools ? 1 : 0}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
@@ -635,6 +643,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           codexGoal={codexGoal}
           canSendGoalNow={canSendGoalNow}
           nativeCommands={agentHub.activeNativeCommands}
+          onOpenLibrary={onOpenLibrary}
           isMobile={isMobile}
           isEn={isEn}
           isRemoteRunning={isRemoteRunning}
