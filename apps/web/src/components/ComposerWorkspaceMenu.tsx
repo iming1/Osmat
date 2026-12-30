@@ -262,7 +262,6 @@ export function ComposerWorkspaceMenu({
       style={boxStyle ?? fallbackStyle}
       aria-label={dirMode === 'git' ? (isEn ? 'Git repository status' : 'Git 仓库信息') : t.pickWorkspace}
     >
-      {isMobileSheet ? <div className="ws-sheet-handle" aria-hidden="true" /> : null}
       {dirMode === 'menu' ? (
         <>
           <button
@@ -643,18 +642,5 @@ export function ComposerWorkspaceMenu({
     </div>
   );
 
-  if (canPortal) {
-    return createPortal(
-      isMobileSheet ? (
-        <>
-          <div className="ws-sheet-backdrop" aria-hidden="true" onPointerDown={onClose} />
-          {panel}
-        </>
-      ) : (
-        panel
-      ),
-      document.body,
-    );
-  }
-  return panel;
+  return canPortal ? createPortal(panel, document.body) : panel;
 }
