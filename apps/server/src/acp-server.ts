@@ -19,6 +19,7 @@ import {
 } from '@osmat/plugins';
 import {
   AcpSessionStore,
+  buildAcpCompactionUsageUpdatePayload,
   buildAcpUsageUpdatePayload,
   formatDiscoverSessionRow,
   hydratePersistedAcpSession,
@@ -36,6 +37,9 @@ import {
   asObject,
   attachAcpStdioServer,
   extractPromptPayload,
+  formatRpcError,
+  formatRpcResult,
+  hasSameUrlOrigin,
   isCancelRpcLine,
   normalizeAcpSessionId,
   readAcpMetaString,
@@ -88,25 +92,6 @@ interface JsonRpcRequest {
   id?: string | number | null;
   method?: unknown;
   params?: unknown;
-}
-
-function formatRpcResult(id: string | number | null, result: unknown): string {
-  return JSON.stringify({ jsonrpc: '2.0', id, result });
-}
-
-function formatRpcError(id: string | number | null, code: number, message: string): string {
-  return JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } });
-}
-
-function hasSameUrlOrigin(candidateUrl: string | undefined, storedUrl: string | undefined): boolean {
-  const a = candidateUrl?.trim();
-  const b = storedUrl?.trim();
-  if (!a || !b) return false;
-  try {
-    return new URL(a).origin.toLowerCase() === new URL(b).origin.toLowerCase();
-  } catch {
-    return false;
-  }
 }
 
 const MAX_ACP_SESSIONS = 256;
@@ -721,7 +706,17 @@ export class OsmatAcpServer {
         return out;
       }
 
-      pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
+      if (loopRes.turnsExecuted > 0) {
+        pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
+      } else {
+        const compactionUsage = buildAcpCompactionUsageUpdatePayload(
+          loopRes.entries.slice(preTurnSnap.priorEntryCount),
+          model.contextWindow,
+        );
+        if (compactionUsage) {
+          pushUpdate('usage_update', compactionUsage);
+        }
+      }
 
       if (wasCancelled) {
         emit(formatRpcResult(reqId, { stopReason: 'cancelled', sessionId: session.sessionId }));
