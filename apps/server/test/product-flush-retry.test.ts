@@ -258,7 +258,7 @@ describe('ProductStoreAsyncWriter failed flush retry re-arming', () => {
     mkdirSync(sessionsDir, { recursive: true });
 
     await waitUntil(() => {
-      if (!existsSync(sessionPath)) return false;
+      if (internals.scheduler.drainPromise !== null || !existsSync(sessionPath)) return false;
       try {
         return JSON.parse(readFileSync(sessionPath, 'utf8')).title === 'v2-after-flush-enotdir';
       } catch {
@@ -274,10 +274,19 @@ describe('ProductStoreAsyncWriter failed flush retry re-arming', () => {
     const dir = makeTempDir('osmat-writer-concurrent-flush-');
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const session = makeSession('s-concurrent', 'v1');
+    let joinNextDrain = false;
+    let resolveJoinedFlush: ((promise: Promise<void>) => void) | null = null;
     const writer = new ProductStoreAsyncWriter(
       dir,
       {
-        getSession: (id) => (id === session.sessionId ? session : undefined),
+        getSession: (id) => {
+          if (joinNextDrain) {
+            joinNextDrain = false;
+            expect(internals.scheduler.drainPromise).not.toBeNull();
+            resolveJoinedFlush?.(writer.flush());
+          }
+          return id === session.sessionId ? session : undefined;
+        },
         getCheckpoint: () => undefined,
         getAllCheckpoints: () => [],
         getSettings: () => ({}),
@@ -311,13 +320,14 @@ describe('ProductStoreAsyncWriter failed flush retry re-arming', () => {
     }
     internals.scheduler.consecutiveFailures = 0;
 
-    // Schedule debounced background drain and wait until it starts (drainPromise !== null)
+    // Schedule debounced background drain and deterministically join it once it enters drainLoop()
+    const joinedFlush = new Promise<void>((resolve) => {
+      resolveJoinedFlush = resolve;
+    });
+    joinNextDrain = true;
     writer.markSessionDirty(session.sessionId);
-    await waitUntil(() => internals.scheduler.drainPromise !== null, 1_000, 1);
-    // Join the in-flight background drain via flush()
-    await expect(writer.flush()).rejects.toMatchObject({ code: 'ENOTDIR' });
-    // Wait one macrotask so triggerBackgroundDrain()'s .catch() has settled
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(joinedFlush).rejects.toMatchObject({ code: 'ENOTDIR' });
+    await waitUntil(() => internals.scheduler.retryTimer !== null, 2_000, 5);
     expect(internals.scheduler.consecutiveFailures).toBe(1);
     expect(internals.scheduler.retryTimer).not.toBeNull();
 
