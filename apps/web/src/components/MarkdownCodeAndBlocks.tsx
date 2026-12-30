@@ -37,6 +37,7 @@ import {
   parseFencedCodeBlock,
   parseMarkdownAlert,
   scanInlineMarkdown,
+  stripMarkdownQuote,
 } from './markdownInlineParser';
 
 export { copyTextUniversal, highlightFind };
@@ -590,7 +591,7 @@ export const MarkdownBlockItem = memo(function MarkdownBlockItem({
   }
 
   if (lines.every((l) => l.trimStart().startsWith('>') || !l.trim())) {
-    const stripped = lines.map((l) => l.trimStart().replace(/^>\s?/, ''));
+    const stripped = stripMarkdownQuote(lines);
     const alert = parseMarkdownAlert(stripped);
     if (alert) {
       const meta = ALERT_META[alert.kind] ?? ALERT_META.NOTE!;

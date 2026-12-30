@@ -182,6 +182,28 @@ describe('NestedMarkdownBody streaming cache & parity', () => {
     expect(render('9. A\n\n10. B\n\n   - C')).not.toContain('md-list-nested');
   });
 
+  it.each([false, true])('counts tab stops from the quote prefix without altering code (streaming=%s)', (isStreaming) => {
+    const render = (body: string) => {
+      const content = '> [!NOTE]\n' + body.split('\n').map(line => `> ${line}`).join('\n');
+      return renderToStaticMarkup(createElement(MarkdownView, { content, isStreaming }));
+    };
+    expect(render('100. Alpha\n\n\t\t- Beta')).toContain('md-list-nested');
+    expect(render('1. Alpha\n\n\t- Beta')).not.toContain('md-list-nested');
+    expect(render('10000. Alpha\n\n\t\t- Beta')).not.toContain('md-list-nested');
+    expect(render('1.\tAlpha\n\n     - Beta')).not.toContain('md-list-nested');
+    expect(render('1.\tAlpha\n\n      - Beta')).toContain('md-list-nested');
+    expect(render('~~~txt\n\t- Beta\tcode\n~~~')).toContain('<code>\t- Beta\tcode</code>');
+    expect(render('~~~txt\n~~~\u00a0\n\t- Beta\n~~~')).toContain('<code>~~~\u00a0\n\t- Beta</code>');
+  });
+
+  it('uses the same tab stops in list splitting and nesting', () => {
+    const rows = ['  1.\tAlpha', '', '      - Beta'];
+    expect(splitMarkdownBlocks(rows.join('\n'))).toHaveLength(2);
+    expect(buildListTree(rows)).toHaveLength(2);
+    expect(buildListTree(['10. Alpha', '', '\t- Beta'])[0]?.children[0]?.text).toBe('Beta');
+    expect(buildListTree(['1. Alpha', '', ' \t- Beta'])[0]?.children[0]?.indent).toBe(4);
+  });
+
   it('dedents to the nearest list item whose content indentation is met after a blank', () => {
     const rows = ['1. A', '   10) B', ''];
     expect(buildListTree([...rows, '     - C'])[0]?.children.map(item => item.text)).toEqual(['B', 'C']);

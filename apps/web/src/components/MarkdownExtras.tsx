@@ -17,12 +17,22 @@ export interface MarkdownBlockSplitResult {
 }
 
 const BLOCK_LIST_START_RE = /^(?:[-*+]|\d+[.)])\s+/;
-const listWidth = (prefix: string) => prefix.replace(/\t/g, '  ').length;
 const BLOCK_HEADING_OR_HR_RE = /^(?:#{1,6}\s+|(?:---|\*\*\*|___)\s*$)/;
 const BLOCK_SETEXT_H1_RE = /^={3,}\s*$/;
 const BLOCK_DETAILS_OPEN_RE = /^<details(?:\s[^>]*)?>(?:\s*<summary(?:\s[^>]*)?>[\s\S]*?<\/summary>.*|[\s\S]*<\/details>)?$/i;
 const BLOCK_DETAILS_INLINE_CLOSE_RE = /<\/details>$/i;
 const BLOCK_DETAILS_CLOSE_RE = /^<\/details>\s*$/i;
+
+export function expandMarkdownIndent(prefix: string): string {
+  if (!prefix.includes('\t')) return prefix;
+  let expanded = '';
+  for (const char of prefix) expanded += char === '\t' ? ' '.repeat(4 - expanded.length % 4) : char;
+  return expanded;
+}
+
+export function closesMarkdownFence(line: string, marker: string): boolean {
+  return /^(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1]?.startsWith(marker) ?? false;
+}
 
 export function normalizeMarkdownLineEndings(raw: string): string {
   return raw.indexOf('\r') === -1 ? raw : raw.replace(/\r\n?/g, '\n');
@@ -208,12 +218,7 @@ export function splitMarkdownBlocksWithSettleOffset(
 
     if (fenceMarker) {
       buf.push(line);
-      if (
-        fenceHit &&
-        fenceHit[1]![0] === fenceMarker[0] &&
-        fenceHit[1]!.length >= fenceMarker.length &&
-        trimmed.slice(fenceHit[1]!.length).trim() === ''
-      ) {
+      if (closesMarkdownFence(trimmed, fenceMarker)) {
         fenceMarker = null;
         flush();
         if (hasNewline) markSettled(nextCursor);
@@ -225,14 +230,7 @@ export function splitMarkdownBlocksWithSettleOffset(
     if (detailsDepth > 0) {
       buf.push(line);
       if (detailsFenceMarker) {
-        if (
-          fenceHit &&
-          fenceHit[1]![0] === detailsFenceMarker[0] &&
-          fenceHit[1]!.length >= detailsFenceMarker.length &&
-          trimmed.slice(fenceHit[1]!.length).trim() === ''
-        ) {
-          detailsFenceMarker = null;
-        }
+        if (closesMarkdownFence(trimmed, detailsFenceMarker)) detailsFenceMarker = null;
       } else if (detailsInHtmlComment) {
         detailsInHtmlComment = advanceHtmlCommentState(lineTrimmed, true);
       } else if (fenceHit) {
@@ -380,7 +378,8 @@ export function splitMarkdownBlocksWithSettleOffset(
     const isQuote = trimmed.startsWith('>');
     const marker = BLOCK_LIST_START_RE.exec(trimmed)?.[0];
     const isList = Boolean(marker);
-    const indent = listWidth(line.slice(0, line.length - trimmed.length));
+    const prefix = line.slice(0, line.length - trimmed.length);
+    const indent = expandMarkdownIndent(prefix).length;
     const afterListBlank = bufKind === 'list' && !buf.at(-1)?.trim();
     const looseSibling = afterListBlank && isList && indent <= 3 && indent < listContentIndent;
     const isIndented = line.startsWith('  ') || line.startsWith('\t');
@@ -408,7 +407,7 @@ export function splitMarkdownBlocksWithSettleOffset(
 
     if (bufKind === 'list' && marker && (!buf.length || indent <= listIndent || looseSibling)) {
       listIndent = indent;
-      listContentIndent = indent + listWidth(marker);
+      listContentIndent = expandMarkdownIndent(prefix + marker).length;
     }
     buf.push(line);
     cursor = nextCursor;
@@ -556,7 +555,8 @@ export function buildListTree(lines: string[]): NestedListItemNode[] {
       continue;
     }
     const match = LIST_ITEM_RE.exec(raw);
-    const indent = listWidth(match?.[1] ?? raw.slice(0, raw.length - raw.trimStart().length));
+    const prefix = match?.[1] ?? raw.slice(0, raw.length - raw.trimStart().length);
+    const indent = expandMarkdownIndent(prefix).length;
     if (afterBlank) {
       while (stack.length && indent < stack.at(-1)!.contentIndent) stack.pop();
       afterBlank = false;
@@ -579,7 +579,7 @@ export function buildListTree(lines: string[]): NestedListItemNode[] {
       children: [],
     };
     (stack.at(-1)?.item.children ?? roots).push(item);
-    stack.push({ item, contentIndent: indent + marker!.length + listWidth(gap!) });
+    stack.push({ item, contentIndent: expandMarkdownIndent(prefix + marker! + gap!).length });
   }
   return roots;
 }
