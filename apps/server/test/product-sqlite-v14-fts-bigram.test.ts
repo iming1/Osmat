@@ -1,0 +1,261 @@
+/**
+ * Regression tests for SQLite schema v14 contentless bigram FTS5 (`detail=none`), `session_fts_map`,
+ * v13 -> v14 transactional migration & rollback, single-char/punctuated CJK, emoji, Unicode case folding,
+ * JSON-escaped queries, and orphaned rowid fallback.
+ * Author: Tanner
+ */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ProductSqliteEngine, tryLoadNodeSqlite } from '../src/product-sqlite.js';
+import {
+  buildFtsLikePrefilterQuery,
+  buildFtsMatchQuery,
+  hasJsonEscapedChars,
+  hasNonAsciiCasedChars,
+  tokenizeForFts,
+} from '../src/product-sqlite-search.js';
+
+type InternalSqlite = {
+  db: {
+    prepare: (sql: string) => {
+      all: (...args: unknown[]) => Array<Record<string, unknown>>;
+      get: (...args: unknown[]) => Record<string, unknown> | undefined;
+    };
+  };
+};
+
+const makeSession = (
+  sessionId: string,
+  title: string,
+  updatedAt: string,
+  entries: Array<{ id: string; content: string }> = [],
+) => ({
+  sessionId,
+  title,
+  pinned: false,
+  archived: false,
+  workspaceLabel: 'ws',
+  modelId: 'openai/gpt-5.4',
+  harnessMode: 'auto' as const,
+  executionPlane: 'hybrid-auto' as const,
+  createdAt: updatedAt,
+  updatedAt,
+  todos: [],
+  entries: entries.map((e, idx) => ({
+    id: e.id,
+    parentId: idx === 0 ? null : entries[idx - 1]!.id,
+    timestamp: updatedAt,
+    kind: 'user' as const,
+    harnessMode: 'pi-sovereign' as const,
+    content: e.content,
+  })),
+});
+
+describe('SQLite v14 contentless bigram FTS5 & fast LIKE filtering', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  it('tokenizes CJK runs into overlapping bigrams + trailing unigram and classifies Unicode/JSON-escaped queries', () => {
+    expect(tokenizeForFts('库')).toBe(' 库 ');
+    expect(tokenizeForFts('数据')).toBe(' 数据 据 ');
+    expect(tokenizeForFts('数据库')).toBe(' 数据 据库 库 ');
+    expect(tokenizeForFts('SQLite数据库')).toBe('SQLite 数据 据库 库 ');
+    expect(tokenizeForFts('plain ascii')).toBe('plain ascii');
+
+    expect(buildFtsMatchQuery('库')).toBe('"库"*');
+    expect(buildFtsMatchQuery('数据库')).toBe('"数据" "据库"');
+    expect(buildFtsLikePrefilterQuery('会话/库')).toBe('"会话" "库"*');
+    expect(buildFtsLikePrefilterQuery('会话/恢复')).toBe('"会话" "恢复"');
+
+    expect(hasNonAsciiCasedChars('会话/恢复')).toBe(false);
+    expect(hasNonAsciiCasedChars('product-sqlite.ts')).toBe(false);
+    expect(hasNonAsciiCasedChars('🚀🔥')).toBe(false);
+    expect(hasNonAsciiCasedChars('ÜBER')).toBe(true);
+    expect(hasNonAsciiCasedChars('CAFÉ_MENU')).toBe(true);
+    expect(hasNonAsciiCasedChars('Привет')).toBe(true);
+
+    expect(hasJsonEscapedChars('会话/恢复')).toBe(false);
+    expect(hasJsonEscapedChars('foo"bar')).toBe(true);
+    expect(hasJsonEscapedChars('a\\b')).toBe(true);
+  });
+
+  it('migrates a real v13 legacy FTS5 database to v14 contentless FTS5 + session_fts_map transactionally', async () => {
+    const sqliteMod = tryLoadNodeSqlite();
+    if (!sqliteMod) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-v13-to-v14-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    // Seed data then rewrite the DB into an authentic v13 layout (legacy session_fts with session_id/entry_id, no session_fts_map).
+    const seed = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    seed.scheduleCreateSession(makeSession('sess_v13_a', '旧版数据库标题', '2026-12-28T00:00:01Z', [
+      { id: 'e_v13_1', content: '升级前正文包含 会话/恢复 与 SQLite数据库 指标' },
+    ]));
+    seed.scheduleCreateSession(makeSession('sess_v13_b', 'Legacy ÜBER Notes', '2026-12-28T00:00:02Z', [
+      { id: 'e_v13_2', content: 'Emoji 🚀🔥 and single ideograph 库 check' },
+    ]));
+    seed.flushSync();
+    seed.close();
+
+    const dbPath = join(dataDir, 'osmat-product.db');
+    const raw = new sqliteMod.DatabaseSync(dbPath);
+    try {
+      raw.exec(`
+        DROP TABLE session_fts;
+        DROP TABLE session_fts_map;
+        CREATE VIRTUAL TABLE session_fts USING fts5(session_id UNINDEXED, entry_id UNINDEXED, body, tokenize='unicode61');
+        PRAGMA user_version = 13;
+      `);
+    } finally {
+      raw.close();
+    }
+
+    const upgraded = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    cleanups.push(async () => { upgraded.close(); });
+    const { db } = upgraded as unknown as InternalSqlite;
+
+    expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(14);
+    const ftsDdl = String(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'session_fts'").get()?.sql ?? '');
+    expect(ftsDdl).toContain("content=''");
+    expect(ftsDdl).toContain('contentless_delete=1');
+    expect(ftsDdl).toContain('detail=none');
+
+    // session_fts_map has 2 titles + 2 entries = 4 mappings
+    expect(Number(db.prepare('SELECT count(*) AS cnt FROM session_fts_map').get()?.cnt)).toBe(4);
+    expect(upgraded.searchSessions('旧版数据库标题', 10).map((h) => h.sessionId)).toEqual(['sess_v13_a']);
+    expect(upgraded.searchSessions('会话/恢复', 10).map((h) => h.sessionId)).toEqual(['sess_v13_a']);
+    expect(upgraded.searchSessions('库', 10).map((h) => h.sessionId)).toEqual(['sess_v13_b', 'sess_v13_a']);
+    expect(upgraded.searchSessions('über', 10).map((h) => h.sessionId)).toEqual(['sess_v13_b']);
+    expect(upgraded.searchSessions('🚀🔥', 10).map((h) => h.sessionId)).toEqual(['sess_v13_b']);
+  });
+
+  it('rolls back v13 -> v14 migration cleanly on failure without losing data and succeeds on retry', async () => {
+    const sqliteMod = tryLoadNodeSqlite();
+    if (!sqliteMod) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-v13-rollback-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const seed = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    seed.scheduleCreateSession(makeSession('sess_rb', '回滚保护标题', '2026-12-28T00:00:01Z', [
+      { id: 'e_rb_1', content: '事务回滚保护正文 数据库检索' },
+    ]));
+    seed.flushSync();
+    seed.close();
+
+    const dbPath = join(dataDir, 'osmat-product.db');
+    const raw = new sqliteMod.DatabaseSync(dbPath);
+    try {
+      raw.exec(`
+        DROP TABLE session_fts;
+        DROP TABLE session_fts_map;
+        CREATE VIRTUAL TABLE session_fts USING fts5(session_id UNINDEXED, entry_id UNINDEXED, body, tokenize='unicode61');
+        CREATE TRIGGER fail_v14_rebuild BEFORE INSERT ON session_title_fts_map
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated_v14_migration_failure');
+        END;
+        PRAGMA user_version = 13;
+      `);
+    } finally {
+      raw.close();
+    }
+
+    expect(() => new ProductSqliteEngine(dataDir, { debounceMs: 0 })).toThrow(/simulated_v14_migration_failure/);
+
+    // Verify full rollback: user_version remains 13, sessions/entries intact, session_fts_map not persisted
+    const check = new sqliteMod.DatabaseSync(dbPath);
+    try {
+      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(13);
+      expect(Number(check.prepare('SELECT count(*) AS cnt FROM sessions').get()?.cnt)).toBe(1);
+      expect(Number(check.prepare('SELECT count(*) AS cnt FROM session_entries').get()?.cnt)).toBe(1);
+      expect(check.prepare("SELECT name FROM sqlite_master WHERE name = 'session_fts_map'").get()).toBeUndefined();
+      check.exec('DROP TRIGGER fail_v14_rebuild;');
+    } finally {
+      check.close();
+    }
+
+    // Retry upgrade succeeds cleanly
+    const retried = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    cleanups.push(async () => { retried.close(); });
+    expect(Number((retried as unknown as InternalSqlite).db.prepare('PRAGMA user_version').get()?.user_version)).toBe(14);
+    expect(retried.searchSessions('数据库检索', 10).map((h) => h.sessionId)).toEqual(['sess_rb']);
+  });
+
+  it('handles single-char CJK positions, punctuated CJK, JSON escapes, \\uXXXX payloads, emoji, Unicode case, and orphaned rowids', async () => {
+    const sqliteMod = tryLoadNodeSqlite();
+    if (!sqliteMod) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-v14-edges-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const engine = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    cleanups.push(async () => { engine.close(); });
+
+    engine.scheduleCreateSession(makeSession('s_lead', '库房巡检', '2026-12-28T00:00:01Z'));
+    engine.scheduleCreateSession(makeSession('s_mid', '仓库管理', '2026-12-28T00:00:02Z'));
+    engine.scheduleCreateSession(makeSession('s_tail', '数据库', '2026-12-28T00:00:03Z'));
+    engine.scheduleCreateSession(makeSession('s_solo', 'ASCII 库 ASCII', '2026-12-28T00:00:04Z'));
+    engine.scheduleCreateSession(makeSession('s_none', '完全无关的会话', '2026-12-28T00:00:05Z'));
+    engine.scheduleCreateSession(makeSession('s_edges', 'Edge Cases', '2026-12-28T00:00:06Z', [
+      { id: 'e_quote', content: 'path foo"bar and dir a\\b and 会话/恢复 🚀🔥' },
+      { id: 'e_unicode', content: 'Case folding ÜBER_TEST and Привет_мир' },
+      { id: 'e_uescape', content: 'escaped slash test 会话/恢复' },
+    ]));
+    engine.flushSync();
+
+    // Rewrite e_uescape payload_json using \u002f for '/' to confirm raw prefilter \u guard works
+    const { db } = engine as unknown as InternalSqlite;
+    const rawRow = db.prepare("SELECT payload_json FROM session_entries WHERE entry_id = 'e_uescape'").get();
+    const uEscaped = String(rawRow?.payload_json ?? '').replace('会话/恢复', '会话\\u002f恢复');
+    expect(uEscaped).toContain('\\u002f');
+    (db as unknown as { prepare: (s: string) => { run: (...a: unknown[]) => void } })
+      .prepare("UPDATE session_entries SET payload_json = ? WHERE entry_id = 'e_uescape'")
+      .run(uEscaped);
+
+    // Single-char CJK matches all 4 positions (leading, middle, trailing, standalone) and rejects s_none
+    expect(engine.searchSessions('库', 10).map((h) => h.sessionId)).toEqual([
+      's_solo',
+      's_tail',
+      's_mid',
+      's_lead',
+    ]);
+
+    // JSON-escaped characters and \uXXXX escaped JSON payloads
+    expect(engine.searchSessions('foo"bar', 10).map((h) => [h.sessionId, h.entryId])).toEqual([['s_edges', 'e_quote']]);
+    expect(engine.searchSessions('a\\b', 10).map((h) => [h.sessionId, h.entryId])).toEqual([['s_edges', 'e_quote']]);
+    expect(engine.searchSessions('会话/恢复', 10).map((h) => [h.sessionId, h.entryId])).toEqual([['s_edges', 'e_uescape']]);
+
+    // Emoji and non-ASCII case-insensitive search (fts-like and like)
+    expect(engine.searchSessions('🚀🔥', 10).map((h) => [h.sessionId, h.entryId])).toEqual([['s_edges', 'e_quote']]);
+    expect(engine.searchSessions('über_test', 10).map((h) => [h.sessionId, h.entryId])).toEqual([['s_edges', 'e_unicode']]);
+    expect(engine.searchSessions('ÜBER_TEST', 10).map((h) => [h.sessionId, h.entryId])).toEqual([['s_edges', 'e_unicode']]);
+    expect(engine.searchSessions('привет_мир', 10).map((h) => [h.sessionId, h.entryId])).toEqual([['s_edges', 'e_unicode']]);
+
+    // Delete session cleans up both session_fts and session_fts_map
+    engine.scheduleDeleteSession('s_lead');
+    engine.flushSync();
+    expect(db.prepare("SELECT count(*) AS cnt FROM session_fts_map WHERE session_id = 's_lead'").get()?.cnt).toBe(0);
+    expect(engine.searchSessions('库房巡检', 10)).toEqual([]);
+
+    // Orphaned session_entries rowid falls back to session title via session_fts_map
+    engine.scheduleCreateSession(makeSession('s_orphan', '孤立回退标题', '2026-12-28T00:00:07Z', [
+      { id: 'e_orphan', content: '唯一孤立词条测试' },
+    ]));
+    engine.flushSync();
+    (db as unknown as { prepare: (s: string) => { run: (...a: unknown[]) => void } })
+      .prepare("DELETE FROM session_entries WHERE session_id = 's_orphan'")
+      .run();
+    const orphanHits = engine.searchSessions('唯一孤立词条测试', 10);
+    expect(orphanHits).toHaveLength(1);
+    expect(orphanHits[0]).toMatchObject({
+      sessionId: 's_orphan',
+      title: '孤立回退标题',
+      snippet: '孤立回退标题',
+    });
+    expect(orphanHits[0]!.entryId).toBeUndefined();
+  });
+});

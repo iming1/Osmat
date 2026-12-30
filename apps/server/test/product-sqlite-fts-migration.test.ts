@@ -92,7 +92,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     const upgraded = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
     try {
       const { db } = upgraded as unknown as InternalSqlite;
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
       expect(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name))
         .toEqual(expect.arrayContaining(['generation_params_json', 'group_id']));
     } finally {
@@ -119,7 +119,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     const upgraded = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
     try {
       const { db } = upgraded as unknown as InternalSqlite;
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
       expect(db.prepare('PRAGMA table_info(checkpoints)').all().map(column => column.name))
         .toEqual(expect.arrayContaining(['turn_id', 'entry_id']));
       expect(db.prepare('PRAGMA index_info(idx_checkpoints_session_turn)').all().map(column => column.name))
@@ -156,7 +156,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     engine2.flushSync();
 
     const internal = engine2 as unknown as InternalSqlite;
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(13);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(14);
     const titleMaps = internal.db.prepare('SELECT session_id, fts_rowid FROM session_title_fts_map ORDER BY session_id ASC').all();
     expect(titleMaps.map((r) => r.session_id)).toEqual(['sess_post_v8', 'sess_pre_v3']);
     expect(titleMaps.every((r) => Number(r.fts_rowid) < 0)).toBe(true);
@@ -189,15 +189,15 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
 
     const dbPath = join(dataDir, 'osmat-product.db');
     const rawDb = new sqliteMod.DatabaseSync(dbPath);
-    rawDb.exec("DELETE FROM session_fts WHERE session_id = 'sess_legacy';");
+    rawDb.exec("DELETE FROM session_fts WHERE rowid IN (SELECT fts_rowid FROM session_fts_map WHERE session_id = 'sess_legacy'); DELETE FROM session_fts_map WHERE session_id = 'sess_legacy';");
     rawDb.exec('PRAGMA user_version = 7;');
-    expect(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts WHERE session_id = 'sess_legacy'").get()?.cnt).toBe(0);
-    expect(Number(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts WHERE session_id = 'sess_v7_new'").get()?.cnt)).toBeGreaterThan(0);
+    expect(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts_map WHERE session_id = 'sess_legacy'").get()?.cnt).toBe(0);
+    expect(Number(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts_map WHERE session_id = 'sess_v7_new'").get()?.cnt)).toBeGreaterThan(0);
     rawDb.close();
 
     const repaired = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
     const internal = repaired as unknown as InternalSqlite;
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(13);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(14);
 
     const likeSpy = vi.spyOn(internal.stSearchLike, 'all');
     expect(repaired.searchSessions('旧版遗留标题', 10).map((h) => h.sessionId)).toEqual(['sess_legacy']);
@@ -225,15 +225,16 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(reopened.searchSessions('SharedToken', 1, 5)).toEqual([]);
   });
 
-  it('quotes each whitespace segment as an adjacent FTS5 phrase and skips standalone punctuation', () => {
-    expect(buildFtsMatchQuery('数据库')).toBe('"数 据 库"');
-    expect(buildFtsMatchQuery('  数据库   迁移  ')).toBe('"数 据 库" "迁 移"');
-    expect(buildFtsMatchQuery('SQLite数据库')).toBe('"SQLite 数 据 库"');
-    expect(buildFtsMatchQuery('product-sqlite.ts')).toBe('"product-sqlite.ts"');
-    expect(buildFtsMatchQuery('/v1/sessions')).toBe('"/v1/sessions"');
-    expect(buildFtsMatchQuery('数据库 - 迁移')).toBe('"数 据 库" "迁 移"');
-    expect(buildFtsMatchQuery('foo"bar')).toBe('"foo""bar"');
-    expect(buildFtsMatchQuery('"数据库"')).toBe('""" 数 据 库 """');
+  it('emits single-token bigram/prefix FTS5 terms without phrases and skips standalone punctuation', () => {
+    expect(buildFtsMatchQuery('数据库')).toBe('"数据" "据库"');
+    expect(buildFtsMatchQuery('库')).toBe('"库"*');
+    expect(buildFtsMatchQuery('  数据库   迁移  ')).toBe('"数据" "据库" "迁移"');
+    expect(buildFtsMatchQuery('SQLite数据库')).toBe('"SQLite" "数据" "据库"');
+    expect(buildFtsMatchQuery('product-sqlite.ts')).toBe('"product" "sqlite" "ts"');
+    expect(buildFtsMatchQuery('/v1/sessions')).toBe('"v1" "sessions"');
+    expect(buildFtsMatchQuery('数据库 - 迁移')).toBe('"数据" "据库" "迁移"');
+    expect(buildFtsMatchQuery('foo"bar')).toBe('"foo" "bar"');
+    expect(buildFtsMatchQuery('"数据库"')).toBe('"数据" "据库"');
     expect(buildFtsMatchQuery('   ')).toBe('');
     expect(buildFtsMatchQuery('--- / ...')).toBe('');
   });
@@ -366,7 +367,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     });
     expect(buildSessionSearchPlan('100%完成', true)).toEqual({
       mode: 'fts-like',
-      ftsQuery: '"完 成"',
+      ftsQuery: '"完成"',
       likePattern: '%100\\%完成%',
     });
     expect(buildSessionSearchPlan('🚀 deploy_prod', true)).toEqual({
