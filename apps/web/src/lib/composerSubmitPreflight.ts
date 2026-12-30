@@ -778,3 +778,13 @@ export function focusQuickProviderSetupCard(): boolean {
   target.focus?.();
   return true;
 }
+
+export function guardLocalModelSubmitReadiness(
+  store: LocalModelReadinessStore & Pick<OsmatProductStore, 'pushToast'>,
+  setupRequiredToast: string,
+): boolean {
+  if (checkLocalModelSubmitReadiness(store).ready) return true;
+  store.pushToast(setupRequiredToast);
+  focusQuickProviderSetupCard();
+  return false;
+}

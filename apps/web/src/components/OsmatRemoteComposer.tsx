@@ -5,7 +5,7 @@ import { supportedReasoningEffort } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
-  buildStrengthItems, buildTargetScopeKey, checkLocalModelSubmitReadiness, clearSubmittedComposerText, focusQuickProviderSetupCard,
+  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText, guardLocalModelSubmitReadiness,
   isWithinLocalImageBudget, resolveComposerGitBadgeState, resolveComposerWorkspaceInfo,
   resolveRemoteLaunchReservedSlashCommandIds, submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
@@ -336,6 +336,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   });
 
   const promptControl = useComposerPromptControl({
+    isMobile,
     snippets: store.settings?.promptSnippets ?? [],
     activeAgentId: activeAutocompleteAgentId,
     isEn,
@@ -349,7 +350,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       setCursorIndex(nextCursor);
     },
     onSendFilledText: (expandedText, alternateSend) => submitComposerText(expandedText, alternateSend, true),
-    onOpenLibrary: () => store.setActivePage('prompts'),
+    onOpenLibrary: () => store.openContextSidebar('snippets'),
     onWillOpenPicker: () => setOpenMenu(null),
     scopeKey: targetScopeKey,
     disabled: collapsed || !stageVisible,
@@ -415,11 +416,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       return;
     }
     if (!checkLocalImages()) return;
-    if (!checkLocalModelSubmitReadiness(store).ready) {
-      store.pushToast(t.composerSetupRequiredToast);
-      focusQuickProviderSetupCard();
-      return;
-    }
+    if (!guardLocalModelSubmitReadiness(store, t.composerSetupRequiredToast)) return;
     submitLocalOrComparePrompt({
       store, compareModelIds: compareTargets.modelIds, cleanedPrompt: alreadyExpanded ? rawText : compareTargets.cleanedPrompt,
       expandedPrompt: alreadyExpanded ? rawText : undefined,
