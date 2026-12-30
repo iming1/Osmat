@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 ACP 服务端（`OsmatAcpServer.handlePromptRequest`）与插件桥接脚本（`buildOsmatAcpBridgeScript`）遗漏透传执行策略与协作字段的问题：ACP 服务端复用 `parseRequestedPermissionPolicy` 解析 `params.permissionPolicy`（显式传入非法值时以 JSON-RPC `-32602` 快速失败）、透传 `permissionPolicy` 与非空 `prep.coordinationContext` 并尊重 `params.tieredTools !== false`；插件桥接脚本在 `POST /v1/runs/stream` 中按需转发 `slotId`、`permissionPolicy`、`harnessMode`、`maxTurns` 与 `tieredTools`，同时保留缺省调用兼容性与 fail-closed 审批围栏。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
