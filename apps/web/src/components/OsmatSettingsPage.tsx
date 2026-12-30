@@ -9,10 +9,10 @@ import { memo, Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, u
 import '../styles/settings-page.css';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n/messages';
-import { buildSettingsPluginCategoryMeta, useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
+import { buildSettingsPluginCategoryMeta, resolveExternalUsageSubView, shouldResetUsagePluginSubView, useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
 import { usePlatformGateway } from '../lib/platformGateway';
 import { getStoredGatewayBaseUrl } from '../state/productApiClient';
-import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
+import { isOptionalPluginRuntimePending, resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { OsmatUiPreferences, UpdateUiPrefsFn } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -128,11 +128,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const isEn = locale === 'en';
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('connection');
   const [titleSlot, setTitleSlot] = useState<HTMLHeadingElement | null>(null);
-  const pluginAvailability = resolveOptionalPluginAvailability({
-    connectionMode: store.connectionMode,
-    magpiePlugin,
-    dovetPlugin,
-  });
+  const optionalPluginInput = { connectionMode: store.connectionMode, magpiePlugin, dovetPlugin };
+  const pluginAvailability = resolveOptionalPluginAvailability(optionalPluginInput);
   const effectivePluginRegistry = useResolvedHostPluginRegistry({
     pluginRegistry,
     connectionMode: store.connectionMode,
@@ -147,6 +144,9 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const pluginCategoryMeta = buildSettingsPluginCategoryMeta(effectivePluginRegistry, isEn);
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
+  const isUsageSubPending = (targetSubView?: string) =>
+    isOptionalPluginRuntimePending({ ...optionalPluginInput, targetSubView, category: 'usage' });
+  const usageRuntimePending = isUsageSubPending(usageView);
   const [connSubTarget, setConnSubTarget] = useState<{ view?: 'root' | 'model' | 'agenthub' | 'gateway'; seq: number }>({ seq: 0 });
   const [mobileDrillOpen, setMobileDrillOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -236,11 +236,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setConnSubTarget({ seq: 0 });
       setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
-      const validUsageSub =
-        requestedSub === 'local' ||
-        requestedSub === 'workstations' ||
-        Boolean(requestedSub && usagePlugins.some((p) => p.id === requestedSub && p.manifest.enabled));
-      setUsageView(validUsageSub && requestedSub ? requestedSub : 'root');
+      setUsageView(resolveExternalUsageSubView(requestedSub, usagePlugins, isUsageSubPending(requestedSub)));
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
@@ -253,14 +249,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setUsageView('root');
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, enabledUsagePluginKey]);
+  }, [externalNavTarget, isMobile, enabledUsagePluginKey, usageRuntimePending]);
 
   useEffect(() => {
-    if (usageView === 'root' || usageView === 'local' || usageView === 'workstations') return;
-    if (!usagePlugins.some((p) => p.id === usageView && p.manifest.enabled)) {
+    if (shouldResetUsagePluginSubView(usageView, usagePlugins, usageRuntimePending)) {
       setUsageView('root');
     }
-  }, [usageView, enabledUsagePluginKey]);
+  }, [usageView, enabledUsagePluginKey, usageRuntimePending]);
 
   useEffect(() => {
     if (isOpen) onActiveCategoryChange?.(activeCategory);
