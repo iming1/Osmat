@@ -5,7 +5,7 @@
  *   while `osmat-runner`'s durable journal automatically syncs events & bindings up to Cloud.
  * Author: Tanner
  */
-import type { AgentHubRunnerSidecarManager, DesktopRunnerStatus } from './agenthub-runner-sidecar.js';
+import type { AgentHubRunnerSidecarManager } from './agenthub-runner-sidecar.js';
 import {
   asObj,
   buildGatewayDegradationMeta,
@@ -20,16 +20,15 @@ import {
   mergeRunnerWorkspaces,
   normalizeLocalSessionBinding,
   normalizeProviderHint,
-  normalizeProviderSessionKey,
 } from './local-runner-merge.js';
 import { fetchLocalEventsPaginated } from './local-runner-events-pagination.js';
 import {
   detectBindingHostGenerationMismatch,
-  isLocalBindingTurnActive,
   LOCAL_UNBOUND_RUNNER_ID,
   type LocalDirectHttpResult,
 } from './local-runner-protocol.js';
 import {
+  AbortScope,
   clientAbortedHttpResult,
   fetchLocalCsrfToken,
   finalizeLocalExecuteResult,
@@ -45,6 +44,8 @@ import { reconcilePendingLocalReceipts } from './local-runner-receipt-reconcile.
 import { buildRunnerHostGenerationMap } from './local-runner-session-dedup.js';
 import type { ProductStore } from './product-store.js';
 import {
+  accountSwitchedEnrichmentResult,
+  awaitWithAbort,
   buildEnrichedRunnerHelloResponse,
   buildLocalConversationSnapshotResponse,
   buildLocalLightSnapshot,
@@ -56,6 +57,8 @@ import {
   parseLocalLiveSnapshot,
   reconcileLocalLiveCatalogMismatch,
   reconcileLocalSnapshotGenerationMismatch,
+  resolveConversationHintFromLight,
+  resolveConversationHintFromLive,
   selectFreshCachedLightSnapshot,
   syncCachedCloudWorkspaceLabels,
   toLocalLightSnapshot,
@@ -79,6 +82,7 @@ export class LocalOsmatRunnerDirectClient {
   private readonly fetchImpl: typeof fetch;
   private cachedCsrf: { port: number; token: string; at: number } | null = null;
   private epoch: LocalRunnerAccountEpoch = createLocalRunnerAccountEpoch(0);
+  private readonly accountAbort = new AbortScope();
 
   constructor(options: LocalRunnerDirectOptions) {
     this.runnerSidecar = options.runnerSidecar;
@@ -92,6 +96,7 @@ export class LocalOsmatRunnerDirectClient {
 
   public invalidateAccountCaches(): void {
     this.epoch = createLocalRunnerAccountEpoch(this.epoch.generation + 1);
+    this.accountAbort.abortAndReset();
   }
 
   public invalidateRunnerStatusCache(): void {
@@ -359,13 +364,15 @@ export class LocalOsmatRunnerDirectClient {
     payload: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<LocalDirectHttpResult> {
-    if (signal?.aborted) return clientAbortedHttpResult(true);
+    const execSignal = this.accountAbort.combine(signal);
+    if (execSignal.aborted) return clientAbortedHttpResult(true);
     const epoch = this.epoch;
+    const expectedClearEpoch = epoch.receiptBuffer.getClearEpoch();
     const status = await this.getVerifiedLocalRunnerStatus(false, epoch);
+    if (execSignal.aborted) return clientAbortedHttpResult(true);
     if (!status) return { handled: false, status: 503, body: {} };
     const localId = status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
     if (runnerId.trim() !== localId) return { handled: false, status: 404, body: {} };
-    if (signal?.aborted) return clientAbortedHttpResult(true);
 
     const cmdPayload: Record<string, unknown> = { ...payload };
     if (typeof cmdPayload.host_generation !== 'string' || !cmdPayload.host_generation.trim()) {
@@ -377,16 +384,11 @@ export class LocalOsmatRunnerDirectClient {
       (epoch.lastKnownCursor && matchesLocalRunnerIdentity(epoch.lastKnownCursor.identity, identity)
         ? epoch.lastKnownCursor.cursor
         : undefined) ?? this.getFreshCachedLight(Date.now(), status, epoch)?.cursor;
-    const res = await this.requestLocalApi(status.port, 'POST', '/api/execute', cmdPayload, 30_000, signal);
+    const res = await this.requestLocalApi(status.port, 'POST', '/api/execute', cmdPayload, 30_000, execSignal);
     const translated = finalizeLocalExecuteResult({
-      res,
-      localId,
-      hubSessionId: cmdPayload.hub_session_id,
-      clientCmdId: cmdPayload.client_cmd_id,
-      hostGeneration: cmdPayload.host_generation,
-      command: cmdPayload.command,
-      anchorCursor,
-      buffer: epoch.receiptBuffer,
+      res, localId, hubSessionId: cmdPayload.hub_session_id, clientCmdId: cmdPayload.client_cmd_id,
+      hostGeneration: cmdPayload.host_generation, command: cmdPayload.command, anchorCursor,
+      expectedClearEpoch, buffer: epoch.receiptBuffer,
       onInvalidateRunnerStatus: () => { if (epoch === this.epoch) this.invalidateRunnerStatusCache(); },
     });
     if (epoch === this.epoch && !translated.invalidateRunnerStatus && translated.invalidateSnapshots) {
@@ -404,21 +406,16 @@ export class LocalOsmatRunnerDirectClient {
   ): Promise<LocalDirectHttpResult> {
     if (signal?.aborted) return clientAbortedHttpResult(true);
     const epoch = this.epoch;
+    const expectedClearEpoch = epoch.receiptBuffer.getClearEpoch();
     const status = await this.getVerifiedLocalRunnerStatus(false, epoch);
     if (!status) return { handled: false, status: 503, body: {} };
     const localId = status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
     if (runnerId.trim() !== localId) return { handled: false, status: 404, body: {} };
     const cursorGen = epoch.snapGeneration;
     const result = await readLocalSessionDirect({
-      requestLocalApi: this.requestLocalApi.bind(this),
-      receiptBuffer: epoch.receiptBuffer,
-      replyDeltaCache: epoch.replyDeltaCache,
-      port: status.port,
-      runnerId: localId,
-      hubSessionId,
-      after,
-      commandId,
-      signal,
+      requestLocalApi: this.requestLocalApi.bind(this), receiptBuffer: epoch.receiptBuffer,
+      replyDeltaCache: epoch.replyDeltaCache, port: status.port, runnerId: localId,
+      hubSessionId, after, commandId, signal, expectedClearEpoch,
     });
     if (result.status >= 200 && result.status < 300 && epoch === this.epoch) {
       epoch.noteLocalCursor(result.body.cursor, cursorGen, buildLocalRunnerIdentity(status));
@@ -454,9 +451,12 @@ export class LocalOsmatRunnerDirectClient {
     cloudBody: Record<string, unknown>,
     mode: boolean | 'live' | 'catalog' = false,
     cloudRetryAfterMs?: number,
+    isCurrent?: () => boolean,
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     if (cloudStatus === 499) return { status: cloudStatus, body: cloudBody };
     const epoch = this.epoch;
+    const isStale = (): boolean => epoch !== this.epoch || Boolean(isCurrent && !isCurrent());
+    if (isStale()) return accountSwitchedEnrichmentResult();
     const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
     const baseRunners = cloudOk && Array.isArray(cloudBody.runners)
       ? (cloudBody.runners as Array<Record<string, unknown>>).map((r) => ({ ...r }))
@@ -495,6 +495,7 @@ export class LocalOsmatRunnerDirectClient {
         }))
       : [];
 
+    if (isStale()) return accountSwitchedEnrichmentResult();
     const { prevCloudLabels, prevCloudWorkspaces } = upsertLocalRunnerEntry({ baseRunners, live, local, fresh });
     if (prevCloudWorkspaces !== null) {
       syncCachedCloudWorkspaceLabels(epoch.cachedPathToWsId, prevCloudWorkspaces, prevCloudLabels);
@@ -534,15 +535,20 @@ export class LocalOsmatRunnerDirectClient {
     osmatModels: Array<Record<string, unknown>>,
     localOnly = false,
     cloudRetryAfterMs?: number,
+    isCurrent?: () => boolean,
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     if (cloudStatus === 499) return { status: cloudStatus, body: cloudBody };
     const epoch = this.epoch;
+    const isStale = (): boolean => epoch !== this.epoch || Boolean(isCurrent && !isCurrent());
+    if (isStale()) return accountSwitchedEnrichmentResult();
     const cleanRunnerId = runnerId.trim();
     const status = cleanRunnerId ? await this.getVerifiedLocalRunnerStatus(false, epoch) : null;
+    if (isStale()) return accountSwitchedEnrichmentResult();
     if (!status || (status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID) !== cleanRunnerId) {
       return { status: cloudStatus, body: cloudBody };
     }
     const live = await this.fetchLiveSnapshot(status, epoch);
+    if (isStale()) return accountSwitchedEnrichmentResult();
     if (!live) return { status: cloudStatus, body: cloudBody };
 
     const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
@@ -597,6 +603,7 @@ export class LocalOsmatRunnerDirectClient {
   ): Promise<LocalDirectHttpResult> {
     if (signal?.aborted) return clientAbortedHttpResult(true);
     const epoch = this.epoch;
+    const expectedClearEpoch = epoch.receiptBuffer.getClearEpoch();
     if (!(await this.matchesLocalRunnerId(runnerId))) {
       return { handled: false, status: 404, body: {} };
     }
@@ -605,14 +612,8 @@ export class LocalOsmatRunnerDirectClient {
     const localId = status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
     const cursorGen = epoch.snapGeneration;
     const result = await fetchLocalEventsPaginated({
-      requestLocalApi: this.requestLocalApi.bind(this),
-      receiptBuffer: epoch.receiptBuffer,
-      port: status.port,
-      localId,
-      afterCursor,
-      limit,
-      hubSessionId,
-      signal,
+      requestLocalApi: this.requestLocalApi.bind(this), receiptBuffer: epoch.receiptBuffer,
+      port: status.port, localId, afterCursor, limit, hubSessionId, signal, expectedClearEpoch,
       onSnapshotRequired: () => { if (epoch === this.epoch) epoch.invalidateSnapshots(); },
     });
     if (result.handled && epoch === this.epoch) {
@@ -627,10 +628,13 @@ export class LocalOsmatRunnerDirectClient {
     hintProvider?: string,
     hintProviderSessionId?: string,
     fastPreviewOnly = false,
+    signal?: AbortSignal,
   ): Promise<LocalDirectHttpResult> {
+    if (signal?.aborted) return clientAbortedHttpResult(true);
     const epoch = this.epoch;
     const cleanRunnerId = runnerId.trim();
     const status = cleanRunnerId ? await this.getVerifiedLocalRunnerStatus(false, epoch) : null;
+    if (signal?.aborted) return clientAbortedHttpResult(true);
     if (!status || (status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID) !== cleanRunnerId) {
       return { handled: false, status: 404, body: {} };
     }
@@ -651,54 +655,42 @@ export class LocalOsmatRunnerDirectClient {
       fetchedAgent = inferFallbackConversationAgent(provider, providerSessionId);
       fetchedSessionId = providerSessionId;
       const [fetchedLight, fetchedConv] = await Promise.all([
-        this.fetchLocalSnapshotLight(false, status, undefined, epoch),
+        awaitWithAbort(this.fetchLocalSnapshotLight(false, status, undefined, epoch), signal),
         this.requestLocalApi(
           status.port,
           'GET',
           `/api/conversation?agent=${encodeURIComponent(fetchedAgent)}&session_id=${encodeURIComponent(fetchedSessionId)}`,
           undefined,
           6_000,
+          signal,
         ),
       ]);
+      if (signal?.aborted) return clientAbortedHttpResult(true);
       light = fetchedLight;
       convRes = fetchedConv;
     } else if (!light) {
-      light = await this.fetchLocalSnapshotLight(false, status, undefined, epoch);
+      light = await awaitWithAbort(this.fetchLocalSnapshotLight(false, status, undefined, epoch), signal);
+      if (signal?.aborted) return clientAbortedHttpResult(true);
     }
     if (light) {
-      liveCursor = light.cursor;
-      matchedBinding = light.sessions.find((session) => session.hub_session_id === cleanHub) ?? null;
-      if (matchedBinding) {
-        if (!fastPreviewOnly && isLocalBindingTurnActive(matchedBinding)) {
-          return { handled: false, status: 409, body: {} };
-        }
-        if (typeof matchedBinding.provider_session_id === 'string' && matchedBinding.provider_session_id.trim()) {
-          providerSessionId = matchedBinding.provider_session_id.trim();
-        }
-        const bindingProvider = normalizeProviderHint(matchedBinding.provider) || normalizeProviderHint(matchedBinding.agent);
-        if (bindingProvider) provider = bindingProvider;
-        else if (!provider) provider = inferProviderFromBinding(matchedBinding);
-      }
+      const hint = resolveConversationHintFromLight({ light, cleanHub, fastPreviewOnly, provider, providerSessionId });
+      if (hint.activeConflict) return { handled: false, status: 409, body: {} };
+      matchedBinding = hint.matchedBinding;
+      provider = hint.provider;
+      providerSessionId = hint.providerSessionId;
+      liveCursor = hint.liveCursor;
     }
     if (!providerSessionId || !provider) {
-      const live = await this.fetchLiveSnapshot(status, epoch);
+      const live = await awaitWithAbort(this.fetchLiveSnapshot(status, epoch), signal);
+      if (signal?.aborted) return clientAbortedHttpResult(true);
       if (live) {
-        liveCursor = live.cursor;
-        const targetId = providerSessionId || cleanHub;
-        const targetKey = normalizeProviderSessionKey(targetId);
-        const cand = live.candidates?.find(
-          (candidate) => targetKey && normalizeProviderSessionKey(candidate.provider_session_id) === targetKey,
-        );
-        if (cand) {
-          if (!providerSessionId) {
-            providerSessionId = typeof cand.provider_session_id === 'string' && cand.provider_session_id.trim()
-              ? cand.provider_session_id.trim()
-              : targetId;
-          }
-          if (!provider) provider = normalizeProviderHint(cand.provider);
-        }
+        const hint = resolveConversationHintFromLive({ live, cleanHub, provider, providerSessionId });
+        provider = hint.provider;
+        providerSessionId = hint.providerSessionId;
+        liveCursor = hint.liveCursor;
       }
     }
+    if (signal?.aborted) return clientAbortedHttpResult(true);
     if (!providerSessionId) return { handled: false, status: 404, body: {} };
     const normalizedAgent = inferFallbackConversationAgent(provider, providerSessionId);
     if (!convRes || fetchedSessionId !== providerSessionId || fetchedAgent !== normalizedAgent) {
@@ -708,7 +700,9 @@ export class LocalOsmatRunnerDirectClient {
         `/api/conversation?agent=${encodeURIComponent(normalizedAgent)}&session_id=${encodeURIComponent(providerSessionId)}`,
         undefined,
         6_000,
+        signal,
       );
+      if (signal?.aborted) return clientAbortedHttpResult(true);
     }
     if (!convRes.ok || !convRes.json) return { handled: false, status: convRes.status || 502, body: {} };
     const rawResult = asObj(convRes.json)?.result;
@@ -743,14 +737,11 @@ export class LocalOsmatRunnerDirectClient {
     const binding = normalizeLocalSessionBinding(rawBinding, light.hostGeneration, pathToWsId);
     if (epoch.receiptBuffer.hasPendingIndeterminate(light.runnerId, hubSessionId)) {
       const cursorGen = epoch.snapGeneration;
+      const expectedClearEpoch = epoch.receiptBuffer.getClearEpoch();
       await reconcilePendingLocalReceipts({
-        requestLocalApi: this.requestLocalApi.bind(this),
-        receiptBuffer: epoch.receiptBuffer,
-        port: light.port,
-        runnerId: light.runnerId,
-        hubSessionId,
-        lightCursor: light.cursor,
-        signal,
+        requestLocalApi: this.requestLocalApi.bind(this), receiptBuffer: epoch.receiptBuffer,
+        port: light.port, runnerId: light.runnerId, hubSessionId, lightCursor: light.cursor,
+        signal, expectedClearEpoch,
         onObservedCursor: (cursor) => { if (epoch === this.epoch) epoch.noteLocalCursor(cursor, cursorGen, light); },
       });
       if (signal?.aborted) return clientAbortedHttpResult(true);
