@@ -130,10 +130,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
       const u = String(input);
       if (u.endsWith('/v1/magpie/mcp/web-search')) {
         const { id } = JSON.parse(String(init?.body));
-        return new Response(
-          JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'LIVE_SEARCH_HIT' }] } }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return Response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'LIVE_SEARCH_HIT' }] } });
       }
       if (u.endsWith('/v1/models')) {
         return new Response(JSON.stringify({ data: [{ id: 'anthropic/claude-opus-4-6', owned_by: 'anthropic' }] }), { status: 200 });
@@ -150,7 +147,10 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
       fetchImpl: mockFetch,
       streamTurnOverride: async (req) => {
         turn += 1;
-        seenExtraHeaders = req.extraHeaders;
+        const adapterHeaders = req.gatewayAdapter?.buildRequestHeaders?.({
+          endpointBase: req.endpointBase, purpose: 'wire', protocol: req.protocolOverride ?? req.model.preferredWireApi, sessionId: req.sessionId,
+        });
+        seenExtraHeaders = adapterHeaders || req.extraHeaders ? { ...adapterHeaders, ...req.extraHeaders } : undefined;
         seenToolNames = req.tools.map((t) => t.name);
         const usage = { inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 };
         if (turn === 1) {
@@ -225,7 +225,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
         requestedUrls.push(u);
         if (u.includes('/v1/magpie/mcp/')) {
           const { id } = JSON.parse(String(init?.body));
-          return new Response(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [] } }), { status: 200 });
+          return Response.json({ jsonrpc: '2.0', id, result: { tools: [] } });
         }
         return new Response(JSON.stringify({ data: [{ id: 'custom/magpie-model-1', owned_by: 'custom-magpie' }] }), {
           status: 200,
