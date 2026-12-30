@@ -20,6 +20,7 @@ import type {
 } from '@osmat/protocol';
 import type { ConnectionRuntimeMode, MainPageId, ProductEffortLevel, ProductSettingsState } from '../types/product';
 import { getSessionActiveBranchEntries } from './productSessionTree';
+import { resolveStandaloneHarnessMode } from './androidToolCatalog';
 import { resolveUnifiedWebEndpointAndProfiles, sanitizeProfilesForStorage } from './modelProviderProfiles';
 import {
   buildAttachEventsHeaders, fetchWithHeaderTimeout, fetchWithLoopbackTokenRetry, runAttachActiveRunLoop,
@@ -316,30 +317,28 @@ export function saveStandaloneSessionTurn(
 }
 
 export async function compileStandalonePrompt(params: {
-  sessionId?: string; modelId: string; strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; executionPlane: ExecutionPlane;
+  sessionId?: string; modelId: string; strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy | null; executionPlane: ExecutionPlane;
   startInstruction: string; memory: DeclarativeMemoryState; skills: SkillDocument[];
   hostCapabilities: ProductHostCapabilities; models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt> {
   const {
-    SessionPromptCache: CacheCtor,
-    analyzeTaskPrompt,
-    buildHarnessToolSchemas,
-    compileThreeTierSystemPrompt,
-    routeTaskAndModel,
+    SessionPromptCache: CacheCtor, analyzeTaskPrompt, routeTaskAndModel,
+    compileThreeTierSystemPrompt, initializeLoopToolSurface,
   } = await loadHarness();
   if (!localPromptCache) localPromptCache = new CacheCtor();
   const effectiveModelId = params.modelId.trim() || params.models[0]?.id || 'default';
   const model = params.models.find((m) => m.id === effectiveModelId) ?? classifyModel({ id: effectiveModelId });
   const diy = { ...DEFAULT_DIY_PROFILE, defaultExecutionPlane: params.executionPlane };
   const surface = params.hostCapabilities.platform === 'android' ? 'android' : 'desktop';
-  const effectiveMode: HarnessMode =
-    params.strengthProfile === 'strong-pi' ? 'pi-sovereign'
-      : params.strengthProfile === 'weak-omo' ? (params.harnessMode === 'omo-dag' ? 'omo-dag' : 'omo-guarded')
-      : params.harnessMode;
+  const effectiveMode = resolveStandaloneHarnessMode(params.harnessMode, params.strengthProfile);
+  const permissionPolicy = params.permissionPolicy ?? undefined;
   const decision = routeTaskAndModel(model, analyzeTaskPrompt('Inspect workspace and execute task.', surface), diy, effectiveMode);
-  const activeTools = buildHarnessToolSchemas(decision, { tiered: true, surface });
+  const { activeTools } = initializeLoopToolSurface({
+    decision, surface, adbConnected: false, subagentDepth: 0, readonlySubagent: false, permissionPolicy,
+    options: { tieredTools: true },
+  });
   const args = {
-    model, decision, diy, strengthProfile: params.strengthProfile, capabilities: params.hostCapabilities, skills: params.skills,
+    model, decision, diy, strengthProfile: params.strengthProfile, permissionPolicy, capabilities: params.hostCapabilities, skills: params.skills,
     memory: params.memory, startInstruction: params.startInstruction,
     activeToolNames: activeTools.map((t) => t.name), toolSchemas: activeTools,
   };
@@ -549,13 +548,12 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
     const [memStore, skillReg] = await Promise.all([getStandaloneMemoryStore(), getStandaloneSkillsRegistry()]);
     const promptObj = await compileStandalonePrompt({
       sessionId: params.sessionId, modelId: params.modelId, strengthProfile: params.strengthProfile, harnessMode: params.harnessMode,
-      executionPlane: params.executionPlane, startInstruction: params.settings.startInstruction,
+      permissionPolicy: params.permissionPolicy, executionPlane: params.executionPlane, startInstruction: params.settings.startInstruction,
       memory: memStore.getState(), skills: skillReg.list(),
       hostCapabilities: params.hostCapabilities, models: params.models,
     });
-    const resolvedMode = params.strengthProfile === 'strong-pi' ? 'pi-sovereign'
-      : params.strengthProfile === 'weak-omo' ? 'omo-guarded'
-      : params.harnessMode === 'auto' ? 'pi-sovereign' : params.harnessMode;
+    const effectiveMode = resolveStandaloneHarnessMode(params.harnessMode, params.strengthProfile);
+    const resolvedMode = effectiveMode === 'auto' ? 'pi-sovereign' : effectiveMode;
     params.onEvent({ type: 'run_start', runId: params.runId, sessionId: params.sessionId, modelId: params.modelId, resolvedMode, executionPlane: params.executionPlane, timestamp: new Date().toISOString() });
     params.onEvent({ type: 'prompt_compiled', runId: params.runId, sessionId: params.sessionId, prompt: promptObj, fromCache: false });
     if (params.signal.aborted) return;
