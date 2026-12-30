@@ -38,6 +38,11 @@ export function changedEndpoint(previous: Endpoint, next: Endpoint) {
   return previous.hub !== next.hub || (previous.account ?? null) !== (next.account ?? null);
 }
 
+export function isSameDraftScope(a: DraftScopeIdentity, b: DraftScopeIdentity): boolean {
+  return normalizeDraftEndpoint(a.endpoint) === normalizeDraftEndpoint(b.endpoint)
+    && (a.account ?? '').trim() === (b.account ?? '').trim();
+}
+
 function computeGatewayHubHash(rawGateway?: string): string {
   return computeDeterministicPrefixHash(normalizeDraftEndpoint(rawGateway?.trim() || ''));
 }
@@ -54,7 +59,7 @@ function changedEndpointForHydration(
   next: Endpoint,
 ): boolean {
   if (previous.hub !== next.hub) return true;
-  if (!previous.hydrated && next.account === undefined) return false;
+  if (!previous.hydrated && (next.account === undefined || previous.account === undefined)) return false;
   return changedEndpoint(previous, next);
 }
 
@@ -169,11 +174,20 @@ export function useAgentHubEndpoint(settings: AgentHubEndpointSettings, onEndpoi
     setRemotePreferenceScope(draftScope);
     if (revision !== prevRevision) onEndpointChangeRef.current?.();
   }, [hub, account, stableAccount, changed, revision, draftScope]);
+  const cacheContextRef = useRef({ revision, stableAccount, liveStoredGateway });
+  if (cacheContextRef.current.revision !== revision) {
+    cacheContextRef.current = { revision, stableAccount, liveStoredGateway };
+  } else {
+    cacheContextRef.current.stableAccount = stableAccount;
+    cacheContextRef.current.liveStoredGateway = liveStoredGateway;
+  }
+  const cacheContext = cacheContextRef.current;
   const writeCache = useCallback((snapshot: CachedAgentHubSnapshot) => {
     const currentStoredGateway = getStoredGatewayBaseUrl();
-    if ((currentStoredGateway || liveStoredGateway) && hub !== computeGatewayHubHash(currentStoredGateway)) return;
-    writeCachedAgentHubSnapshot({ ...snapshot, endpoint: { hub, account: stableAccount } });
-  }, [hub, stableAccount, liveStoredGateway]);
+    const { stableAccount: accountForCache, liveStoredGateway: storedGatewayAtRender } = cacheContext;
+    if ((currentStoredGateway || storedGatewayAtRender) && hub !== computeGatewayHubHash(currentStoredGateway)) return;
+    writeCachedAgentHubSnapshot({ ...snapshot, endpoint: { hub, account: accountForCache } });
+  }, [hub, revision]);
   const platformTenantScope = gateway.enabled ? resolvePlatformTenantScope(gateway.account) : '';
   return { initial, endpointKey: String(revision), draftScope, writeCache, platformTenantScope };
 }
