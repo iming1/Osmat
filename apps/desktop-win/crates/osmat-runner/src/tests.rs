@@ -421,8 +421,7 @@ fn rejects_corrupt_legacy_json_preserves_valid_identity_and_honors_osmat_runner_
     // Seed a valid canonical Osmat identity and device config
     let (canonical_id, canonical_id_json) =
         crate::identity_validation::make_test_runner_identity_json([0x12; 32]);
-    let (_, other_id_json) =
-        crate::identity_validation::make_test_runner_identity_json([0x13; 32]);
+    let (_, other_id_json) = crate::identity_validation::make_test_runner_identity_json([0x13; 32]);
     fs::write(osmat_dir.join("identity.json"), &canonical_id_json).unwrap();
     fs::write(
         osmat_dir.join("device.json"),
@@ -448,7 +447,10 @@ fn rejects_corrupt_legacy_json_preserves_valid_identity_and_honors_osmat_runner_
     write_newer(&legacy_dir.join("local-web.token"), "   \n");
 
     let meta_corrupt = inspect_runner_meta(&osmat_dir, &legacy_dir);
-    assert_eq!(meta_corrupt.device_id.as_deref(), Some(canonical_id.as_str()));
+    assert_eq!(
+        meta_corrupt.device_id.as_deref(),
+        Some(canonical_id.as_str())
+    );
     assert_eq!(meta_corrupt.device_name.as_deref(), Some("Canonical-PC"));
     assert!(!meta_corrupt.legacy_migration_available);
     assert!(meta_corrupt.unified_home_active);
@@ -470,7 +472,10 @@ fn rejects_corrupt_legacy_json_preserves_valid_identity_and_honors_osmat_runner_
     // Newer valid legacy identity with a DIFFERENT device_id must STILL never overwrite canonical identity.json
     write_newer(&legacy_dir.join("identity.json"), &other_id_json);
     let meta_conflict = inspect_runner_meta(&osmat_dir, &legacy_dir);
-    assert_eq!(meta_conflict.device_id.as_deref(), Some(canonical_id.as_str()));
+    assert_eq!(
+        meta_conflict.device_id.as_deref(),
+        Some(canonical_id.as_str())
+    );
     assert!(!meta_conflict.legacy_migration_available);
 
     let conflict_report = migrate_legacy_config_between(&osmat_dir, &legacy_dir);
