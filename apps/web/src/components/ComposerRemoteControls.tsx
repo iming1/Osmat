@@ -459,6 +459,7 @@ export interface AgentHubComposerProps {
   canEnqueuePrompt?: boolean;
   writeBlockedReason?: string;
   canSteer?: boolean;
+  canFlushQueuedNow?: boolean;
   runningSend?: RunningSendMode;
   queueLength?: number;
   queueItemId?: string;
