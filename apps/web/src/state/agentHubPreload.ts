@@ -1,4 +1,5 @@
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
+import { remoteRequestSignal } from '../lib/agenthubRemoteFetch';
 import {
   buildSessionPreloadFingerprint,
   scheduleBackgroundTask,
@@ -25,7 +26,7 @@ import { normalizePositiveCursor } from './sessionStateFence';
 import { clearPromptImages, restorePromptImages } from './remotePromptImages';
 import { clearRemoteFoldLineageCache } from '../lib/remoteFoldLineage';
 import { canReadPureLocalHistory, hasLoadedHistory, mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory,
-  waitForHistoryPreload, type HistoryPageHandler, type HistorySource, type InFlightPreload } from './agentHubHistory';
+  settleHistoryFailure, waitForHistoryPreload, type HistoryPageHandler, type HistorySource, type InFlightPreload } from './agentHubHistory';
 import type { BoundRateLimitCooldown } from '../lib/rateLimitCooldown';
 import type { RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
@@ -558,7 +559,7 @@ export function createRemotePreloader(
       pending.page = [events, cursor];
       pending.onPage?.(events, cursor);
     };
-    const result = await readRemoteHistory(target, cached, signal, source, onPage, false, true, reconcileGap, {
+    const result = await readRemoteHistory(target, cached, remoteRequestSignal(signal), source, onPage, false, true, reconcileGap, {
       localOnly,
       onAuthError: (s) => { if (guardAlive()) rateLimit?.onAuthError?.(s); },
       onRateLimited: (ms) => { if (guardAlive()) rateLimit?.onRateLimited?.(ms); },
@@ -568,6 +569,7 @@ export function createRemotePreloader(
     const live = peekRemoteSession(target)?.events ?? [];
     const events = mergeHistoryWithLiveEvents(result, cached, live);
     if (!events || (!result.truncatedReset && shouldRejectRegressiveBackgroundSnapshot(live, events, result.direct || cached?.direct))) return false;
+    settleHistoryFailure(source, target, events);
     const detailCursor = normalizePositiveCursor(result.detail?.cursor);
     const bindingSnapshot: CachedRemoteBindingSnapshot | undefined = result.detail?.binding
       ? {
