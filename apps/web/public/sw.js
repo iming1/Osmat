@@ -146,25 +146,14 @@ async function handlePushEvent(event) {
     payload = {};
   }
 
-  const storage = getHandoffCacheStorage();
-  if (storage) {
-    const owner = await readActivePushOwner();
-    const activeSub = await getActivePushSubscription();
-    const activeEndpoint = readTrimmedString(activeSub && activeSub.endpoint);
-    const payloadUserId = readTrimmedString(payload.user_id) || readTrimmedString(payload.userId);
-
-    if (!owner) {
-      await cleanupStalePushSubscription(activeSub);
-      return;
-    }
-    if (payloadUserId && payloadUserId !== owner.userId) {
-      await cleanupStalePushSubscription(activeSub);
-      return;
-    }
-    if (activeEndpoint && owner.endpoint !== activeEndpoint) {
-      await cleanupStalePushSubscription(activeSub);
-      return;
-    }
+  const activeSub = await getActivePushSubscription();
+  const activeEndpoint = readTrimmedString(activeSub && activeSub.endpoint);
+  if (!activeEndpoint) return;
+  const owner = await readActivePushOwner();
+  const payloadUserId = readTrimmedString(payload.user_id) || readTrimmedString(payload.userId);
+  if (!owner || owner.endpoint !== activeEndpoint || (payloadUserId && payloadUserId !== owner.userId)) {
+    await cleanupStalePushSubscription(activeSub);
+    return;
   }
 
   const agent = AGENT_LABELS[payload.agent] || payload.agent || 'Osmat';
@@ -304,11 +293,12 @@ async function rollbackSubscription(sub) {
 }
 
 function getHandoffCacheStorage() {
-  const storage = typeof caches !== 'undefined' ? caches : self.caches;
-  if (!storage || typeof storage.open !== 'function' || typeof Response === 'undefined') {
+  try {
+    const storage = typeof caches !== 'undefined' ? caches : self.caches;
+    return storage && typeof storage.open === 'function' && typeof Response !== 'undefined' ? storage : null;
+  } catch {
     return null;
   }
-  return storage;
 }
 
 async function persistPendingPushRotation(endpoint, oldEndpoint) {

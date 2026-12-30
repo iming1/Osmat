@@ -536,6 +536,30 @@ describe('cross-account push teardown, SW owner guard, and tenant cache cleanup'
     });
   });
 
+  it('suppresses push bodies when Cache Storage is unavailable', async () => {
+    const endpoint = 'https://push.example/sub/a';
+    const worker = loadSwWithGuard({
+      activeSub: {
+        endpoint,
+        options: { userVisibleOnly: true, applicationServerKey: null },
+        toJSON: () => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } }),
+        unsubscribe: vi.fn(async () => true),
+      },
+    });
+    await worker.dispatchPush({ user_id: 'user-a', body: 'Private update' });
+    expect(worker.showNotification).not.toHaveBeenCalled();
+  });
+
+  it('requires a live subscription even for legacy pushes with a cached owner', async () => {
+    const caches = createMemoryCacheStorage();
+    const owner = { userId: 'user-a', endpoint: 'https://push.example/sub/a' };
+    caches.writeEntry(PLATFORM_PUSH_OWNER_CACHE_KEY, owner);
+    const worker = loadSwWithGuard({ caches: caches.cacheStorage, activeSub: null });
+    await worker.dispatchPush({ body: 'Private update' });
+    expect(worker.showNotification).not.toHaveBeenCalled();
+    expect(caches.readEntry(PLATFORM_PUSH_OWNER_CACHE_KEY)).toEqual(owner);
+  });
+
   it('guards incoming push notifications in sw.js by active owner and self-cleans stale subscriptions', async () => {
     const caches = createMemoryCacheStorage();
     const subA = {
