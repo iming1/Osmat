@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildAcpBridgeRedactionSnippet } from './acp-memory-redaction.js';
 import {
+  buildAcpBridgeExternalCancelSnippet,
   buildAcpBridgeHistoryFilterSnippet,
   buildAcpBridgeHubDiscoverySnippet,
   buildAcpBridgePromptSnippet,
@@ -151,6 +152,8 @@ function bumpCancelGeneration(sid) {
 }
 
 ${buildAcpBridgeHubDiscoverySnippet()}
+
+${buildAcpBridgeExternalCancelSnippet()}
 
 async function hubFetch(path, init = {}, timeoutMs = 4000) {
   const { url, token } = readHubEndpoint();
@@ -376,6 +379,12 @@ async function handleRequest(req) {
     const rec = activeRuns.get(sid);
     if (rec) {
       await cancelActiveRun(sid, rec);
+    } else if (sid) {
+      const ext = await cancelExternalHubRuns(sid);
+      if (!ext.ok) {
+        sendErr(id, -32000, ext.message);
+        return;
+      }
     }
     sendRes(id, { cancelled: true, stopReason: 'cancelled', sessionId: addPrefix(sid) });
     return;
