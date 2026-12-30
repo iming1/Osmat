@@ -478,6 +478,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
             key={chatKey}
             store={store}
             agentHub={agentHub}
+            activeRemoteSession={remoteSession}
             isMobile={isMobile}
             hasActiveChat={hasActiveChat}
             dark={resolvedTheme === 'dark'}
