@@ -39,6 +39,9 @@ const DevicesAndNodesPage = lazy(() =>
 const PromptSkillsMemoryPage = lazy(() =>
   (preloadContextPanel('prompts') as Promise<typeof import('./PromptSkillsMemoryPage')>).then((m) => ({ default: m.PromptSkillsMemoryPage })),
 );
+const PromptSnippetsPanel = lazy(() =>
+  import('./PromptSnippetsPanel').then((m) => ({ default: m.PromptSnippetsPanel })),
+);
 
 export function OsmatContextSidebar({
   store, agentHub, dovetPlugin, remoteDesktop, onOpenAgentHubRunner, onOpenSettingsHost, onBindWorkstation, isMobile, isOverlay = false, setSidechatHost, onOpenRemoteSession,
@@ -68,6 +71,7 @@ export function OsmatContextSidebar({
     (store.connectionMode === 'platform-gateway' && (requested === 'prompts' || requested === 'devices')) ||
     (requested === 'steps' && remote);
   const tab = blocked ? 'review' : requested;
+  const docked = !isMobile && !isOverlay;
   const drawer = tab === 'sidechat' || tab === 'subagents';
   const sheet = isMobile && !drawer;
   const drawerOpen = drawer && store.rightSidebarOpen;
@@ -92,7 +96,7 @@ export function OsmatContextSidebar({
   }, [drawerOpen, tab]);
   const close = () => store.setRightSidebarOpen(false);
   const { dragBind } = useBottomSheetPhysics({
-    open: store.rightSidebarOpen && tab !== 'host' && sheet, enabled: sheet, panelRef: asideRef, onDismiss: close,
+    open: store.rightSidebarOpen && tab !== 'host' && !docked && !drawer, enabled: sheet, panelRef: asideRef, onDismiss: close,
   });
   const needsReview = store.rightSidebarOpen && tab === 'review';
   const remoteDiffCache = useRef<DiffAggregationMemoState | null>(null);
@@ -121,6 +125,7 @@ export function OsmatContextSidebar({
   const title = {
     collab: t.tabCollab, team: t.tabTeam, board: t.tabBoard, review: t.tabReview, files: t.tabFiles,
     prompts: t.tabPrompts, devices: t.tabDevices, steps: t.currentSteps,
+    snippets: isEn ? 'Prompt Library' : '提示词库',
     sidechat: isEn ? 'Sidechat' : '侧聊', subagents: isEn ? 'Subagents' : '子代理',
   }[tab];
   const reviewCount = remote ? remoteDiffs.length : checkpoints.length + nativeDiffs.length;
@@ -130,12 +135,12 @@ export function OsmatContextSidebar({
   const runner = agentHub?.activeRunner ?? agentHub?.runners.find(item => item.id === remote?.runnerId);
   const workspaceName = remote ? workspaceLeafLabel(remote.workspacePath, runner?.workspaceLabels)
     : workspace && workspace !== '.' ? workspace.split(/[/\\]/).filter(Boolean).pop() : store.activeSession?.workspaceLabel;
-  const docked = !isMobile && !isOverlay;
   const width = clampRightSidebarWidth(store.rightSidebarWidth ?? RIGHT_SIDEBAR_DEFAULT_WIDTH);
   return (
     <>
       {!docked && <div className="remote-drawer-backdrop open" aria-hidden="true" onClick={close} />}
       <aside ref={asideRef} id="osmat-context-sidebar" tabIndex={-1} aria-labelledby="context-tool-title"
+        role={docked ? undefined : 'dialog'} aria-modal={isMobile ? true : undefined}
         className={`osmat-context-sidebar${sheet ? ' is-mobile-sheet' : isMobile ? ' is-chat-drawer' : ''}`} style={docked ? { width } : undefined}>
         {docked && store.setRightSidebarWidth && <SidebarResizer side="right" width={width} onResize={store.setRightSidebarWidth} />}
         {sheet && <div className="ctx-sheet-handle-bar" {...dragBind}><span className="ht-sheet-handle" aria-hidden="true" /></div>}
@@ -165,8 +170,10 @@ export function OsmatContextSidebar({
               remoteSessionDiffs={remoteDiffs} nativeFallbackToolDiffs={nativeDiffs} />}
             {tab === 'files' && <ContextWorkspaceFilesPanel key={remote ? `${remote.runnerId}:${remote.hubSessionId}` : workspace}
               store={store} active remote={remote} workspaceName={workspaceName ?? ''} refresh={refresh} dovetPlugin={remote ? undefined : dovetPlugin} />}
-            {tab === 'prompts' && <DetailTitleSlot.Provider value={titleSlot}>
-              <div className="ctx-embedded-page"><PromptSkillsMemoryPage store={store} isMobile={isMobile} /></div>
+            {(tab === 'prompts' || tab === 'snippets') && <DetailTitleSlot.Provider value={titleSlot}>
+              <div className="ctx-embedded-page">
+                {tab === 'snippets' ? <PromptSnippetsPanel store={store} isEn={isEn} /> : <PromptSkillsMemoryPage store={store} isMobile={isMobile} />}
+              </div>
             </DetailTitleSlot.Provider>}
             {tab === 'devices' && <div className="ctx-embedded-page"><DevicesAndNodesPage store={store} agentHub={agentHub} /></div>}
             {tab === 'steps' && <div className="ctx-todo-mini-list">

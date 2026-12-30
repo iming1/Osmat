@@ -85,8 +85,8 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, backButtonRef, onO
         const opener = lastOpenedId.current
           ? children.find(item => sameProviderSessionId(item.providerSessionId, lastOpenedId.current!))
           : undefined;
-        const target = (opener ? rowRefs.current.get(opener.key) : undefined)
-          ?? (children[0] ? rowRefs.current.get(children[0].key) : undefined)
+        const target = (opener ? rowRefs.current.get(conversationSelectionKey(opener)) : undefined)
+          ?? (children[0] ? rowRefs.current.get(conversationSelectionKey(children[0])) : undefined)
           ?? backButtonRef?.current;
         target?.focus({ preventScroll: true });
       }
@@ -122,11 +122,13 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, backButtonRef, onO
       {children.length === 0 && <div className="ctx-subagent-empty">
         <IconSwarm size={24} />{isEn ? 'No subagents in this session' : '此会话暂无子代理'}
       </div>}
-      {children.map((item, position) => (
+      {children.map((item, position) => {
+        const rowKey = conversationSelectionKey(item);
+        return (
         <button
-          ref={(el) => { if (el) rowRefs.current.set(item.key, el); else rowRefs.current.delete(item.key); }}
+          ref={(el) => { if (el) rowRefs.current.set(rowKey, el); else rowRefs.current.delete(rowKey); }}
           type="button"
-          key={item.key}
+          key={rowKey}
           className="ah-tree-subrow"
           onClick={() => { lastOpenedId.current = item.providerSessionId; void read(item); }}
         >
@@ -139,7 +141,8 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, backButtonRef, onO
           {item.hubSessionId && <SessionUnreadDot sessionKey={`ah:${item.runnerId}::${item.hubSessionId}`} isEn={isEn} />}
           <IconChevronRight size={16} />
         </button>
-      ))}
+        );
+      })}
     </section>
   );
   const isActive = active && active.runnerId === child.runnerId && active.hubSessionId === child.hubSessionId;
