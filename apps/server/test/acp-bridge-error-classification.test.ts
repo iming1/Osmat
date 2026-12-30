@@ -91,12 +91,12 @@ describe('ACP Bridge Hub error classification', () => {
     await withMockHub(
       (req, res) => {
         const url = req.url ?? '';
-        if (url === '/v1/sessions/missing') {
+        if (url === '/v1/sessions/missing?branch=active') {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'not_found', message: 'Session "missing" not found.' }));
           return;
         }
-        if (url === '/v1/sessions/unauth') {
+        if (url === '/v1/sessions/unauth?branch=active') {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
@@ -108,27 +108,27 @@ describe('ACP Bridge Hub error classification', () => {
           );
           return;
         }
-        if (url === '/v1/sessions/forbidden') {
+        if (url === '/v1/sessions/forbidden?branch=active') {
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'forbidden', code: 'READONLY_MODE', message: 'Forbidden by policy' }));
           return;
         }
-        if (url === '/v1/sessions/unavailable_json') {
+        if (url === '/v1/sessions/unavailable_json?branch=active') {
           res.writeHead(503, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'service_unavailable', message: 'Hub store warming up' }));
           return;
         }
-        if (url === '/v1/sessions/unavailable_html') {
+        if (url === '/v1/sessions/unavailable_html?branch=active') {
           res.writeHead(503, { 'Content-Type': 'text/html' });
           res.end('<html><body>503 Service Unavailable</body></html>');
           return;
         }
-        if (url === '/v1/sessions/unavailable_empty') {
+        if (url === '/v1/sessions/unavailable_empty?branch=active') {
           res.writeHead(503);
           res.end();
           return;
         }
-        if (url === '/v1/sessions/ok_sess') {
+        if (url === '/v1/sessions/ok_sess?branch=active') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, session: { sessionId: 'ok_sess', workspacePath: '/tmp/ws', modelId: 'gpt-5' } }));
           return;
@@ -161,7 +161,15 @@ describe('ACP Bridge Hub error classification', () => {
         expect(r503Html?.error?.message).toBe('Failed to load Osmat session (HTTP 503)');
         expect(r503Empty?.error?.code).toBe(-32000);
         expect(r503Empty?.error?.message).toBe('Failed to load Osmat session (HTTP 503)');
-        expect(rOk?.result).toEqual({ sessionId: 'osmat_ok_sess', cwd: '/tmp/ws', model: 'gpt-5' });
+        expect(rOk?.result).toEqual({
+          sessionId: 'osmat_ok_sess',
+          cwd: '/tmp/ws',
+          title: '',
+          model: 'gpt-5',
+          modelId: 'gpt-5',
+          cancelled: false,
+          items: [],
+        });
       },
     );
   });
