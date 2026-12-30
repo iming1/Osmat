@@ -79,14 +79,16 @@ export function normalizeReadableText(markdown: string): string {
     const match = /^[ \t]*(`{3,}|~{3,})/.exec(line);
     if (!match) return !fence;
     const marker = match[1]!;
+    const suffix = line.slice(match[0].length);
     if (!fence) {
+      if (marker[0] === '`' && suffix.includes('`')) return true;
       fence = marker;
-    } else if (marker.startsWith(fence) && /^[ \t]*$/.test(line.slice(match[0].length))) {
+    } else if (marker.startsWith(fence) && /^[ \t]*$/.test(suffix)) {
       fence = '';
     }
     return false;
   }).join('\n');
-  text = text.replace(/```[\s\S]*?```/g, ' ');
+  text = text.replace(/(?<!`)(`{3,})(?!`)[^\n]*?(?<!`)\1(?!`)/g, ' ');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');

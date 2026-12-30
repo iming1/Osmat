@@ -218,6 +218,19 @@ describe('speechPlayback utility', () => {
     expect(normalizeReadableText(['Intro', fence, 'hidden'].join('\n'))).toBe('Intro');
   });
 
+  it.each(['\n', '\r\n'])('keeps prose after leading inline code with %j line endings', (newline) => {
+    for (const length of [3, 4, 5, 6]) {
+      const ticks = '`'.repeat(length);
+      for (const indent of ['', ' ', '  ', '   ']) {
+        const line = `${indent}${ticks}foo${ticks} prose`;
+        expect(normalizeReadableText(['Intro', line].join(newline))).toBe('Intro\nprose');
+        expect(normalizeReadableText([line, 'After'].join(newline))).toBe('prose\nAfter');
+      }
+    }
+    expect(normalizeReadableText('```foo`bar\nAfter')).toContain('After');
+    expect(normalizeReadableText('~~~lang`name\nhidden\n~~~\nAfter')).toBe('After');
+  });
+
   it.each(['\u3000', '\u00a0'])('does not treat %j as Markdown fence padding', (space) => {
     for (const fence of ['```', '~~~~']) {
       expect(normalizeReadableText(`Intro\n${space}${fence}literal\nConclusion`)).toContain('Conclusion');
