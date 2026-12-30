@@ -23,7 +23,11 @@ import {
 } from './model-provider-profiles.js';
 import { extractNormalizedOrigin, type ProductSettings } from './product-settings-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
-import { planProfileApiKeysRestore } from './config-backup-key-pool-helpers.js';
+import {
+  buildProfileRestorePatch,
+  buildProfileRollbackPatch,
+  planProfileApiKeysRestore,
+} from './config-backup-key-pool-helpers.js';
 import {
   hasRedactedPlaceholder,
   isRedactedOrEmpty,
@@ -317,49 +321,31 @@ export function buildSettingsRestorePlan(params: {
             messageZh: `替换模式下，配置 "${inc.name || inc.id}" 的已脱敏 API Key 将被清空，恢复后需重新填写。`,
           });
         }
-        profilePatches.push({
-          id: inc.id,
-          name: inc.name,
-          presetId: inc.presetId,
-          baseUrl: nextBaseUrl,
-          defaultModelId: inc.defaultModelId,
-          ...(hasPoolKeys
-            ? { apiKeys: poolRestore.apiKeysPatch }
-            : hasExplicitNewKey
-              ? { apiKey: inc.apiKey }
-              : { clearApiKey: true }),
-          ...(inc.updatedAt ? { updatedAt: inc.updatedAt } : {}),
+      } else if (redacted && !prev?.apiKey) {
+        warnings.push({
+          code: 'REDACTED_PROFILE_KEY_MISSING',
+          path: `settings.modelProfiles[${idx}].apiKey`,
+          message: `Profile "${inc.name || inc.id}" has a redacted API key with no local key to preserve.`,
+          messageZh: `配置 "${inc.name || inc.id}" 的 API Key 已脱敏且本地无既有密钥，恢复后需手动填写。`,
         });
-      } else {
-        if (redacted && !prev?.apiKey) {
-          warnings.push({
-            code: 'REDACTED_PROFILE_KEY_MISSING',
-            path: `settings.modelProfiles[${idx}].apiKey`,
-            message: `Profile "${inc.name || inc.id}" has a redacted API key with no local key to preserve.`,
-            messageZh: `配置 "${inc.name || inc.id}" 的 API Key 已脱敏且本地无既有密钥，恢复后需手动填写。`,
-          });
-        } else if (redacted && prev?.apiKey && extractValidProfileOrigin(prev.baseUrl) !== extractValidProfileOrigin(nextBaseUrl)) {
-          warnings.push({
-            code: 'PROFILE_ORIGIN_CHANGED_KEY_CLEARED',
-            path: `settings.modelProfiles[${idx}].apiKey`,
-            message: `Profile "${inc.name || inc.id}" changed origin; existing API key will not be reused.`,
-            messageZh: `配置 "${inc.name || inc.id}" 的地址源站已变更，既有 API Key 不会被复用。`,
-          });
-        }
-        profilePatches.push({
-          id: inc.id,
-          name: inc.name,
-          presetId: inc.presetId,
-          baseUrl: nextBaseUrl,
-          defaultModelId: inc.defaultModelId,
-          ...(hasPoolKeys
-            ? { apiKeys: poolRestore.apiKeysPatch }
-            : hasExplicitNewKey
-              ? { apiKey: inc.apiKey }
-              : {}),
-          ...(inc.updatedAt ? { updatedAt: inc.updatedAt } : {}),
+      } else if (redacted && prev?.apiKey && extractValidProfileOrigin(prev.baseUrl) !== extractValidProfileOrigin(nextBaseUrl)) {
+        warnings.push({
+          code: 'PROFILE_ORIGIN_CHANGED_KEY_CLEARED',
+          path: `settings.modelProfiles[${idx}].apiKey`,
+          message: `Profile "${inc.name || inc.id}" changed origin; existing API key will not be reused.`,
+          messageZh: `配置 "${inc.name || inc.id}" 的地址源站已变更，既有 API Key 不会被复用。`,
         });
       }
+      profilePatches.push(
+        buildProfileRestorePatch({
+          inc,
+          nextBaseUrl,
+          mode,
+          hasPoolKeys,
+          hasExplicitNewKey,
+          apiKeysPatch: poolRestore.apiKeysPatch,
+        }),
+      );
     });
 
     if (profilePatches.length > MAX_PROFILES) {
@@ -655,19 +641,7 @@ export function buildSettingsRollbackPatch(prev: ProductSettings): SettingsResto
     defaultExecutionPlane: prev.defaultExecutionPlane,
     upstreamBaseUrl: unified.upstreamBaseUrl,
     upstreamApiKey: unified.upstreamApiKey,
-    modelProfilePatches: unified.modelProfiles.map((p) => ({
-      id: p.id,
-      name: p.name,
-      presetId: p.presetId,
-      baseUrl: p.baseUrl,
-      defaultModelId: p.defaultModelId,
-      ...(p.apiKeys && p.apiKeys.length > 0
-        ? { apiKeys: p.apiKeys.map((e) => ({ id: e.id, label: e.label, key: e.key, enabled: e.enabled })) }
-        : p.apiKey
-          ? { apiKey: p.apiKey }
-          : { clearApiKey: true }),
-      ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}),
-    })),
+    modelProfilePatches: unified.modelProfiles.map(buildProfileRollbackPatch),
     activeModelProfileId: unified.activeModelProfileId,
     agentHubBaseUrl: prev.agentHubBaseUrl,
     agentHubToken: prev.agentHubToken,

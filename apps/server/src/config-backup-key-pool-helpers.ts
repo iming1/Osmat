@@ -5,7 +5,11 @@
  * Author: Tanner
  */
 import type { ProviderApiKeyEntryPatch, StoredProviderApiKeyEntry } from '@osmat/protocol';
-import { extractValidProfileOrigin, type StoredModelProviderProfile } from './model-provider-profiles.js';
+import {
+  extractValidProfileOrigin,
+  type ModelProviderProfilePatch,
+  type StoredModelProviderProfile,
+} from './model-provider-profiles.js';
 import {
   isRedactedOrEmpty,
   REDACTED_SECRET_PLACEHOLDER,
@@ -104,4 +108,47 @@ export function planProfileApiKeysRestore(params: {
   });
 
   return { apiKeysPatch, unchangedKeys };
+}
+
+export function buildProfileRestorePatch(params: {
+  inc: StoredModelProviderProfile;
+  nextBaseUrl: string;
+  mode: ConfigRestoreMode;
+  hasPoolKeys: boolean;
+  hasExplicitNewKey: boolean;
+  apiKeysPatch?: ProviderApiKeyEntryPatch[];
+}): ModelProviderProfilePatch {
+  const { inc, nextBaseUrl, mode, hasPoolKeys, hasExplicitNewKey, apiKeysPatch } = params;
+  const secretFields = hasPoolKeys
+    ? { apiKeys: apiKeysPatch }
+    : hasExplicitNewKey
+      ? { apiKey: inc.apiKey }
+      : mode === 'replace'
+        ? { clearApiKey: true }
+        : {};
+  return {
+    id: inc.id,
+    name: inc.name,
+    presetId: inc.presetId,
+    baseUrl: nextBaseUrl,
+    defaultModelId: inc.defaultModelId,
+    ...secretFields,
+    ...(inc.updatedAt ? { updatedAt: inc.updatedAt } : {}),
+  };
+}
+
+export function buildProfileRollbackPatch(p: StoredModelProviderProfile): ModelProviderProfilePatch {
+  return {
+    id: p.id,
+    name: p.name,
+    presetId: p.presetId,
+    baseUrl: p.baseUrl,
+    defaultModelId: p.defaultModelId,
+    ...(p.apiKeys && p.apiKeys.length > 0
+      ? { apiKeys: p.apiKeys.map((e) => ({ id: e.id, label: e.label, key: e.key, enabled: e.enabled })) }
+      : p.apiKey
+        ? { apiKey: p.apiKey }
+        : { clearApiKey: true }),
+    ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}),
+  };
 }
