@@ -708,9 +708,7 @@ describe('ContextSubagentsPanel sequential focus handoff', () => {
     flushEffects(h);
     expect(doc.activeElement).toBe(previewSection);
 
-    const reducedHub = makeSubagentHub([
-      { id: 'w1', providerSessionId: 'antigravity_s1', title: 'Alpha Worker', executionState: 'running' },
-    ]);
+    const reducedHub = makeSubagentHub([]);
     expect(consumeTopOverlayBack()).toBe(true);
     mountList(reducedHub);
     flushEffects(h);

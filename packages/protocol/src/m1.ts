@@ -1,5 +1,6 @@
 import type { GatewayModelAdapter } from './gateway-adapter.js';
 import type { HarnessDecision, SessionTreeEntry } from './harness.js';
+import type { AgentHookRunner } from './hooks.js';
 import type { ModelDescriptor, ReasoningEffort, WireProtocol } from './model.js';
 import type { OsmatDiyProfile } from './plugin.js';
 import type { CodemodeExecutionResult } from './round2.js';
@@ -555,6 +556,7 @@ export interface LiveAgentLoopOptions extends ExtendedHostToolHandlers {
   /** Limits the run to these tools; everything else is neither offered nor executed. */
   allowedToolNames?: ReadonlySet<string>;
   sessionAllowedTools?: string[];
+  getSessionAllowedTools?: () => readonly string[] | ReadonlySet<string>;
   onAllowToolInSession?: (toolName: string) => void;
   availableModels?: ModelDescriptor[];
   keepRecentTokens?: number;
@@ -586,6 +588,8 @@ export interface LiveAgentLoopOptions extends ExtendedHostToolHandlers {
     call: WireToolCall,
     options?: { signal?: AbortSignal },
   ) => Promise<{ ok: boolean; content: string; isError?: boolean } | null>;
+  /** Optional host-injected lifecycle hook runner (`PreToolUse`, `PostToolUse`, `TaskStart`, `TaskComplete`). */
+  hookRunner?: AgentHookRunner;
   prefetchDrainTimeoutMs?: number;
 }
 

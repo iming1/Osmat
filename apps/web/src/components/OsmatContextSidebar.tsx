@@ -62,6 +62,7 @@ export function OsmatContextSidebar({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const asideRef = useRef<HTMLElement | null>(null);
+  const backButtonRef = useRef<HTMLButtonElement | null>(null);
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null);
   const [refresh, setRefresh] = useState(0);
   const remote = agentHub?.activeSession ?? null;
@@ -134,7 +135,7 @@ export function OsmatContextSidebar({
         {docked && store.setRightSidebarWidth && <SidebarResizer side="right" width={width} onResize={store.setRightSidebarWidth} />}
         {sheet && <div className="ctx-sheet-handle-bar" {...dragBind}><span className="ht-sheet-handle" aria-hidden="true" /></div>}
         <div className="ctx-sidebar-header" {...(sheet ? dragBind : {})}>
-          <button type="button" className="remote-icon-btn" aria-label={isEn ? 'Back' : '返回'}
+          <button ref={backButtonRef} type="button" className="remote-icon-btn" aria-label={isEn ? 'Back' : '返回'}
             onClick={() => { if (!consumeTopOverlayBack()) close(); }}><IconArrowLeft size={18} /></button>
           <strong id="context-tool-title" ref={setTitleSlot} className="ctx-header-title detail-title-slot"><span>{title}</span></strong>
           {tab === 'review' && reviewCount > 0 && <span className="sidebar-count-badge tabular">{reviewCount}</span>}
@@ -158,6 +159,7 @@ export function OsmatContextSidebar({
             />}
             {tab === 'sidechat' && <div ref={setSidechatHost} className="sidechat" />}
             {tab === 'subagents' && agentHub && <ContextSubagentsPanel hub={agentHub} parentKey={store.subagentParentKey} isEn={isEn}
+              backButtonRef={backButtonRef}
               onOpenSession={onOpenRemoteSession && ((runner, session) => { close(); onOpenRemoteSession(runner, session); })}
               key={JSON.stringify([agentHub.endpointKey, agentHub.draftScope?.account, store.subagentParentKey ?? [remote?.runnerId, remote?.hubSessionId]])} />}
             {tab === 'collab' && <ContextCollabPanel store={store} active refresh={refresh} />}

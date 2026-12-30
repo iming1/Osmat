@@ -7,14 +7,13 @@
  */
 import { estimateDocumentsTokens } from '@osmat/harness/entry-tokens';
 import { resolveActiveBranchContextBuckets } from '@osmat/harness/session-context-summary';
-import type { WireTokenUsage } from '@osmat/protocol';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ESTIMATED_TOKENS_PER_IMAGE, estimateTextTokens, parseContextPolicy } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
-import { formatOptionalUsd } from '../lib/usageCost';
+import { formatOptionalUsd, resolveTotalPromptTokens, safeNonNegativeTokenCount } from '../lib/usageCost';
 import { getSessionActiveBranchEntries } from '../state/productSessionTree';
-import { getSessionRunUsage, getStreamingDeltaSnapshot, subscribeStreamingDelta } from '../state/ephemeralStores';
+import { getStreamingDeltaSnapshot, subscribeStreamingDelta, useSessionRunUsage } from '../state/ephemeralStores';
 import { readStoredUiPrefs } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
@@ -422,37 +421,25 @@ export function ComposerContextRing({
   );
 }
 
-function safeTokenCount(value: number | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-function resolvePromptTokens(usage: WireTokenUsage | undefined): number {
-  if (!usage) return 0;
-  const totalInput = safeTokenCount(usage.totalInputTokens);
-  if (totalInput > 0) return totalInput;
-  const cacheInput = safeTokenCount(usage.cacheInputTokens);
-  return cacheInput > 0 ? cacheInput : safeTokenCount(usage.inputTokens);
-}
-
 export function ContextBreakdown({ store, summary, isEn }: {
   store: OsmatProductStore;
   summary: ContextUsageSummary;
   isEn: boolean;
 }) {
   const capacity = Math.max(summary.maxTokens, summary.usedTokens);
-  const runUsage = getSessionRunUsage(store.activeSession?.sessionId);
+  const runUsage = useSessionRunUsage(store.activeSession?.sessionId);
   const lastTurn = runUsage?.lastTurnUsage?.reported !== false ? runUsage?.lastTurnUsage : undefined;
   const totalUsage = runUsage?.totalUsage;
-  const lastTurnPrompt = resolvePromptTokens(lastTurn);
-  const lastTurnCacheInput = safeTokenCount(lastTurn?.cacheInputTokens);
-  const lastTurnCacheRead = safeTokenCount(lastTurn?.cacheReadTokens);
-  const lastTurnCacheWrite = safeTokenCount(lastTurn?.cacheWriteTokens);
+  const lastTurnPrompt = resolveTotalPromptTokens(lastTurn);
+  const lastTurnCacheInput = safeNonNegativeTokenCount(lastTurn?.cacheInputTokens);
+  const lastTurnCacheRead = safeNonNegativeTokenCount(lastTurn?.cacheReadTokens);
+  const lastTurnCacheWrite = safeNonNegativeTokenCount(lastTurn?.cacheWriteTokens);
   const totalReported = totalUsage && totalUsage.reported !== false ? totalUsage : undefined;
-  const totalInput = resolvePromptTokens(totalReported);
-  const totalOutput = safeTokenCount(totalReported?.outputTokens);
-  const legacyCacheInput = !lastTurn ? safeTokenCount(totalReported?.cacheInputTokens) : 0;
-  const legacyCacheRead = !lastTurn ? safeTokenCount(totalReported?.cacheReadTokens) : 0;
-  const legacyCacheWrite = !lastTurn ? safeTokenCount(totalReported?.cacheWriteTokens) : 0;
+  const totalInput = resolveTotalPromptTokens(totalReported);
+  const totalOutput = safeNonNegativeTokenCount(totalReported?.outputTokens);
+  const legacyCacheInput = !lastTurn ? safeNonNegativeTokenCount(totalReported?.cacheInputTokens) : 0;
+  const legacyCacheRead = !lastTurn ? safeNonNegativeTokenCount(totalReported?.cacheReadTokens) : 0;
+  const legacyCacheWrite = !lastTurn ? safeNonNegativeTokenCount(totalReported?.cacheWriteTokens) : 0;
   const hasReportedRunUsage = Boolean((lastTurn && lastTurnPrompt > 0) || (totalReported && (totalInput > 0 || totalOutput > 0)));
   const showUnknownUsage = Boolean(!hasReportedRunUsage && totalUsage?.reported === false);
   const lastRunCostUsd = runUsage?.lastRunCostUsd ?? null;

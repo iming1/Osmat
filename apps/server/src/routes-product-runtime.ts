@@ -33,17 +33,14 @@ import { botRunContext } from './routes-bots.js';
 import { resolveEffectiveSessionStartInstruction, resolveSessionCreationPersonaDefaults } from './assistant-persona-runtime.js';
 import { leadRunLimits } from './routes-teams.js';
 import { parseDispatchMode, parseWriteScopeInput } from './routes-collab.js';
+import { createServerHookRunner } from './hooks-runner.js';
 import { resolveEnabledProjectRulesAsync } from './rules-sync-async.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
 import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
 import {
-  attachGatewayAdapterToStreamTurn,
-  attachKeyPoolToStreamTurn,
-  isFallbackMagpieAllowed,
-  resolveFallbackMagpieUrl,
-  resolveGatewayAdapter,
-  resolveUpstreamApiKey,
+  attachGatewayAdapterToStreamTurn, attachKeyPoolToStreamTurn,
+  isFallbackMagpieAllowed, resolveFallbackMagpieUrl, resolveGatewayAdapter, resolveUpstreamApiKey,
 } from './gateway-adapter-resolver.js';
 import { isRealUserTurnEntry } from './workspace-dreams.js';
 import { dreamSummarizer } from './routes-workspace-dreams.js';
@@ -661,6 +658,7 @@ export async function handleProductRuntimeRoute(
         tieredTools: useTieredTools, webSearchMode, contextPolicy: parseContextPolicy(body.contextPolicy),
         permissionPolicy: effectivePermissionPolicy, autoApprove: settings.autoApprove,
         sessionAllowedTools: session.allowedTools,
+        getSessionAllowedTools: () => (isRunStillAuthoritative() ? productStore.getSession(session!.sessionId)?.allowedTools ?? [] : []),
         onAllowToolInSession: (toolName) => {
           if (isRunStillAuthoritative()) productStore.allowToolInSession(session!.sessionId, toolName, runEpoch);
         },
@@ -669,6 +667,7 @@ export async function handleProductRuntimeRoute(
         ...(enableLiveApprovals ? { awaitToolApproval: sink.createApprovalWaiter(() => currentTurnNum, runCtrl.abortController.signal) } : {}),
         extraTools: composedExtras.extraTools, allowedToolNames: lead?.toolNames,
         extraToolExecutor: composedExtras.extraToolExecutor,
+        hookRunner: createServerHookRunner({ osmatHomeDir: productStore.osmatHome?.rootDir, workspaceRoot: effectiveWsRoot }),
         streamTurn: streamTurnWithAdapter,
         workspace: guardedWorkspace,
         codemodeRunner: (code, cmOpts) =>
