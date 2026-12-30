@@ -170,6 +170,7 @@ export interface AgentHubComposerDockProps {
   codexGoal: boolean;
   canSendGoalNow: boolean;
   nativeCommands?: ComposerProps['nativeCommands'];
+  onOpenLibrary?: ComposerProps['onOpenLibrary'];
   isMobile: boolean;
   isEn: boolean;
   isRemoteRunning: boolean;
@@ -212,6 +213,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   codexGoal,
   canSendGoalNow,
   nativeCommands,
+  onOpenLibrary,
   isMobile,
   isEn,
   isRemoteRunning,
@@ -726,6 +728,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         nativeCommands={nativeCommands}
         customCommands={customCommands}
         promptSnippets={promptSnippets}
+        onOpenLibrary={onOpenLibrary}
         isMobile={isMobile}
         isEn={isEn}
         isRemoteRunning={isRemoteRunning}
