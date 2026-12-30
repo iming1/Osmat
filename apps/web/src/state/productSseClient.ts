@@ -55,16 +55,12 @@ export const EMPTY_DECLARATIVE_MEMORY: DeclarativeMemoryState = {
   updatedAt: '',
 };
 
-type HarnessModule = typeof import('@osmat/harness');
-let harnessPromise: Promise<HarnessModule> | null = null;
-function loadHarness(): Promise<HarnessModule> {
-  if (!harnessPromise) {
-    harnessPromise = import('@osmat/harness').catch((err) => {
-      harnessPromise = null;
-      throw err;
-    });
-  }
-  return harnessPromise;
+let harnessPromise: Promise<typeof import('@osmat/harness')> | null = null;
+function loadHarness() {
+  return harnessPromise ??= import('@osmat/harness').catch((err) => {
+    harnessPromise = null;
+    throw err;
+  });
 }
 
 const VALID_PAGES = new Set<MainPageId>(['chat', 'terminal', 'prompts', 'devices']);
@@ -115,6 +111,14 @@ export async function getStandaloneMemoryStore(seed?: { memoryRaw?: string; user
   const { DeclarativeMemoryStore: StoreCtor } = await loadHarness();
   if (seed) { localMemoryStore = new StoreCtor(seed); return localMemoryStore; }
   if (!localMemoryStore) localMemoryStore = new StoreCtor(readLocalJson(LS_PRODUCT_KEYS.memory, {}));
+  return localMemoryStore;
+}
+
+export function finishStandaloneMemoryWrite(expected: DeclarativeMemoryStore, saved?: DeclarativeMemoryStore) {
+  if (saved && localMemoryStore === expected) {
+    localMemoryStore = saved;
+    clearStandaloneMemoryStorage();
+  }
   return localMemoryStore;
 }
 
