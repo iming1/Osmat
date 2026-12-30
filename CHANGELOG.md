@@ -27,6 +27,7 @@
 - 修复 Android `SessionDiskStore` 在读取待淘汰列表、旧版 `sessions.json`、单会话文件及写前校验时将瞬时文件 I/O 错误误判为 JSON 损坏并隔离改名（`.corrupt.<ts>.bak`）的问题：将 `readFileText` 与 `json.decodeFromString` 分离，仅对反序列化与参数解析异常执行隔离，`IOException` 快速失败且保留已加载的 `pendingEvictionIds`，防止已淘汰会话复活，并补充 JVM 回归单测。
 - `@osmat/protocol` 与 `@osmat/mobile-bridge` 为滑动轨迹补齐四点归一化向量（`swipe_norm_vector`、`scaledEndX`/`scaledEndY`、`durationMs`）与跨分辨率缩放/单次漂移修复，兼容旧版单点滑动事件；回放与闭环管线复用 `sanitizeDimension` 拦截 `NaN`/`Infinity`/非正尺寸，避免输出异常分辨率标签。
 - 统一 `ProductStore` 冷热会话读取的 `todos` 事实源：移除 `getOrLoadSessionRef` 冷加载时的 `syncBranchTodosToSessionAndMeta` 内存覆写、移除 `cloneSessionWithBranchTodos` 并让 `buildSessionPageFromFull` 与 `readColdBranchPage` 直接读取持久化 `full.todos` / `meta.todos`，确保通过 `PATCH /v1/sessions/:id` 与 `updateSessionTodosFast` 写入的待办更新及显式空数组清空在 SQLite 重开后的冷分页、摘要、完整会话与热分页读取中完全一致且不触发读路径修订号变更；保留写时分支待办同步与旧版 JSON 缺省 `todos` 的一次性兼容推导。
+- 修复工作区 Git 差异采集（`workspace-git-diff.ts`）对低相似度重命名并修改（`RM`）与敏感文件重命名的处理：跳过敏感状态项时同步标记新旧路径避免尾扫泄漏 `.env` 重命名内容，所有 `R` 重命名均消费 `oldPath` 并在主路径与超大仓库单文件回退路径合并拆分的新旧差异块（二进制双块输出单份重命名补丁，同时保持重建未跟踪 `oldPath` 独立展示），并补充回归测试。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 升级前含常驻助手来源的工作区摘要不再展示、注入普通对话或传给下一轮归纳。助手更换会话或删除前先清理关联摘要，保留工作区的自动归纳和召回偏好。
 - 将常驻助手（Bot）会话从共享工作区梦境（`WorkspaceDreams`）中隔离：运行时对助手会话关闭 `useDreams`（不注入共享梦境、用户轮次写入 `memoryWorkspace: null` 且不调度梦境归纳），在 `WorkspaceDreams` 中接入基于 `BotService.forSession` 的会话排除谓词以跳过自动与手动归纳中的旧轮次，并在删除助手（`DELETE /v1/bots/:id`）时调用 `purgeSession` 中止在途归纳并原子清除含该会话来源的 `workspace-summaries.json` 摘要，补充隔离与删除清理回归测试。
