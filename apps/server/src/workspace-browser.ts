@@ -15,7 +15,7 @@ import type {
   WorkspaceDirectoryEntry,
   WorkspaceTreeFileItem,
 } from '@osmat/protocol';
-import { isDirectoryAsync, mapWithConcurrency, pathExists, readFilePrefix, safeRealpath, safeRealpathAsync } from './workspace-fs-helpers.js';
+import { decodeUtf8Prefix, isDirectoryAsync, mapWithConcurrency, pathExists, readFilePrefix, safeRealpath, safeRealpathAsync } from './workspace-fs-helpers.js';
 import {
   canonicalizeSegment, expandHomeDir, FORBIDDEN_PATH_SEGMENTS, hasForbiddenPathSegment, hasInvalidPathChars,
   IGNORED_TREE_DIRS, isAbsoluteWorkspacePath, isPathInsideRoot, isProtectedSystemPath, isSensitivePreviewFile, makeWorkspaceId,
@@ -757,11 +757,10 @@ export class RegisteredWorkspaceBrowser {
       throw err;
     }
     if (!prefix) return missing;
-    const { slice } = prefix;
-    if (slice.includes(0)) {
+    const raw = decodeUtf8Prefix(prefix.slice, prefix.truncated);
+    if (raw === null) {
       return { ok: false, status: 415, error: 'binary_file', path: clean.replace(/\\/g, '/'), content: '暂不支持预览二进制文件', truncated: false };
     }
-    const raw = slice.toString('utf8');
     const truncated = prefix.truncated || raw.length > MAX_PREVIEW_CHARS;
     return {
       ok: true,
