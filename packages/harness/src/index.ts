@@ -226,3 +226,10 @@ export {
   substitutePromptVariables,
   substituteSlashCommandTemplate,
 } from './prompt-variables.js';
+
+export { extractShellIgnoreTargets } from './shell-ignore-guard.js';
+export type {
+  ShellIgnoreExtractionResult,
+  ShellIgnoreTarget,
+  ShellIgnoreTargetKind,
+} from './shell-ignore-guard.js';
