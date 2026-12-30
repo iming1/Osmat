@@ -412,6 +412,15 @@ function isFocusableRestoreTarget(el: HTMLElement | null): el is HTMLElement {
   );
 }
 
+function hasValidExternalFocus(panel: HTMLElement, prevPanel: HTMLElement | null): boolean {
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || active === document.body || active === document.documentElement) return false;
+  if (active.isConnected === false) return false;
+  if (panel.contains(active) || prevPanel?.contains(active)) return false;
+  if (active.closest?.('[inert]')) return false;
+  return true;
+}
+
 export function useOverlayPanelFocus({
   open,
   isOverlay,
@@ -423,8 +432,10 @@ export function useOverlayPanelFocus({
   fallbackTriggerSelector,
 }: UseOverlayPanelFocusOptions): { panelProps: OverlayPanelAriaProps } {
   const activeFocus = open && focusOnOpen;
+  const modal = isOverlay && (isModal ?? true);
   const triggerRef = useRef<HTMLElement | null>(null);
   const activePanelRef = useRef<HTMLElement | null>(null);
+  const wasModalRef = useRef(false);
 
   useIsomorphicLayoutEffect(() => {
     if (typeof document === 'undefined') return;
@@ -433,7 +444,6 @@ export function useOverlayPanelFocus({
       triggerRef.current = null;
       return;
     }
-    activePanelRef.current = panel;
     const active = document.activeElement;
     const externalActive =
       active &&
@@ -478,13 +488,22 @@ export function useOverlayPanelFocus({
     if (typeof document === 'undefined') return;
     if (!activeFocus) {
       activePanelRef.current = null;
+      wasModalRef.current = false;
       return;
     }
     const panel = panelRef.current;
     if (!panel) return;
     const prevPanel = activePanelRef.current;
+    const prevModal = wasModalRef.current;
     activePanelRef.current = panel;
-    if (prevPanel && prevPanel !== panel) {
+    wasModalRef.current = modal;
+
+    const panelReplaced = Boolean(prevPanel && prevPanel !== panel);
+    const enteredModal = Boolean(prevPanel && !prevModal && modal);
+    if (!panelReplaced && !enteredModal) return;
+    if (panel.contains(document.activeElement as Node | null)) return;
+
+    if (modal || !hasValidExternalFocus(panel, prevPanel)) {
       panel.focus?.({ preventScroll: true });
     }
   });
@@ -493,7 +512,6 @@ export function useOverlayPanelFocus({
     if (activeFocus) panelRef.current?.focus?.({ preventScroll: true });
   }, [activeFocus, tabKey, panelRef]);
 
-  const modal = isOverlay && (isModal ?? true);
   const panelProps = useMemo<OverlayPanelAriaProps>(
     () => ({
       tabIndex: -1,

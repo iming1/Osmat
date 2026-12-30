@@ -477,27 +477,27 @@ describe('OsmatContextSidebar dialog semantics & non-drawer focus', () => {
     expect(doc.activeElement).toBe(actionsBtn);
   });
 
-  it('re-focuses newly mounted panel and preserves trigger when crossing docked <-> overlay while open', () => {
+  it('re-focuses newly mounted panel and preserves trigger when crossing docked <-> overlay while focus was in panel or lost', () => {
     const tabs: RightSidebarTab[] = ['sidechat', 'subagents'];
     const directions: Array<{ fromOverlay: boolean; toOverlay: boolean }> = [
       { fromOverlay: false, toOverlay: true },
       { fromOverlay: true, toOverlay: false },
     ];
-    const focusModes = ['panel', 'child-button', 'body', 'outside'] as const;
+    const focusModes = ['panel', 'child-button', 'child-input', 'body'] as const;
 
     for (const tab of tabs) {
       for (const { fromOverlay, toOverlay } of directions) {
         for (const focusMode of focusModes) {
           const { body, doc, flushRaf } = installOverlayDoc();
           const trigger = new OverlayFakeNode('button', { class: 'header-action-pill' });
-          const outside = new OverlayFakeNode('button', { class: 'is-model' });
           const oldPanel = new OverlayFakeNode(fromOverlay ? 'div' : 'aside', { id: 'osmat-context-sidebar' });
           const oldChildBtn = new OverlayFakeNode('button', { class: 'remote-icon-btn' });
-          oldPanel.append(oldChildBtn);
+          const oldChildInput = new OverlayFakeNode('textarea', { class: 'sidechat-input' });
+          oldPanel.append(oldChildBtn, oldChildInput);
           const newPanel = new OverlayFakeNode(toOverlay ? 'div' : 'aside', { id: 'osmat-context-sidebar' });
           const newChildBtn = new OverlayFakeNode('button', { class: 'remote-icon-btn' });
           newPanel.append(newChildBtn);
-          body.append(trigger, outside, oldPanel);
+          body.append(trigger, oldPanel);
           trigger.focus();
 
           const h = createHarness('en');
@@ -511,8 +511,8 @@ describe('OsmatContextSidebar dialog semantics & non-drawer focus', () => {
           expect(doc.activeElement).toBe(oldPanel);
 
           if (focusMode === 'child-button') oldChildBtn.focus();
+          else if (focusMode === 'child-input') oldChildInput.focus();
           else if (focusMode === 'body') doc.activeElement = body;
-          else if (focusMode === 'outside') outside.focus();
 
           // Simulate React replacing <aside> <-> <div> across responsive breakpoint while sidebar stays open
           oldPanel.isConnected = false;
@@ -550,6 +550,101 @@ describe('OsmatContextSidebar dialog semantics & non-drawer focus', () => {
           expect(doc.activeElement).toBe(trigger);
         }
       }
+    }
+  });
+
+  it('preserves valid external focus across non-modal docked <-> compact overlay resize without stealing it', () => {
+    const tabs: RightSidebarTab[] = ['sidechat', 'subagents'];
+    const directions: Array<{ fromOverlay: boolean; toOverlay: boolean }> = [
+      { fromOverlay: false, toOverlay: true },
+      { fromOverlay: true, toOverlay: false },
+    ];
+    const externalKinds = ['composer', 'model-btn', 'header-btn'] as const;
+
+    for (const tab of tabs) {
+      for (const { fromOverlay, toOverlay } of directions) {
+        for (const kind of externalKinds) {
+          const { body, doc, flushRaf } = installOverlayDoc();
+          const trigger = new OverlayFakeNode('button', { class: 'header-action-pill' });
+          const external =
+            kind === 'composer'
+              ? new OverlayFakeNode('textarea', { class: 'composer-input' })
+              : kind === 'model-btn'
+                ? new OverlayFakeNode('button', { class: 'is-model' })
+                : new OverlayFakeNode('button', { class: 'header-action-pill' });
+          const oldPanel = new OverlayFakeNode(fromOverlay ? 'div' : 'aside', { id: 'osmat-context-sidebar' });
+          const newPanel = new OverlayFakeNode(toOverlay ? 'div' : 'aside', { id: 'osmat-context-sidebar' });
+          body.append(trigger, external, oldPanel);
+          trigger.focus();
+
+          const h = createHarness('en');
+          const openTree = renderWith(h, () =>
+            OsmatContextSidebar({ store: makeSidebarStore(tab, true), isMobile: false, isOverlay: fromOverlay }),
+          ) as ReactNode;
+          attachRef(findElement(openTree, (el: AnyEl) => el.props.id === 'osmat-context-sidebar'), oldPanel);
+          flushEffects(h);
+          expect(doc.activeElement).toBe(oldPanel);
+
+          // User moves focus outside the non-modal drawer (e.g. typing in main composer)
+          external.focus();
+          expect(doc.activeElement).toBe(external);
+
+          // Cross non-modal docked <-> compact overlay breakpoint
+          oldPanel.isConnected = false;
+          body.append(newPanel);
+          const resizedTree = renderWith(h, () =>
+            OsmatContextSidebar({ store: makeSidebarStore(tab, true), isMobile: false, isOverlay: toOverlay }),
+          ) as ReactNode;
+          attachRef(findElement(resizedTree, (el: AnyEl) => el.props.id === 'osmat-context-sidebar'), newPanel);
+          flushEffects(h);
+          expect(doc.activeElement).toBe(external);
+          expect(newPanel.focusCalls).toBe(0);
+
+          // Closing while focus remains outside must also preserve external focus
+          renderWith(h, () =>
+            OsmatContextSidebar({ store: makeSidebarStore(tab, false), isMobile: false, isOverlay: toOverlay }),
+          );
+          newPanel.isConnected = false;
+          flushEffects(h);
+          flushRaf();
+          expect(doc.activeElement).toBe(external);
+        }
+      }
+    }
+  });
+
+  it('moves external focus into dialog when transitioning into true mobile modal', () => {
+    for (const startOverlay of [false, true]) {
+      const { body, doc } = installOverlayDoc();
+      const trigger = new OverlayFakeNode('button', { class: 'header-action-pill' });
+      const composer = new OverlayFakeNode('textarea', { class: 'composer-input' });
+      const startPanel = new OverlayFakeNode(startOverlay ? 'div' : 'aside', { id: 'osmat-context-sidebar' });
+      const modalPanel = startOverlay ? startPanel : new OverlayFakeNode('div', { id: 'osmat-context-sidebar' });
+      body.append(trigger, composer, startPanel);
+      trigger.focus();
+
+      const h = createHarness('en');
+      const openTree = renderWith(h, () =>
+        OsmatContextSidebar({ store: makeSidebarStore('sidechat', true), isMobile: false, isOverlay: startOverlay }),
+      ) as ReactNode;
+      attachRef(findElement(openTree, (el: AnyEl) => el.props.id === 'osmat-context-sidebar'), startPanel);
+      flushEffects(h);
+
+      composer.focus();
+      expect(doc.activeElement).toBe(composer);
+
+      if (!startOverlay) {
+        startPanel.isConnected = false;
+        body.append(modalPanel);
+      }
+      const mobileTree = renderWith(h, () =>
+        OsmatContextSidebar({ store: makeSidebarStore('sidechat', true), isMobile: true, isOverlay: true }),
+      ) as ReactNode;
+      const mobileEl = findElement(mobileTree, (el: AnyEl) => el.props.id === 'osmat-context-sidebar');
+      expect(mobileEl?.props['aria-modal']).toBe(true);
+      attachRef(mobileEl, modalPanel);
+      flushEffects(h);
+      expect(doc.activeElement).toBe(modalPanel);
     }
   });
 });
