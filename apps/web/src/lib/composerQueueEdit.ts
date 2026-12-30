@@ -3,8 +3,13 @@
  * Pure helpers extracted to keep store and composer components below the 800-line cap.
  * Author: Tanner
  */
-import { MAX_REMOTE_ATTACHMENT_BYTES } from '@osmat/protocol';
+import {
+  MAX_DOCUMENT_FILE_BYTES,
+  MAX_DOCUMENT_TOTAL_BYTES,
+  MAX_REMOTE_ATTACHMENT_BYTES,
+} from '@osmat/protocol';
 import { resolveAttachmentScopeKey } from '../state/productSessionTree';
+import type { DraftScopeIdentity } from '../state/useSharedDraft';
 import type {
   ComposerDocumentAttachment,
   ComposerImageAttachment,
@@ -15,13 +20,34 @@ import { canAutoFocusInput } from '../utils/useImeCompositionGuard';
 import {
   estimateBase64DecodedBytes,
   exceedsRemoteCommandBudget,
+  isWithinLocalImageBudget,
   REMOTE_ATTACHMENT_TOO_LARGE_EN,
   REMOTE_ATTACHMENT_TOO_LARGE_ZH,
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
   type RemoteAttachmentWireItem,
-  validateLocalAttachmentBudget,
 } from './composerSubmitPreflight';
+
+export function isWithinLocalDocumentBudget(documents: ReadonlyArray<{ sizeBytes: number }>): boolean {
+  return (
+    documents.every((doc) => doc.sizeBytes <= MAX_DOCUMENT_FILE_BYTES) &&
+    documents.reduce((sum, doc) => sum + doc.sizeBytes, 0) <= MAX_DOCUMENT_TOTAL_BYTES
+  );
+}
+
+export function validateLocalAttachmentBudget(
+  images: ReadonlyArray<{ sizeBytes: number }>,
+  documents: ReadonlyArray<{ sizeBytes: number }>,
+  isEn: boolean,
+): string | null {
+  if (!isWithinLocalImageBudget(images)) {
+    return isEn ? 'Use up to 5 MiB per image and 20 MiB in total.' : '本机图片每张不超过 5 MiB，合计不超过 20 MiB';
+  }
+  if (!isWithinLocalDocumentBudget(documents)) {
+    return isEn ? 'Use up to 10 MiB per PDF and 20 MiB in total.' : '本机 PDF 每份不超过 10 MiB，合计不超过 20 MiB';
+  }
+  return null;
+}
 
 export function prepareLocalQueuedEdit(
   item: Pick<QueuedFollowUpItem, 'id' | 'sessionId' | 'images' | 'documents'>,
@@ -122,6 +148,59 @@ export function validateRemoteQueuedItemEditBudget(
     permissionMode: command.permission_mode,
     isEn,
   });
+}
+
+export async function editRemoteQueuedPrompt<
+  TAttachment extends RemoteAttachmentWireItem,
+>(params: {
+  session: { runnerId: string; hubSessionId: string; hostGeneration?: string | null };
+  target: {
+    id: string;
+    command: {
+      text: string;
+      attachments?: TAttachment[];
+      model?: string;
+      effort?: string;
+      permission_mode?: string;
+    };
+  } | null | undefined;
+  editingRef: { current: boolean };
+  currentDraft: string;
+  quotes?: ReadonlyArray<Pick<QuotedSnippet, 'label' | 'text'>>;
+  existingAttachments?: ReadonlyArray<RemoteAttachmentWireItem>;
+  scopeKey: string;
+  draftScope: DraftScopeIdentity | undefined;
+  isEn: boolean;
+  pushToast?: (message: string) => void;
+  removeQueued: (id: string) => Promise<boolean>;
+  appendQueuedToDraft: (
+    text: string,
+    attachments: TAttachment[] | undefined,
+    targetScopeKey: string,
+    targetSession: { runnerId: string; hubSessionId: string },
+    targetDraftScope: DraftScopeIdentity | undefined,
+  ) => void;
+}): Promise<boolean> {
+  const { target, editingRef, session, isEn } = params;
+  if (!target || editingRef.current) return false;
+  const budgetError = validateRemoteQueuedItemEditBudget(session, target.command, {
+    currentDraft: params.currentDraft,
+    quotes: params.quotes,
+    existingAttachments: params.existingAttachments,
+  }, isEn);
+  if (budgetError) {
+    params.pushToast?.(budgetError);
+    return false;
+  }
+  const capturedTarget = { runnerId: session.runnerId, hubSessionId: session.hubSessionId };
+  editingRef.current = true;
+  try {
+    if (!await params.removeQueued(target.id)) return false;
+    params.appendQueuedToDraft(target.command.text, target.command.attachments, params.scopeKey, capturedTarget, params.draftScope);
+    return true;
+  } finally {
+    editingRef.current = false;
+  }
 }
 
 export function focusComposerTextarea(textareaRef: { current: HTMLTextAreaElement | null }): void {

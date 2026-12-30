@@ -8,15 +8,15 @@ import {
   MAX_REMOTE_ATTACHMENT_BYTES,
 } from '@osmat/protocol';
 import {
-  isWithinLocalDocumentBudget,
   REMOTE_ATTACHMENT_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
-  validateLocalAttachmentBudget,
 } from '../src/lib/composerSubmitPreflight';
 import {
   focusAfterQueueEdit,
   focusComposerTextarea,
+  isWithinLocalDocumentBudget,
+  validateLocalAttachmentBudget,
   validateRemoteQueuedEditBudget,
 } from '../src/lib/composerQueueEdit';
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';

@@ -8,9 +8,9 @@ import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermissi
 import {
   buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText,
   resolveComposerGitBadgeState, resolveComposerWorkspaceInfo, resolveRemoteLaunchReservedSlashCommandIds,
-  submitMidRunPrompt, submitRemoteWorkspaceLaunch, validateLocalAttachmentBudget,
+  submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
-import { focusAfterQueueEdit } from '../lib/composerQueueEdit';
+import { focusAfterQueueEdit, validateLocalAttachmentBudget } from '../lib/composerQueueEdit';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { buildCleanRunnerWorkspaces, formatRemoteAgentDisplayName, normalizeReadableWorkspacePath, resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
