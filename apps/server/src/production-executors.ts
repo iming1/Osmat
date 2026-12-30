@@ -14,25 +14,15 @@ import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { deflate } from 'node:zlib';
 import type {
-  DesktopInspectAction,
-  ExtendedHostToolHandlers,
-  GrepSearchMatch,
-  TerminalEngineKind,
-  TerminalExecRequest,
-  TerminalExecResult,
-  WireStreamFn,
-  WorkspaceOperations,
+  DesktopInspectAction, ExtendedHostToolHandlers, GrepSearchMatch, TerminalEngineKind,
+  TerminalExecRequest, TerminalExecResult, WebSearchSettings, WireStreamFn, WorkspaceOperations,
 } from '@osmat/protocol';
 import { globToRegExp, normalizeSearchSubPath } from '@osmat/harness';
 import { streamWireModelTurn } from '@osmat/plugins';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
 import type { GuardedShellRunner, ShellErrorFn } from './arbiter-shell-helpers.js';
 import {
-  NO_ADB_TERMINAL_STDERR,
-  createAdbPhoneHandlers,
-  isSafeAdbShellCommand,
-  resolveOnlineAdbSerial,
-  runAdbCommand,
+  NO_ADB_TERMINAL_STDERR, createAdbPhoneHandlers, isSafeAdbShellCommand, resolveOnlineAdbSerial, runAdbCommand,
 } from './adb-screen-executor.js';
 import type { DesktopNativeBridge } from './desktop-bridge.js';
 import { extractCodeOutlineFromText, searchWorkspaceSymbols } from './code-intel-and-edit.js';
@@ -40,6 +30,7 @@ import { createProxyAwareServerFetch } from './outbound-http.js';
 import { killProcessTreeSafe } from './process-tree.js';
 import { executeSafeWebFetch, executeSafeWebSearch, stripHtmlToCleanText, validateSafePublicUrl } from './ssrf-fetch.js';
 import { Utf8TailRing } from './utf8-output.js';
+import { validateShellCommandAgainstOsmatIgnore } from './workspace-ignore.js';
 import { hasForbiddenPathSegment, isPathInsideRoot, isRelativeEscape } from './workspace-path-guard.js';
 
 export { executeSafeWebFetch, executeSafeWebSearch, stripHtmlToCleanText, validateSafePublicUrl };
@@ -265,6 +256,12 @@ export async function executeInteractiveTerminal(
     const blocked = await ctx.shellError(command, activeCwd);
     if (blocked) return blockedResult(blocked);
   }
+  if (engine === 'host-shell' || engine === 'builtin-shell') {
+    const ignoreBlocked = validateShellCommandAgainstOsmatIgnore(ctx.workspace.rootDir, command, activeCwd);
+    if (ignoreBlocked) {
+      return { ok: false, engine, cwd: activeCwd, exitCode: 126, stdout: '', stderr: ignoreBlocked, durationMs: 0, timedOut: false };
+    }
+  }
 
   if (ctx.signal?.aborted) {
     return { ok: false, engine, cwd: activeCwd, exitCode: 130, stdout: '', stderr: 'Command aborted', durationMs: 0, timedOut: false };
@@ -474,6 +471,7 @@ export interface ServerHostToolHandlerOptions extends Partial<ExtendedHostToolHa
   adbRunner?: AdbCommandRunner;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  webSearchConfig?: Partial<WebSearchSettings>;
 }
 
 export function createDesktopHandlers(desktopBridge?: DesktopNativeBridge): ExtendedHostToolHandlers {
@@ -780,6 +778,7 @@ export function createServerHostToolHandlers(options: ServerHostToolHandlerOptio
         maxResults,
         signal: options.signal,
         fetchImpl: options.fetchImpl,
+        webSearchConfig: options.webSearchConfig,
       });
     },
 

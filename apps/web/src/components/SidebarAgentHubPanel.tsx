@@ -1,17 +1,14 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { buildRunnerDeviceLabelMap } from '../lib/agenthubRunnerLabels';
-import {
-  buildAgentHubSidebarModel,
-  type AgentHubSidebarItem,
-} from '../lib/agenthubSessionTree';
-import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
+import { buildAgentHubSidebarModel, type AgentHubSidebarItem } from '../lib/agenthubSessionTree';
+import type { SessionExportAction } from '../lib/sessionExport';
 import {
   combineConversations,
   conversationSelectionKey,
+  conversationWorkspaceKey,
   filterConversations,
   isSidebarScopeHydrating,
-  LOCAL_DEVICE,
   partitionConversationsByTab,
   resolveCrossSessionSearchScope,
   resolveDeviceFilter,
@@ -42,10 +39,7 @@ import { useSidebarBatchState } from '../state/useSidebarBatchState';
 import { useRemoteSessionPins } from '../state/useRemoteSessionPins';
 import { useStreamingReply } from '../state/ephemeralStores';
 import { registerOverlayBackHandler } from '../utils/overlayBackStack';
-import {
-  openSidebarConversation,
-  type SidebarOpenSessionDeps,
-} from '../state/sidebarSessionOpen';
+import { openSidebarConversation, type SidebarOpenSessionDeps } from '../state/sidebarSessionOpen';
 import { countNativeApprovalsBySession, getNativeApprovalsList } from '../state/nativeApprovalStore';
 import {
   extractSidebarAgentHubSlice,
@@ -57,19 +51,13 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { preloadAgentHubMain } from '../utils/viewPreloader';
-import { AgentHubBrandIcon } from './AgentHubBrandIcon';
-import { CdsSelect, type CdsSelectOption } from './CdsSelect';
-import { IconClose, IconMonitor, IconSearch } from './Icons';
-import {
-  supportsCrossSessionSearch,
-  type SessionSearchHit,
-} from '../state/sessionSearchClient';
+import { supportsCrossSessionSearch, type SessionSearchHit } from '../state/sessionSearchClient';
 import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
+import { SidebarFilterControls } from './SidebarFilterControls';
 import { SidebarGroupDialog } from './SidebarGroupDialog';
 import { SidebarGroupHeaderRow, SidebarTabActionBar } from './SidebarGroupSection';
-import { SidebarSearchHits } from './SidebarSearchHits';
-import { intentPreloadHandlers, preloadCommandPalette } from '../utils/viewPreloader';
+import { collectWorkspaceSearchOptions, SidebarSearchHits } from './SidebarSearchHits';
 import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
 import { SidebarStatusBanner } from './SidebarStatusBanner';
 import { SidebarVirtualList } from './SidebarVirtualList';
@@ -93,6 +81,7 @@ export interface SidebarAgentHubPanelProps {
   onOpenLocalSession?: (sessionId: string) => void;
   onOpenLocalSessionEntry?: (sessionId: string, entryId?: string, query?: string) => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onOpenAuthSettings?: () => void;
   onForkSession?: (sessionId: string) => void;
 }
 
@@ -108,6 +97,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   onOpenLocalSession,
   onOpenLocalSessionEntry,
   onOpenRemoteSession,
+  onOpenAuthSettings,
   onForkSession,
 }: SidebarAgentHubPanelProps) {
   const { locale, t } = useI18n();
@@ -122,8 +112,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   );
   const [selectedRunnerId, setSelectedRunnerId] = useState('all');
   const [selectedAgentId, setSelectedAgentId] = useState<string>('all');
-  const searchQuery = product.sessionSearchQuery;
-  const setSearchQuery = product.setSessionSearchQuery;
+  const { sessionSearchQuery: searchQuery, setSessionSearchQuery: setSearchQuery } = product;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [expandClicks, setExpandClicks] = useState<number>(0);
@@ -144,6 +133,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const [batchMode, setBatchMode] = useState<boolean>(false);
   const [batchSelectedKeys, setBatchSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedOverrides, setExpandedOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string>('all');
 
   const archiveStore = useArchivedRemoteSessions();
   const { isPinned, togglePin } = useRemoteSessionPins(product.pushToast, isEn);
@@ -172,6 +162,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     lastLocalRunnerIdRef.current = undefined;
     setSelectedRunnerId('all');
     setSelectedAgentId('all');
+    setSelectedWorkspaceKey('all');
     setRenamingId(null);
     resetListSelection();
     setBatchMode(false);
@@ -265,11 +256,12 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     () => partitionConversationsByTab(conversations, isRemoteArchived, isPinned),
     [conversations, isRemoteArchived, isPinned],
   );
+  const hostPlatform = product.hostPlatform;
   const pinned = useMemo(() => new Set(partitioned.pinned), [partitioned]);
   const tabPool = showArchived ? partitioned.archived : showPinned ? partitioned.pinned : partitioned.active;
   const model = useMemo(
-    () => filterConversations(tabPool, device, selectedAgentId, deferredSearchQuery, isEn),
-    [tabPool, device, selectedAgentId, deferredSearchQuery, isEn],
+    () => filterConversations(tabPool, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform),
+    [tabPool, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform],
   );
   const groupedModel = useMemo(
     () => buildGroupedSidebarEntries({
@@ -289,8 +281,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const activeFiltered = useMemo(
     () => (!showArchived && !showPinned
       ? model.items
-      : filterConversations(partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn).items),
-    [showArchived, showPinned, model.items, partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn],
+      : filterConversations(partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform).items),
+    [showArchived, showPinned, model.items, partitioned.active, device, selectedAgentId, deferredSearchQuery, isEn, selectedWorkspaceKey, hostPlatform],
   );
   const hasPinnedItems = useMemo(
     () => activeFiltered.some((item) => pinned.has(item)),
@@ -302,51 +294,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
       ? visibleItems.filter((entry): entry is Conversation => entry.kind !== 'group-header' && entry.kind !== 'cluster')
       : [],
     [batchMode, visibleItems],
-  );
-
-  const deviceOptions = useMemo<CdsSelectOption[]>(() => {
-    const opts: CdsSelectOption[] = [];
-    if (deviceCount > 1 || device !== 'all') {
-      const onlineDeviceCount = sortedRunners.filter((runner) => runner.online).length + Number(hasSeparateLocal);
-      const anyOnline = onlineDeviceCount > 0;
-      opts.push({
-        value: 'all',
-        label: isEn ? 'All devices' : '全部设备',
-        badge: `${onlineDeviceCount}/${deviceCount}`,
-        icon: <span className={`remote-status-dot ${anyOnline ? 'online' : ''}`} />,
-      });
-    }
-    if (hasSeparateLocal) opts.push({ value: LOCAL_DEVICE, label: isEn ? 'This device' : '本机', icon: <IconMonitor size={14} /> });
-    for (const r of sortedRunners) {
-      const name = runnerLabels.get(r.id) ?? (r.deviceName || r.id);
-      const stateLabel = r.online ? (isEn ? 'Online' : '在线') : (isEn ? 'Offline' : '离线');
-      opts.push({
-        value: r.id,
-        label: name,
-        badge: stateLabel,
-        icon: <span className={`remote-status-dot ${r.online ? 'online' : ''}`} />,
-      });
-    }
-    if (device !== 'all' && !opts.some(opt => opt.value === device)) {
-      opts.push({
-        value: device,
-        label: device === LOCAL_DEVICE ? (isEn ? 'This device' : '本机') : device,
-        badge: device === LOCAL_DEVICE ? undefined : (isEn ? 'Offline' : '离线'),
-        icon: device === LOCAL_DEVICE ? <IconMonitor size={14} /> : <span className="remote-status-dot" />,
-      });
-    }
-    return opts;
-  }, [device, isEn, sortedRunners, hasSeparateLocal, deviceCount, runnerLabels]);
-
-  const agentSelectOptions = useMemo<CdsSelectOption[]>(
-    () =>
-      model.agentOptions.map((opt) => ({
-        value: opt.id,
-        label: opt.label,
-        badge: String(opt.count),
-        icon: opt.id === 'all' ? undefined : <AgentHubBrandIcon agent={opt.id} size={14} />,
-      })),
-    [model.agentOptions],
   );
 
   const archiveLocation = archiveStore.localOnly ? (isEn ? ' on this device' : '（本机）') : '';
@@ -452,20 +399,29 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const handleStartRename = useCallback((sessionId: string) => setRenamingId(sessionId), []);
   const handleCloseRename = useCallback(() => setRenamingId(null), []);
 
-  const exportDepsRef = useRef({ hub, pushToast: product.pushToast, isEn });
-  exportDepsRef.current = { hub, pushToast: product.pushToast, isEn };
+  const rowDeps = { hub, product, localRunnerId: localRunner?.id, isEn };
+  const rowDepsRef = useRef(rowDeps);
+  rowDepsRef.current = rowDeps;
+  const readPreview = useCallback(() => {
+    const current = rowDepsRef.current;
+    return {
+      local: current.product.getPreviewContext?.(),
+      localRunnerId: current.localRunnerId,
+      active: current.hub.getActiveRemoteExportContext?.(),
+    };
+  }, []);
 
   const handleExportRemote = useCallback((item: AgentHubSidebarItem, action: SessionExportAction) => {
-    const { hub: curHub, pushToast, isEn: curIsEn } = exportDepsRef.current;
+    const { hub: curHub, product: { pushToast }, isEn: curIsEn } = rowDepsRef.current;
     const activeCtx = curHub.getActiveRemoteExportContext?.();
     const bound = item.boundSession ?? (item.hubSessionId ? curHub.sessions.find(s => s.runnerId === item.runnerId && s.hubSessionId === item.hubSessionId) : undefined);
-    return runRemoteSessionExport(action, {
+    return import('../lib/sessionExport').then(({ runRemoteSessionExport }) => runRemoteSessionExport(action, {
       session: bound ?? null, runnerId: item.runnerId, runnerOnline: item.runnerOnline,
       runners: curHub.runners, sessions: curHub.sessions, verifiedLocalRunnerId: curHub.verifiedLocalRunnerId,
       activeTarget: activeCtx?.activeTarget ?? curHub.activeTarget, activeItems: activeCtx?.activeItems,
       activePlanSteps: activeCtx?.activePlanSteps, streamConnected: curHub.streamConnected,
       pushToast, isEn: curIsEn,
-    });
+    }));
   }, []);
 
   const localActions = useMemo(
@@ -492,9 +448,11 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
       device,
       localRunnerId: localRunner?.id,
       selectedAgentId,
+      selectedWorkspaceKey,
+      hostPlatform,
       tabPool,
     }),
-    [device, localRunner?.id, selectedAgentId, tabPool],
+    [device, hostPlatform, localRunner?.id, selectedAgentId, selectedWorkspaceKey, tabPool],
   );
 
   const handleSelectSearchHit = useCallback((hit: SessionSearchHit) => {
@@ -519,12 +477,14 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     && searchScope.enabled;
   const searchScopeHint = useMemo(() => {
     if (!showCrossSessionSearch) return undefined;
+    const targetWorkspace = selectedWorkspaceKey && selectedWorkspaceKey !== 'all' ? selectedWorkspaceKey : 'all';
     const hasOutOfScopePeers = (device === 'all' && deviceCount > 1)
       || tabPool.some((item) => item.kind !== 'local'
         && (device === 'all' || item.runnerId === device)
+        && (targetWorkspace === 'all' || conversationWorkspaceKey(item, hostPlatform) === targetWorkspace)
         && (selectedAgentId === 'all' || item.normalizedAgent === selectedAgentId));
     return hasOutOfScopePeers ? (isEn ? 'Local Osmat only' : '仅本机 Osmat') : undefined;
-  }, [device, deviceCount, isEn, selectedAgentId, showCrossSessionSearch, tabPool]);
+  }, [device, deviceCount, hostPlatform, isEn, selectedAgentId, selectedWorkspaceKey, showCrossSessionSearch, tabPool]);
   const scopeHydrating = isSidebarScopeHydrating({
     loading: hub.loading,
     device,
@@ -544,81 +504,53 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   return (
     <div className="ah-sb-panel" {...batchPressGuard}>
       {/* 1. Full-Width Symmetrical Filter Controls */}
-      <div className="ah-sb-controls">
-        {deviceCount > 1 || device !== 'all' ? (
-          <div className="ah-sb-device-bar">
-            <div className="ah-sb-device-select">
-              <CdsSelect
-                label={isEn ? 'Filter by device' : '按设备筛选'}
-                variant="compact"
-                value={device}
-                options={deviceOptions}
-                onChange={(val) => {
-                  setSelectedRunnerId(val);
-                  setSelectedAgentId('all');
-                  resetListSelection();
-                }}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        {model.agentOptions.length > 2 || selectedAgentId !== 'all' ? (
-          <div className="ah-sb-agent-select">
-            <CdsSelect
-              label={isEn ? 'Filter by Agent' : '按 Agent 筛选'}
-              variant="compact"
-              value={selectedAgentId}
-              options={agentSelectOptions}
-              onChange={(val) => {
-                setSelectedAgentId(val);
-                resetListSelection();
-              }}
-            />
-          </div>
-        ) : null}
-
-        <div className="ah-sb-search-box">
-          <span className="ah-sb-lead-slot" aria-hidden="true">
-            <IconSearch size={13} className="ah-sb-search-icon" />
-          </span>
-          <button
-            ref={searchInputRef}
-            type="button"
-            className="ah-sb-open-search"
-            {...intentPreloadHandlers(preloadCommandPalette)}
-            onClick={() => {
-              if (isMobile) product.setDrawerOpen(false);
-              (onSearch ?? store?.setCommandPaletteOpen)?.(true);
-            }}
-            title={t.searchShortcut}
-          >{searchQuery || (isEn ? 'Search chats and messages' : '搜索会话和消息')}</button>
-          {searchQuery ? (
-            <button
-              type="button"
-              className="remote-search-clear"
-              aria-label={isEn ? 'Clear search' : '清空搜索'}
-              onClick={() => {
-                setSearchQuery('');
-                setExpandedOverrides(new Map());
-                resetListSelection();
-                searchInputRef.current?.focus({ preventScroll: true });
-              }}
-            >
-              <IconClose size={11} />
-            </button>
-          ) : null}
-        </div>
-
-        {SidebarTabActionBar({
+      {SidebarFilterControls({
+        isEn,
+        device,
+        deviceCount,
+        hasSeparateLocal,
+        sortedRunners,
+        runnerLabels,
+        selectedAgentId,
+        agentOptions: model.agentOptions,
+        selectedWorkspaceKey,
+        workspaceOptions: model.workspaceOptions,
+        searchQuery,
+        searchShortcutTitle: t.searchShortcut,
+        searchInputRef,
+        onChangeDevice: (val) => {
+          setSelectedRunnerId(val);
+          setSelectedAgentId('all');
+          setSelectedWorkspaceKey('all');
+          resetListSelection();
+        },
+        onChangeAgent: (val) => {
+          setSelectedAgentId(val);
+          resetListSelection();
+        },
+        onChangeWorkspace: (val) => {
+          setSelectedWorkspaceKey(val);
+          resetListSelection();
+        },
+        onOpenSearch: () => {
+          if (isMobile) product.setDrawerOpen(false);
+          (onSearch ?? store?.setCommandPaletteOpen)?.(true);
+        },
+        onClearSearch: () => {
+          setSearchQuery('');
+          setExpandedOverrides(new Map());
+          resetListSelection();
+          searchInputRef.current?.focus({ preventScroll: true });
+        },
+        children: SidebarTabActionBar({
           isEn, activeTab: activeArchiveTab, activeCount: activeFiltered.length,
           hasPinnedItems, showPinned,
           batchMode, batchDeleting, selectedCount: batchSelection.selectedCount,
           filterAllLabel: t.filterAll, filterPinnedLabel: t.filterPinned, filterArchivedLabel: t.filterArchived,
           onSelectTab: selectArchiveTab,
           onFinishBatch: () => toggleBatchMode(),
-        })}
-      </div>
+        }),
+      })}
 
       {/* 2. Urgent Pending Approval & Question Strip */}
       <SidebarAttentionStrip
@@ -692,6 +624,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                     onOpen={handleOpenItem}
                     onWarm={scheduleWarm}
                     onCancelWarm={cancelWarm}
+                    readPreview={hidden || isMobile ? undefined : readPreview}
                     onForkSession={onForkSession}
                     onToggleArchive={handleToggleSingleArchive} onExportRemote={handleExportRemote}
                     groups={sessionGroups}
@@ -758,20 +691,20 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             ) : null}
             {showCrossSessionSearch ? (
               <SidebarSearchHits
-                query={searchQuery}
-                connectionMode={product.connectionMode}
-                activeSessionId={product.activeSessionId}
-                activeJumpEntryId={product.searchJumpEntryId}
-                hasMetadataMatches={visibleItems.length > 0}
-                allowedSessionIds={searchScope.allowedSessionIds ?? undefined}
-                scopeHint={searchScopeHint}
-                isEn={isEn}
-                onSelectHit={handleSelectSearchHit}
+                query={searchQuery} connectionMode={product.connectionMode}
+                activeSessionId={product.activeSessionId} activeJumpEntryId={product.searchJumpEntryId}
+                hasMetadataMatches={visibleItems.length > 0} allowedSessionIds={searchScope.allowedSessionIds ?? undefined}
+                includeArchived={showArchived} workspaces={collectWorkspaceSearchOptions(product.sessions)}
+                groups={sessionGroups.length > 0 ? sessionGroups.map((g) => ({ value: g.id, label: g.name })) : undefined}
+                scopeHint={searchScopeHint} isEn={isEn} onSelectHit={handleSelectSearchHit}
               />
             ) : null}
           </div>
         )}
-        <SidebarStatusBanner error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} />
+        <SidebarStatusBanner
+          error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} onSignIn={onOpenAuthSettings}
+          onRetry={hub.refreshSnapshot ? () => void hub.refreshSnapshot?.({ forceHello: true }) : undefined}
+        />
       </nav>
       {batchMode && (
         <SidebarBatchBar
@@ -780,6 +713,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           remoteSelectedCount={batchSelection.remoteSelectedCount} allVisibleSelected={batchSelection.allVisibleSelected}
           selectedItems={batchSelection.selectedItems} deleting={batchDeleting}
           groups={sessionGroups} onApplyBatchMoveToGroup={(gid) => { void handleApplyBatchMoveToGroup(gid); }}
+          onCreateGroupForBatch={() => { groupCtl.openCreateDialogForBatch(batchSelection.selectedItems); }}
           onToggleSelectAll={toggleAllVisibleBatch} onApplyArchive={() => { void handleApplyBatchArchive(); }}
           onConfirmDelete={handleApplyBatchDelete}
         />

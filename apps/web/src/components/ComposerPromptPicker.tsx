@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { extractPromptVariables } from '@osmat/harness';
+import { extractPromptVariables } from '@osmat/harness/prompt-variables';
 import type { PromptSnippet } from '@osmat/protocol';
 import { filterPromptSnippets } from '../state/promptSnippetsStore';
 import { useComboboxAria } from '../utils/useAccessibleOverlay';
@@ -205,13 +205,8 @@ export function ComposerPromptPicker({
             return (
               <button
                 key={snippet.id}
-                id={combobox.getOptionId(idx)}
                 ref={isSelected ? activeOptionRef : null}
-                tabIndex={-1}
-                onMouseDown={(event) => event.preventDefault()}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
+                {...combobox.getOptionProps(idx, { selected: isSelected })}
                 className={`composer-prompt-item${isSelected ? ' is-active' : ''}`}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => onSelectSnippet(snippet)}

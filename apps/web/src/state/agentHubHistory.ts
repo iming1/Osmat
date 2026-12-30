@@ -4,7 +4,7 @@ import {
 } from '../lib/agenthubRemoteClient';
 import { isRemoteSessionRunning, sameProviderSessionId } from '../lib/agenthubSessionTree';
 import { extractEventTurnId, latestContextUsage } from '@xiaoran7/agenthub-remote-core/fold';
-import { resolveIncrementalContextUsage, toCoreRemoteEvent } from '../lib/remoteFoldLineage';
+import { resolveIncrementalContextUsage, toCoreCandidate, toCoreRemoteEvent } from '../lib/remoteFoldLineage';
 import { interruptedTurnIds } from '../lib/remoteFollowUps';
 import { latestFailedTurn, type FailedRemoteTurn } from '../lib/remoteTurnRetry';
 import { applyRemoteReadGuard, type RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
@@ -119,10 +119,7 @@ export function resolveActiveContextUsage(
       candidate,
     );
   }
-  return latestContextUsage([], candidate ? {
-    provider_session_id: candidate.providerSessionId, workspace_path: candidate.workspacePath,
-    title: candidate.title, context_used_tokens: candidate.contextUsed, context_window_tokens: candidate.contextWindow,
-  } : null);
+  return latestContextUsage([], toCoreCandidate(candidate));
 }
 
 export function resolveActiveFoldedTranscript(
@@ -187,6 +184,7 @@ export function resolveLoadedHistoryRetry(
   commands: readonly RemoteCommandRecord[],
   current: RemoteSessionInfo | undefined,
   merged: readonly RemoteEventEnvelope[],
+  snapshotRejected = false,
 ): HistoryRetryDecision {
   const hasPendingCmd = commands.some(command => !command.receipt);
   const bound = Boolean(detail?.binding?.provider_session_id || current?.providerSessionId);
@@ -198,7 +196,7 @@ export function resolveLoadedHistoryRetry(
     bindingExecutionState: detail?.binding?.execution_state,
     isRunning: isRemoteSessionRunning(current),
   });
-  if (hasPendingCmd || awaitingInitialSnapshot) {
+  if (hasPendingCmd || awaitingInitialSnapshot || snapshotRejected) {
     const retry = planHistoryRetry(prev, targetKey);
     if (retry) return { retry, outcome: awaitingInitialSnapshot ? 'loading' : undefined };
     if (awaitingInitialSnapshot && (bound || !detail?.binding)) {
@@ -226,6 +224,24 @@ export function applyHistoryRetryDecision(
     timers.cancel(`pending-hist:${targetKey}`);
   }
   return { outcome: decision.outcome, failureReason: decision.failureReason };
+}
+
+export function cancelPendingHistoryOnAuthPause(params: {
+  authGuard: { setPaused: (paused: boolean) => void };
+  pendingHistoryRetryRef: { current: PendingHistoryRetryState };
+  timers: { cancel: (key: string) => void };
+  hasActiveRequest: boolean;
+  activeEvents: readonly RemoteEventEnvelope[];
+  setHistoryState: (updater: (prev: 'loading' | 'ready' | 'failed') => 'loading' | 'ready' | 'failed') => void;
+}): void {
+  params.authGuard.setPaused(true);
+  if (params.pendingHistoryRetryRef.current.key) {
+    params.timers.cancel(`pending-hist:${params.pendingHistoryRetryRef.current.key}`);
+  }
+  params.pendingHistoryRetryRef.current = { key: '', count: 0 };
+  if (!params.hasActiveRequest && !hasLoadedHistory(params.activeEvents)) {
+    params.setHistoryState((prev) => (prev === 'loading' ? 'failed' : prev));
+  }
 }
 
 export type HistoryPageHandler = (events: RemoteEventEnvelope[], cursor: number) => void;
@@ -268,7 +284,7 @@ export async function readRemoteHistory(
   preferLocal = false,
   backgroundPreload = false,
   reconcileGap = false,
-  rateLimitOpts?: { localOnly?: boolean } & RemoteReadGuardCallbacks,
+  rateLimitOpts?: { localOnly?: boolean; onReadFailure?: (status: number) => void } & RemoteReadGuardCallbacks,
 ) {
   const { runnerId, hubSessionId } = target;
   const localOnly = Boolean(rateLimitOpts?.localOnly);
@@ -380,7 +396,10 @@ export async function readRemoteHistory(
     result = await readEvents();
     if (signal.aborted || applyRemoteReadGuard(result, guardCallbacks)) return null;
   }
-  if (!result.data || signal.aborted) return null;
+  if (!result.data || signal.aborted) {
+    if (!signal.aborted) rateLimitOpts?.onReadFailure?.(result.status);
+    return null;
+  }
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);
   if (plan && !missingSnapshot && detail?.binding && !hasLoadedHistory(result.data.events)) void preview(plan);
   const { cursor, serverCursor, truncatedReset } = result.data;
