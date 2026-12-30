@@ -67,6 +67,8 @@ import {
   ComposerRemoteLaunchPermissionControl,
 } from '../src/components/ComposerRemoteControls';
 import { PromptSkillsMemoryPage } from '../src/components/PromptSkillsMemoryPage';
+import { compileProductPrompt } from '../src/state/productApiClient';
+import { resetActiveConnectionInfo, setActiveConnectionInfo } from '../src/state/productBootstrapConn';
 import { compileStandalonePrompt } from '../src/state/productSseClient';
 import type { OsmatProductStore } from '../src/types/product';
 
@@ -275,27 +277,87 @@ describe('@osmat/web — plan permission policy across local & remote composers'
     expect(harnessMode).toBe('omo-guarded');
   });
 
-  it('compiles standalone prompts in Plan Mode without mutating tools and with <plan_mode_readonly>', async () => {
-    const emptyMemory = {
-      memoryEntries: [], userEntries: [], memoryChars: 0, memoryLimit: 2200, userChars: 0, userLimit: 1375, updatedAt: '',
+  it('forwards permissionPolicy in compileProductPrompt POST body and enforces Plan Mode in standalone prompt compilation', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const origFetch = globalThis.fetch;
+    try {
+      setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://127.0.0.1:4390' });
+      globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        capturedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return new Response(JSON.stringify({
+          ok: true,
+          prompt: {
+            layers: [], combinedText: '', systemBlocks: [], totalTokens: 100, toolSchemaTokens: 20,
+            stablePrefixHash: 'h1', cachePrefixPreserved: true, compiledAt: '2026-12-29T00:00:00Z',
+            activeSkillIds: [], activeToolNames: ['read_file'],
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }) as typeof fetch;
+
+      const baseReq = {
+        sessionId: 'sess-plan-api',
+        modelId: 'anthropic/claude-opus-4-6',
+        strengthProfile: 'strong-pi' as const,
+        harnessMode: 'pi-sovereign' as const,
+        executionPlane: 'cloud-hub' as const,
+        startInstruction: '',
+        memory: {
+          memoryEntries: [], userEntries: [], memoryChars: 0, memoryLimit: 2200,
+          userChars: 0, userLimit: 1375, updatedAt: '',
+        },
+        skills: [],
+        hostCapabilities: { platform: 'browser' as const, workspaceRoot: '/ws' },
+        models: [],
+      };
+
+      await compileProductPrompt({ ...baseReq, permissionPolicy: 'plan' });
+      await compileProductPrompt({ ...baseReq, permissionPolicy: null });
+      expect(capturedBodies).toHaveLength(2);
+      expect(capturedBodies[0]!.permissionPolicy).toBe('plan');
+      expect('permissionPolicy' in capturedBodies[1]!).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetActiveConnectionInfo();
+    }
+
+    const memory = {
+      memoryEntries: [], userEntries: [], memoryChars: 0, memoryLimit: 2200,
+      userChars: 0, userLimit: 1375, updatedAt: '',
     };
-    const planPrompt = await compileStandalonePrompt({
-      modelId: 'claude-opus-4.6',
+    const standalonePlan = await compileStandalonePrompt({
+      modelId: 'anthropic/claude-opus-4-6',
+      strengthProfile: 'strong-pi',
       harnessMode: 'pi-sovereign',
       permissionPolicy: 'plan',
-      executionPlane: 'desktop-host',
+      executionPlane: 'cloud-hub',
       startInstruction: '',
-      memory: emptyMemory,
+      memory,
       skills: [],
       hostCapabilities: { platform: 'browser', workspaceRoot: '/ws' },
       models: [],
     });
-    expect(planPrompt.activeToolNames).toContain('read_file');
-    expect(planPrompt.activeToolNames).toContain('todo_write');
-    expect(planPrompt.activeToolNames).not.toContain('write_file');
-    expect(planPrompt.activeToolNames).not.toContain('edit_file');
-    expect(planPrompt.activeToolNames).not.toContain('exec_shell');
-    expect(planPrompt.combinedText).toContain('<plan_mode_readonly>');
+    const standaloneDefault = await compileStandalonePrompt({
+      modelId: 'anthropic/claude-opus-4-6',
+      strengthProfile: 'strong-pi',
+      harnessMode: 'pi-sovereign',
+      executionPlane: 'cloud-hub',
+      startInstruction: '',
+      memory,
+      skills: [],
+      hostCapabilities: { platform: 'browser', workspaceRoot: '/ws' },
+      models: [],
+    });
+
+    expect(standalonePlan.combinedText).toContain('<plan_mode_readonly>');
+    expect(standalonePlan.activeToolNames).toContain('read_file');
+    expect(standalonePlan.activeToolNames).toContain('todo_write');
+    expect(standalonePlan.activeToolNames).not.toContain('write_file');
+    expect(standalonePlan.activeToolNames).not.toContain('edit_file');
+    expect(standalonePlan.activeToolNames).not.toContain('exec_shell');
+
+    expect(standaloneDefault.combinedText).not.toContain('<plan_mode_readonly>');
+    expect(standaloneDefault.activeToolNames).toContain('write_file');
+    expect(standaloneDefault.activeToolNames).toContain('exec_shell');
   });
 
   it('renders PromptSkillsMemoryPage Tools tab in Plan Mode with read-only pill and no mutating tools', () => {

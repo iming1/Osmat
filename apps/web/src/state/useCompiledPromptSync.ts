@@ -100,7 +100,7 @@ export function useCompiledPromptSync(params: UseCompiledPromptSyncParams): UseC
         strengthProfile,
         workspacePath: selectedWorkspacePath || undefined,
         harnessMode,
-        permissionPolicy,
+        ...(permissionPolicy ? { permissionPolicy } : {}),
         executionPlane,
         startInstruction,
         memory,

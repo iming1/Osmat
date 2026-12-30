@@ -275,8 +275,8 @@ describe('@osmat/harness — tool approval policy & auto-approve matrix', () => 
         category: 'readOnlyFiles',
         autoWhenOn: null,
         autoWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
-        strictWhenOn: null,
-        strictWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
+        strictWhenOn: 'STRICT_MODE_APPROVAL',
+        strictWhenOff: 'STRICT_MODE_APPROVAL',
       },
       {
         label: 'alias_read via extraToolAliases (readOnlyFiles)',
@@ -284,8 +284,8 @@ describe('@osmat/harness — tool approval policy & auto-approve matrix', () => 
         category: 'readOnlyFiles',
         autoWhenOn: null,
         autoWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
-        strictWhenOn: null,
-        strictWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
+        strictWhenOn: 'STRICT_MODE_APPROVAL',
+        strictWhenOff: 'STRICT_MODE_APPROVAL',
       },
       {
         label: 'alias_write via extraToolAliases (workspaceEdits)',
@@ -320,8 +320,8 @@ describe('@osmat/harness — tool approval policy & auto-approve matrix', () => 
         category: 'webAccess',
         autoWhenOn: null,
         autoWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
-        strictWhenOn: null,
-        strictWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
+        strictWhenOn: 'STRICT_MODE_APPROVAL',
+        strictWhenOff: 'STRICT_MODE_APPROVAL',
       },
       {
         label: 'alias_mcp list_tools read-only action (mcpTools)',
@@ -329,8 +329,8 @@ describe('@osmat/harness — tool approval policy & auto-approve matrix', () => 
         category: 'mcpTools',
         autoWhenOn: null,
         autoWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
-        strictWhenOn: null,
-        strictWhenOff: 'CATEGORY_APPROVAL_REQUIRED',
+        strictWhenOn: 'STRICT_MODE_APPROVAL',
+        strictWhenOff: 'STRICT_MODE_APPROVAL',
       },
       {
         label: 'alias_mcp call_tool mutating action (mcpTools)',
