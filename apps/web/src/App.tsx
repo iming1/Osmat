@@ -21,7 +21,7 @@ import {
 } from './utils/osmatTheme';
 import { I18nProvider, getMessages, type OsmatLocale } from './i18n/messages';
 import { setHeaderScrolledFast } from './state/ephemeralStores';
-import { applyUiPrefsToDom, useUiPreferences } from './state/uiPreferences';
+import { applyUiPrefsToDom, togglePinnedModelId, useUiPreferences } from './state/uiPreferences';
 import { useAndroidPushAndDeepLink } from './state/androidPushSync';
 import { hasInitialRemoteDeepLink, useWebPushDeepLink } from './state/useWebPushDeepLink';
 import { useAppNotifications } from './state/useAppNotifications';
@@ -622,18 +622,12 @@ export function App() {
                         onOpenModelSettings={() => openSettingsAt('connection', 'model')}
                         composerSlot={
                           <OsmatRemoteComposer
-                            store={store}
-                            agentHub={agentHub}
-                            magpiePlugin={magpiePlugin}
-                            dovetPlugin={dovetPlugin}
-                            onOpenDovetStage={() => switchPrimaryStage('dovet')}
-                            onOpenGatewaySettings={openGatewaySettings}
-                            onOpenRemoteSession={openRemoteSessionWithTransition}
-                            isMobile={isMobile}
-                            stageVisible={isLocalStageVisible}
-                            folded={false}
-                            runningSend={prefs.chat.runningSend}
-                            suggestedReplies={prefs.chat.suggestedReplies}
+                            store={store} agentHub={agentHub} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin}
+                            onOpenDovetStage={() => switchPrimaryStage('dovet')} onOpenGatewaySettings={openGatewaySettings}
+                            onOpenRemoteSession={openRemoteSessionWithTransition} isMobile={isMobile} stageVisible={isLocalStageVisible}
+                            folded={false} runningSend={prefs.chat.runningSend} suggestedReplies={prefs.chat.suggestedReplies}
+                            pinnedModelIds={prefs.chat.pinnedModelIds}
+                            onTogglePinModel={(modelId) => updateUiPrefs((p) => ({ ...p, chat: { ...p.chat, pinnedModelIds: togglePinnedModelId(p.chat.pinnedModelIds, modelId) } }))}
                           />
                         }
                       />
@@ -648,17 +642,12 @@ export function App() {
                 {store.activeSession !== null ? (
                   <div className="remote-composer-dock">
                     <OsmatRemoteComposer
-                      store={store}
-                      agentHub={agentHub}
-                      magpiePlugin={magpiePlugin}
-                      dovetPlugin={dovetPlugin}
-                      onOpenDovetStage={() => switchPrimaryStage('dovet')}
-                      onOpenGatewaySettings={openGatewaySettings}
-                      onOpenRemoteSession={openRemoteSessionWithTransition}
-                      isMobile={isMobile}
-                      stageVisible={isLocalStageVisible}
-                      runningSend={prefs.chat.runningSend}
-                      suggestedReplies={prefs.chat.suggestedReplies}
+                      store={store} agentHub={agentHub} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin}
+                      onOpenDovetStage={() => switchPrimaryStage('dovet')} onOpenGatewaySettings={openGatewaySettings}
+                      onOpenRemoteSession={openRemoteSessionWithTransition} isMobile={isMobile} stageVisible={isLocalStageVisible}
+                      runningSend={prefs.chat.runningSend} suggestedReplies={prefs.chat.suggestedReplies}
+                      pinnedModelIds={prefs.chat.pinnedModelIds}
+                      onTogglePinModel={(modelId) => updateUiPrefs((p) => ({ ...p, chat: { ...p.chat, pinnedModelIds: togglePinnedModelId(p.chat.pinnedModelIds, modelId) } }))}
                       onOpenForkDialog={() => { if (store.activeSession) setForkSessionId(store.activeSession.sessionId); }}
                     />
                   </div>
@@ -693,6 +682,7 @@ export function App() {
               isMobile={isMobile}
               themeMode={themeMode}
               keybindings={prefs.keybindings}
+              pinnedModelIds={prefs.chat.pinnedModelIds}
               onSwitchStage={switchPrimaryStage}
               onOpenAgentHubSidebar={openAgentHubSidebar}
               onOpenSettingsUsage={() => openSettingsAt('usage')}
