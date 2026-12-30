@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
+import { isOpaqueWorkspaceId, normalizeReadableWorkspacePath } from '../lib/agenthubWorkspaceFormat';
 import { uniqueRunnerDevices } from '../lib/agenthubRunnerLabels';
 import type { SessionExportAction } from '../lib/sessionExport';
+import { useActiveRemoteControl } from '../state/activeRemoteControlBridge';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
 import type { OsmatProductStore } from '../types/product';
@@ -11,7 +13,7 @@ import { buildHostTelemetryTargets } from './contextHostTelemetryHelpers';
 import {
   IconArrowLeft, IconChat, IconChevronRight, IconCodeLab, IconCopy, IconDownload, IconEdit, IconFileText,
   IconCheckSquare, IconCpu, IconGlobe, IconImage, IconLayers, IconMonitor, IconMoon, IconMoreHorizontal, IconPhone,
-  IconPrinter, IconSearch, IconSliders, IconSpark, IconSun, IconSwarm, IconTopology,
+  IconPlug, IconPrinter, IconSearch, IconSliders, IconSpark, IconStop, IconSun, IconSwarm, IconTopology,
 } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
 import '../styles/sidechat.css';
@@ -111,6 +113,23 @@ export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExpor
   }).sort((left, right) => Number(right.online) - Number(left.online)) : [];
   const run = store.streamingRun?.sessionId === store.activeSession?.sessionId ? store.streamingRun : null;
   const hasSteps = run?.todos?.length || store.activeSession?.todos?.length;
+  const bridgedControl = useActiveRemoteControl();
+  const activeRemote = agentHub?.activeSession ?? null;
+  const activeRemoteKey = activeRemote ? `${activeRemote.runnerId}::${activeRemote.hubSessionId}` : '';
+  const remoteControl = activeRemote && bridgedControl?.sessionKey === activeRemoteKey ? bridgedControl : null;
+  const fallbackRemoteWs = activeRemote ? (() => {
+    const runner = agentHub?.activeRunner ?? agentHub?.runners.find((r) => r.id === activeRemote.runnerId);
+    const mapped = runner?.workspaceLabels?.[activeRemote.workspacePath] || activeRemote.workspacePath || '';
+    const norm = normalizeReadableWorkspacePath(mapped);
+    return norm && !isOpaqueWorkspaceId(norm) ? norm : '';
+  })() : '';
+  const remoteWorkspace = remoteControl?.workspace || fallbackRemoteWs;
+  const remoteStatusBadge = remoteControl
+    ? (remoteControl.pending
+      ? (remoteControl.label || '')
+      : remoteControl.statusNote
+        || (remoteControl.canRelease ? (isEn ? 'In control' : '已接管') : remoteControl.released ? (isEn ? 'Released' : '已释放') : ''))
+    : '';
   return <div className="session-actions" ref={wrap}>
     <button type="button" className="remote-icon-btn" ref={triggerRef} aria-label={label} aria-haspopup="menu"
       aria-expanded={open} onClick={() => open ? close() : setOpen(true)}><IconMoreHorizontal size={20} /></button>
@@ -138,6 +157,33 @@ export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExpor
         {item(IconPrinter, t.exportPrintPdf, () => onExport('print'))}
         {item(IconImage, t.exportPng, () => onExport('png'))}
       </> : <>
+        {activeRemote && (remoteWorkspace || remoteControl) && <>
+          {remoteWorkspace && (
+            <div className="session-actions-ws-row" title={remoteWorkspace}>
+              <span className={`remote-status-dot ${(remoteControl ? remoteControl.connected : activeRemote.online) ? 'online' : ''}`} aria-hidden="true" />
+              <span className="session-actions-ws-path">{remoteWorkspace}</span>
+              {remoteStatusBadge ? <span className={`session-actions-ws-badge${remoteControl?.offline ? ' is-offline' : ''}`}>{remoteStatusBadge}</span> : null}
+            </div>
+          )}
+          {remoteControl?.pending ? (
+            item(IconStop, remoteControl.stopLabel, remoteControl.onStop)
+          ) : remoteControl && (remoteControl.canRelease || remoteControl.canAcquire) ? (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={remoteControl.busy}
+              onClick={() => {
+                closeAndRestoreFocus();
+                if (remoteControl.canRelease) remoteControl.onRelease();
+                else remoteControl.onAcquire();
+              }}
+            >
+              <IconPlug size={18} />
+              <span>{remoteControl.canRelease ? (isEn ? 'Release control' : '释放控制权') : remoteControl.takeoverLabel}</span>
+            </button>
+          ) : null}
+          <hr />
+        </>}
         {item(IconMonitor, remoteLabel, () => setPage('remote'), { submenuKey: 'remote' })}
         {item(IconCpu, isEn ? 'Workstation status' : '工作站状态', () => store.openContextSidebar('host'))}
         {!gateway && mobileHost && item(IconPhone, t.tabDevices, () => store.openContextSidebar('devices'))}

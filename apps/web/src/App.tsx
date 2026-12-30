@@ -30,7 +30,6 @@ import { useAgentHubStore } from './state/useAgentHubStore';
 import { useDeferredOptionalPlugins } from './state/useDeferredOptionalPlugins';
 import { useProductStore } from './state/useProductStore';
 import { useRemoteDesktopStore } from './state/useRemoteDesktopStore';
-import { useMobileComposerFold } from './utils/useMobileComposerFold';
 import {
   readPersistedStageState,
   writePersistedStageState,
@@ -466,7 +465,7 @@ export function App() {
     `${primaryStage}:${store.activeSessionId}:${store.sidebarCollapsed}:${store.rightSidebarOpen}:${store.settingsOpen}:${settingsWarmed}:${prefs.chat.zoomPct}`,
   );
 
-  const rightDocked = store.rightSidebarOpen && store.rightSidebarTab !== 'host' && !isMobile && !isCompactOverlay;
+  const rightDocked = store.rightSidebarOpen && !isMobile && !isCompactOverlay;
   const enabledStagePlugins = pluginRegistry.resolveSlots('stage');
   const activePluginStage =
     !showRemoteSession && effectivePrimaryStage !== 'local'
@@ -474,13 +473,6 @@ export function App() {
       : undefined;
   const isLocalStageVisible = !showRemoteSession && !activePluginStage && !store.settingsOpen;
   const localScrollRef = useRef<HTMLDivElement | null>(null);
-  const nativeComposerFold = useMobileComposerFold({
-    enabled: isMobile && isLocalStageVisible && Boolean(store.activeSession),
-    resetKey: store.activeSessionId ?? '',
-    getScrollHost: () => localScrollRef.current,
-    isPromptFocused: () => typeof document !== 'undefined' && document.activeElement?.id === 'osmat-remote-prompt',
-    onScroll: handleChatScroll,
-  });
   const handleBringDovetToChat = useCallback((label: string, text: string) => {
     store.addQuote(label, text);
     switchPrimaryStage('local', { clearRemote: true });
@@ -623,7 +615,7 @@ export function App() {
                 inert={(showRemoteSession || Boolean(activePluginStage)) || undefined}
               >
                 <div className="remote-session-view">
-                  <div ref={localScrollRef} className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={nativeComposerFold.onScroll}>
+                  <div ref={localScrollRef} className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={handleChatScroll}>
                     {store.activeSession === null ? (
                       <OsmatWelcome
                         store={store}
@@ -670,10 +662,8 @@ export function App() {
                       onOpenRemoteSession={openRemoteSessionWithTransition}
                       isMobile={isMobile}
                       stageVisible={isLocalStageVisible}
-                      folded={nativeComposerFold.folded}
                       runningSend={prefs.chat.runningSend}
                       suggestedReplies={prefs.chat.suggestedReplies}
-                      onExpandFolded={nativeComposerFold.expand}
                       onOpenForkDialog={() => { if (store.activeSession) setForkSessionId(store.activeSession.sessionId); }}
                     />
                   </div>
