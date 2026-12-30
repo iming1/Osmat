@@ -8,6 +8,7 @@
 import {
   buildListTree,
   isGfmTableHeader,
+  isValidFenceInfoString,
   splitMarkdownBlocks,
   splitTableCells,
   type NestedListItemNode,
@@ -210,6 +211,7 @@ export function parseFencedCodeBlock(
   const fenceStart = /^(`{3,}|~{3,})([^\n]*)\n?([\s\S]*)$/.exec(trimmedBlock);
   if (!fenceStart) return null;
   const marker = fenceStart[1]!;
+  if (!isValidFenceInfoString(marker[0]!, fenceStart[2] ?? '')) return null;
   const lang = fenceStart[2]?.trim() ?? '';
   let body = fenceStart[3] ?? '';
   const lastNl = body.lastIndexOf('\n');

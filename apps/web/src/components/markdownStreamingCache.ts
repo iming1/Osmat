@@ -5,6 +5,7 @@
  */
 import { normalizeLatexDelimiters } from '@xiaoran7/agenthub-remote-core/chat-ux';
 import {
+  isValidFenceInfoString,
   normalizeMarkdownLineEndings,
   splitMarkdownBlocks,
   splitMarkdownBlocksWithSettleOffset,
@@ -33,7 +34,8 @@ export const EMPTY_STREAMING_CACHE: StreamingMarkdownCache = {
  */
 function mapNormalizedLatexOffsetToLf(lfTail: string, targetNormOffset: number): number {
   if (targetNormOffset <= 0) return 0;
-  if (!lfTail.includes('\\(') && !lfTail.includes('\\[') && !lfTail.includes('`')) {
+  const hasLatexDelimiters = lfTail.includes('\\(') || lfTail.includes('\\[');
+  if (!hasLatexDelimiters && !lfTail.includes('`')) {
     return targetNormOffset <= lfTail.length ? targetNormOffset : 0;
   }
 
@@ -53,33 +55,38 @@ function mapNormalizedLatexOffsetToLf(lfTail: string, targetNormOffset: number):
         while (run < len && lfTail[run] === ch) run += 1;
         const fenceLen = run - ws;
         if (fenceLen >= 3) {
-          const fence = ch.repeat(fenceLen);
           const nl = lfTail.indexOf('\n', run);
-          if (nl === -1) return 0;
-          let scan = nl + 1;
-          let endPos = -1;
-          while (scan <= len) {
-            const nextNl = lfTail.indexOf('\n', scan);
-            const lineEnd = nextNl === -1 ? len : nextNl;
-            const trimmed = lfTail.slice(scan, lineEnd).trim();
-            if (
-              trimmed.length >= fenceLen &&
-              trimmed.startsWith(fence) &&
-              /^[`~]+$/.test(trimmed)
-            ) {
-              endPos = nextNl === -1 ? len : nextNl + 1;
-              break;
+          const openLineEnd = nl === -1 ? len : nl;
+          if (!isValidFenceInfoString(ch, lfTail.slice(run, openLineEnd))) {
+            if (hasLatexDelimiters) return 0;
+          } else {
+            const fence = ch.repeat(fenceLen);
+            if (nl === -1) return 0;
+            let scan = nl + 1;
+            let endPos = -1;
+            while (scan <= len) {
+              const nextNl = lfTail.indexOf('\n', scan);
+              const lineEnd = nextNl === -1 ? len : nextNl;
+              const trimmed = lfTail.slice(scan, lineEnd).trim();
+              if (
+                trimmed.length >= fenceLen &&
+                trimmed.startsWith(fence) &&
+                /^[`~]+$/.test(trimmed)
+              ) {
+                endPos = nextNl === -1 ? len : nextNl + 1;
+                break;
+              }
+              if (nextNl === -1) break;
+              scan = nextNl + 1;
             }
-            if (nextNl === -1) break;
-            scan = nextNl + 1;
+            if (endPos === -1) return 0;
+            const spanLen = endPos - i;
+            if (targetNormOffset < normPos + spanLen) return 0;
+            normPos += spanLen;
+            i = endPos;
+            atLineStart = true;
+            continue;
           }
-          if (endPos === -1) return 0;
-          const spanLen = endPos - i;
-          if (targetNormOffset < normPos + spanLen) return 0;
-          normPos += spanLen;
-          i = endPos;
-          atLineStart = true;
-          continue;
         }
       }
     }
