@@ -484,7 +484,7 @@ export function App() {
     store.addQuote(label, text);
     switchPrimaryStage('local', { clearRemote: true });
   }, [store, switchPrimaryStage]);
-
+  const openPromptLibrary = useCallback(() => storeRef.current.openContextSidebar('snippets'), []);
   const chatVisible = effectivePrimaryStage === 'local' && !store.settingsOpen && !store.commandPaletteOpen &&
     !store.checkpointsModalOpen && !shortcutsModalOpen && !remoteDesktop.activeDesktopTarget && !remoteDesktop.detailTarget &&
     !(isMobile && store.drawerOpen) && !(store.rightSidebarOpen && !rightDocked);
@@ -596,7 +596,7 @@ export function App() {
                       key={`${agentHub.activeSession.runnerId}:${agentHub.activeSession.hubSessionId}`}
                       stageVisible={showRemoteSession && !store.settingsOpen}
                       agentHub={agentHub} session={agentHub.activeSession}
-                      onOpenDesktop={remoteDesktop.openRemoteDesktop}
+                      onOpenDesktop={remoteDesktop.openRemoteDesktop} onOpenLibrary={openPromptLibrary}
                       isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onScroll={handleChatScroll}
                       findInChatOpen={store.findInChatOpen} findInChatQuery={store.findInChatQuery}
                       onFindInChatOpenChange={store.setFindInChatOpen} onFindInChatQueryChange={store.setFindInChatQuery}
