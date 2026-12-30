@@ -74,22 +74,28 @@ export function isSpeechPlaybackSupported(): boolean {
 
 export function normalizeReadableText(markdown: string): string {
   if (!markdown) return '';
-  let fence = '';
+  let fence: { marker: string; depth: number } | undefined;
+  let depth = 0;
   const lines = markdown.split(/\r\n?|\n/).map((line) => {
-    const match = /^[ \t]*(`{3,}|~{3,})/.exec(line);
-    if (!match) return fence ? '' : line;
-    const marker = match[1]!;
-    const suffix = line.slice(match[0].length);
-    if (!fence) {
-      if (marker[0] === '`' && suffix.includes('`')) return line;
-      fence = marker;
-    } else if (marker.startsWith(fence) && /^[ \t]*$/.test(suffix)) {
-      fence = '';
+    const prefix = /^(?: {0,3}>[ \t]?)*/.exec(line)![0];
+    const nextDepth = prefix.split('>').length - 1;
+    const boundary = nextDepth !== depth;
+    depth = nextDepth;
+    const body = line.slice(prefix.length);
+    const match = /^[ \t]*(`{3,}|~{3,})(.*)$/s.exec(body);
+    if (fence && depth < fence.depth) fence = undefined;
+    if (fence) {
+      if (depth === fence.depth && match?.[1]?.startsWith(fence.marker) && /^[ \t]*$/.test(match[2]!)) fence = undefined;
+      return '';
     }
-    return '';
+    if (match && (match[1]![0] === '~' || !match[2]!.includes('`'))) {
+      fence = { marker: match[1]!, depth };
+      return '';
+    }
+    return boundary ? '\n' + body : body;
   });
   let text = lines.join('\n')
-    .split(/\n(?=[ \t]*\n| {0,3}(?:>|#{1,6}(?:[ \t]|\n|$)|(?:[-+*]|0{0,8}1[.)])[ \t]+[^ \t\n]))/)
+    .split(/\n(?=[ \t]*\n| {0,3}(?:#{1,6}(?:[ \t]|\n|$)|(?:[-+*]|0{0,8}1[.)])[ \t]+[^ \t\n]))/)
     .map(block => block.replace(/(?<!`)(`{3,})(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' '))
     .join('\n');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');
@@ -100,7 +106,6 @@ export function normalizeReadableText(markdown: string): string {
   text = text.replace(/<https?:\/\/[^>]+>/gi, '');
   text = text.replace(/^[ \t]*#{1,6}[ \t]+/gm, '');
   text = text.replace(/[ \t]+#+[ \t]*$/gm, '');
-  text = text.replace(/^[ \t]*>[ \t]?/gm, '');
   text = text.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, '');
   text = text.replace(/^[ \t]*[-*+][ \t]+/gm, '');
   text = text.replace(/`([^`\n]+)`/g, '$1');

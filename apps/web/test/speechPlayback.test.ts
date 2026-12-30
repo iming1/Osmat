@@ -243,6 +243,20 @@ describe('speechPlayback utility', () => {
     }
   });
 
+  it.each(['\r', '\n', '\r\n'])('keeps code spans within the same quoted paragraph with %j line endings', newline => {
+    for (const prefix of ['> ', '> > ']) {
+      const start = `${prefix}Intro \`\`\`foo`;
+      const end = `${prefix}bar\`\`\` prose`;
+      expect(normalizeReadableText([start, end].join(newline))).toBe('Intro prose');
+      expect(normalizeReadableText([prefix + '```', prefix + 'hidden', 'Outside'].join(newline))).toBe('Outside');
+      for (const boundary of ['', prefix, `${prefix}# Heading`, `${prefix}- Item`, `${prefix}> Nested`]) {
+        const readable = normalizeReadableText([start, boundary, end].join(newline));
+        expect(readable).toContain('foo');
+        expect(readable).toContain('bar');
+      }
+    }
+  });
+
   it.each(['\n', '\r\n'])('only starts an interrupting ordered list at one with %j line endings', newline => {
     for (const continuation of ['2. bar', '0) bar', '0012. bar', '    1. bar', '1.   ', '+   ']) {
       const body = ['Intro ```foo', continuation, 'end``` prose'].join(newline);
