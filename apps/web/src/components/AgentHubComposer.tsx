@@ -122,6 +122,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   canFlushQueuedNow,
   runningSend,
   queueLength = 1,
+  queueItemId,
   sendingQueued = false,
   queueMutating = false,
   queuedState,
@@ -561,6 +562,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
         </div>
       ) : null}
       <AgentHubQueuedBanner
+        key={queueItemId}
         isEn={isEn}
         queuedPrompt={queuedPrompt}
         queuedAttachmentCount={queuedAttachmentCount}
@@ -570,7 +572,6 @@ export const AgentHubComposer = memo(function AgentHubComposer({
         queueLength={queueLength}
         queueIndex={queueIndex}
         sendingQueued={sendingQueued}
-        canSend={canSend}
         canSteer={canSteer}
         canFlushQueuedNow={canFlushQueuedNow}
         retryDisabled={writeBlocked || Boolean(retryDisabledReason)}

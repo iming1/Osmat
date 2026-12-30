@@ -327,7 +327,6 @@ describe('Remote queue retry FIFO gating, queueIndex reset, and blocker copy', (
         queueLength: batch2.length,
         queueIndex: refilled.composerProps.queueIndex,
         sendingQueued: false,
-        canSend: true,
         canSteer: false,
         retryDisabledReason: refilled.composerProps.retryDisabledReason,
         onRetryQueued: refilled.composerProps.onRetryQueued,
@@ -496,7 +495,6 @@ describe('Remote queue retry FIFO gating, queueIndex reset, and blocker copy', (
           queueLength: composerProps.queueLength ?? 1,
           queueIndex: composerProps.queueIndex ?? 0,
           sendingQueued: composerProps.sendingQueued ?? false,
-          canSend: false,
           canSteer: composerProps.canSteer ?? false,
           canFlushQueuedNow: composerProps.canFlushQueuedNow,
           retryDisabledReason: composerProps.retryDisabledReason,
@@ -600,11 +598,11 @@ describe('Remote queue retry FIFO gating, queueIndex reset, and blocker copy', (
     expect(pausedSecond.composerProps.queueHeadPaused).toBe(true);
     expect(pausedSecond.composerProps.canFlushQueuedNow).toBe(false);
     const pausedHtml = renderBannerForComposer(pausedSecond.composerProps);
-    expect(pausedHtml).toContain('Queued (2) · Head paused');
+    expect(pausedHtml).toContain('Head paused');
     expect(pausedHtml).toContain('2/2');
-    expect(pausedHtml).toContain('><span>Edit</span></button>');
-    expect(pausedHtml).toContain('><span>Cancel</span></button>');
-    expect(pausedHtml).not.toContain('Send Now');
+    expect(pausedHtml).toContain('aria-label="Queued message options"');
+    expect(pausedHtml).toContain('aria-label="Remove queued message"');
+    expect(pausedHtml).not.toContain('aria-label="Steer now"');
     pausedSecond.composerProps.onFlushQueuedNow();
     expect(pausedProps.queue.steer).not.toHaveBeenCalled();
 
@@ -623,14 +621,14 @@ describe('Remote queue retry FIFO gating, queueIndex reset, and blocker copy', (
     fifoDock.renderDock(fifoProps).composerProps.onQueueIndexChange?.(1);
     const fifoSecond = fifoDock.renderDock(fifoProps);
     expect(fifoSecond.composerProps.canFlushQueuedNow).toBe(false);
-    expect(renderBannerForComposer(fifoSecond.composerProps)).not.toContain('Send Now');
+    expect(renderBannerForComposer(fifoSecond.composerProps)).not.toContain('aria-label="Steer now"');
     fifoSecond.composerProps.onFlushQueuedNow();
     expect(fifoProps.queue.steer).not.toHaveBeenCalled();
 
     fifoSecond.composerProps.onQueueIndexChange?.(0);
     const fifoHead = fifoDock.renderDock(fifoProps);
     expect(fifoHead.composerProps.canFlushQueuedNow).toBe(true);
-    expect(renderBannerForComposer(fifoHead.composerProps)).toContain('Send Now');
+    expect(renderBannerForComposer(fifoHead.composerProps)).toContain('aria-label="Steer now"');
     fifoHead.composerProps.onFlushQueuedNow();
     expect(fifoProps.queue.steer).toHaveBeenCalledWith('q-fifo-1', 'turn-42');
 
@@ -656,7 +654,7 @@ describe('Remote queue retry FIFO gating, queueIndex reset, and blocker copy', (
       const dock = await mountDockWithHooks(props);
       const view = dock.renderDock(props);
       expect(view.composerProps.canFlushQueuedNow, c.label).toBe(false);
-      expect(renderBannerForComposer(view.composerProps), c.label).not.toContain('Send Now');
+      expect(renderBannerForComposer(view.composerProps), c.label).not.toContain('aria-label="Steer now"');
       view.composerProps.onFlushQueuedNow();
       expect(props.queue.steer, c.label).not.toHaveBeenCalled();
     }
@@ -675,7 +673,7 @@ describe('Remote queue retry FIFO gating, queueIndex reset, and blocker copy', (
       const dock = await mountDockWithHooks(validProps);
       const view = dock.renderDock(validProps);
       expect(view.composerProps.canFlushQueuedNow, mode).toBe(true);
-      expect(renderBannerForComposer(view.composerProps), mode).toContain('Send Now');
+      expect(renderBannerForComposer(view.composerProps), mode).toContain('aria-label="Steer now"');
       view.composerProps.onFlushQueuedNow();
       expect(validProps.queue.steer, mode).toHaveBeenCalledWith(`q-valid-${mode}`, 'turn-42');
     }
