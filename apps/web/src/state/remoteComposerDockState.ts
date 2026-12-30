@@ -25,6 +25,7 @@ export interface ComposerDraftHandoff {
     submittedText: string,
     expectedScopeKey: string,
     submittedAttachments?: readonly OptimisticRemoteAttachment[],
+    attemptId?: string,
   ) => void;
   addQuote?: (label: string, text: string) => void;
 }

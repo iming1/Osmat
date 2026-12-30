@@ -9,6 +9,7 @@ import {
   retainUnreconciled,
 } from '../lib/remoteCommandRetry';
 import { acquireDirectPromptCmdId, clearDirectPromptCmdId } from '../lib/remoteInFlightJournal';
+import { rebindPendingRemoteSubmitDraft } from '../lib/remoteComposerDraftHandoff';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import type { SendRemotePromptOptions, UseAgentHubActionsParams } from './agentHubActionTypes';
 import { remoteUserKey, transitionControlFsm, type OptimisticRemotePrompt } from './agentHubFsm';
@@ -167,6 +168,7 @@ export function settleRemotePromptDispatch(params: {
     setControlPhase(p => transitionControlFsm(p, { type: 'CMD_FAIL', action: 'prompt', fallbackControlled: Boolean(current?.controlConnected) }));
   }
   onToastRef.current(errMsg);
-  options.onOptimisticFailed?.();
+  if (options.replaceOptimisticId) rebindPendingRemoteSubmitDraft(options.replaceOptimisticId, optId);
+  options.onOptimisticFailed?.(optId);
   return false;
 }
