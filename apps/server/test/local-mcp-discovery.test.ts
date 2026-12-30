@@ -484,19 +484,17 @@ describe('discoverLocalMcpConfigs', () => {
     }
   });
 
-  it.each([{ command: 'node' }, { url: 'https://example.com/mcp' }])('deduplicates %j by normalized timeout', (endpoint) => {
+  it.each([{ command: 'node' }, { url: 'https://example.com/mcp' }])('deduplicates %j by timeout across sources but keeps local aliases', (endpoint) => {
     const homeDir = makeTempDir('osmat-timeout-');
-    writeJson(join(homeDir, '.cursor', 'mcp.json'), {
-      mcpServers: {
-        fast: { ...endpoint, timeoutMs: 3000 },
-        slow: { ...endpoint, timeoutMs: 60000 },
-        alias: { ...endpoint, timeout: 60000 },
-      },
-    });
+    const fast = { ...endpoint, timeoutMs: 3000 };
+    const alias = { ...endpoint, timeout: 3000 };
+    const slow = { ...endpoint, timeoutMs: 60000 };
+    writeJson(join(homeDir, '.claude.json'), { mcpServers: { fast, alias } });
+    writeJson(join(homeDir, '.cursor', 'mcp.json'), { mcpServers: { duplicate: alias, slow } });
     vi.stubEnv('OSMAT_MCP_CONFIG', join(homeDir, 'mcp.json'));
     try {
       const { candidates } = discoverLocalMcpConfigs({ homeDir, env: {} });
-      expect(candidates.map((c) => c.name)).toEqual(['fast', 'slow']);
+      expect(candidates.map((candidate) => candidate.name)).toEqual(['fast', 'alias', 'slow']);
     } finally {
       vi.unstubAllEnvs();
     }
