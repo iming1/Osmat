@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 横屏抽屉冒烟在独立场景内创建 15 条会话，常规四组视口测试不再负责准备横屏数据。
 - 关闭设置页时校验原触发控件是否仍可聚焦。若已卸载、禁用、隐藏或有 `inert`/`aria-hidden` 祖先，手机回到菜单、返回键或主区域，不自动拉起输入法；桌面优先当前舞台输入框、侧栏设置或展开键。已有其他弹窗接管焦点时不抢焦点。
 - 修复命令面板工作站消息检索遇到单个已删除（404/410）、本地快照不可用或绑定失配会话时卡死整个批次的问题：为 `readRemoteHistory` 增加可选的 `onReadFailure` 回调，在 `searchSyncedMessages.ts` 中区分单会话跳过与全局暂停（中止、401/403/429、5xx 与网络错误），并在每轮迭代前通过 `latest()` 检查离线、缓存态与作用域切换以避免静默丢弃未检索目标，补充回归单元测试。
 - 工作树协作检查在 Windows 上区分命令参数和带引号路径，查找工具委托的子命令沿用工作树限制。隔离工作树模式下阻止无法确定目标的动态命令。
@@ -31,6 +32,7 @@
 - 修复多模型并行对比（`POST /v1/runs/compare`）在运行中触发守卫提醒或自动压缩时截断会话历史的问题：`remapAndPersistEntries` 改为仅剥离本轮初始合成 `user` 与前置合成 `system_delta`，保留运行中插入的 `user` 守卫提醒与 `system_delta`，并按完整 `droppedId -> replacementId` 映射重绑 `parentId`、`compaction.firstKeptEntryId` 与 `context_edit.targetEntryId`，确保持久化节点无悬空引用。
 - 桌面端悬停会话 240 毫秒后预览摘要、工作区、设备、分支和最近提交。运行时用动态眼睛显示当前步骤和可确认的耗时，开启减少动态效果时保持静止。
 - 侧栏运行圈不再随子代理数量偏移，移除红色待处理数字和红边，保留审批状态。模型和思考强度分别展开，选完模型直接收起，模型搜索聚焦改用细下划线。
+- 修复移动端横屏抽屉（`844x390`）会话列表被裁切且无法滚动的问题：移除 `apps/web/src/styles/remote-shell.css` 中在横屏下将 `.remote-session-tree` 设为 `flex: 1 0 auto` 与 `overflow: visible` 的冲突规则，保持 `.remote-session-tree` 在常规横屏高度下作为 `.ah-sb-panel` 内唯一纵向滚动容器以维持 `SidebarVirtualList` 虚拟窗口更新，同时保留外层抽屉 `.remote-sidebar.is-drawer` 的 `overflow-y: auto` 回退，确保在极矮横屏视口（如 `640x170` 且待审批队列填满）下仍可纵向滚动访问底部操作区；在 `@media (orientation: landscape) and (max-height: 500px)` 下紧凑收拢抽屉顶栏、筛选控制区与底栏高度，并补充单元测试与真实视口布局回归检查。
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
 - 修复本机 MCP 配置发现（`local-mcp-discovery.ts`）漏掉同源不同命名别名或不同 `timeoutMs` 变体及漏检顶层映射格式 `mcp.json` 冲突的问题：将 `timeoutMs` 纳入 stdio/http 指纹、将指纹去重收敛为仅跨来源生效以保留单配置内的不同命名服务，并让 `readExistingServerNames` 回退识别无 `mcpServers` 包裹的顶层服务映射（同时忽略非对象元数据键）。
 - Web 与 Server Hub FCM 推送通道新增 `question` 与 `cancel_question` 类型并透传 `questionId` / `turnId`（输出 `question_id`、`questionId`、`turn_id` 与确定性 `event_id`），使远端提问提醒与 Android 轮询准确去重，并在提问于桌面端或其他设备处理后静默撤回（绕过活跃电脑免打扰）。
