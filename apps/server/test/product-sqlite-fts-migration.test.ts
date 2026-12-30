@@ -14,12 +14,42 @@ import {
   buildSearchSessionsLikeSql,
 } from '../src/product-sqlite-search.js';
 
+type SearchStmt = { all: (...args: unknown[]) => Array<Record<string, unknown>> };
+
 type InternalSqlite = {
   db: { prepare: (sql: string) => { all: (...args: unknown[]) => Array<Record<string, unknown>>; get: (...args: unknown[]) => Record<string, unknown> | undefined } };
   ftsMode: 'trigram' | 'unicode61' | 'none';
-  stSearchFtsLike: { all: (...args: unknown[]) => Array<Record<string, unknown>> };
-  stSearchLike: { all: (...args: unknown[]) => Array<Record<string, unknown>> };
+  stSearchFtsLike: SearchStmt;
+  stSearchFtsLikeExact?: SearchStmt;
+  stSearchFtsLikeUnicode?: SearchStmt;
+  stSearchLike: SearchStmt;
+  stSearchLikeUnicode?: SearchStmt;
 };
+
+function spySearchPaths(internal: InternalSqlite) {
+  const ftsLike = Array.from(
+    new Set([internal.stSearchFtsLike, internal.stSearchFtsLikeExact, internal.stSearchFtsLikeUnicode].filter(Boolean) as SearchStmt[]),
+  ).map((s) => vi.spyOn(s, 'all'));
+  const like = Array.from(
+    new Set([internal.stSearchLike, internal.stSearchLikeUnicode].filter(Boolean) as SearchStmt[]),
+  ).map((s) => vi.spyOn(s, 'all'));
+  const count = (spies: Array<{ mock: { calls: unknown[] } }>) => spies.reduce((n, s) => n + s.mock.calls.length, 0);
+  return {
+    ftsLikeCalls: () => count(ftsLike),
+    likeCalls: () => count(like),
+    clear: () => {
+      ftsLike.forEach((s) => s.mockClear());
+      like.forEach((s) => s.mockClear());
+    },
+    throwNextFtsLike: (err: Error) => {
+      ftsLike.forEach((s) => s.mockImplementationOnce(() => { throw err; }));
+    },
+    restore: () => {
+      ftsLike.forEach((s) => s.mockRestore());
+      like.forEach((s) => s.mockRestore());
+    },
+  };
+}
 
 const makeSqliteSession = (
   sessionId: string,
@@ -76,27 +106,6 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(engine.searchSessions('alpha', 1, 5)).toEqual([]);
     expect(likeSpy).not.toHaveBeenCalled();
     likeSpy.mockRestore();
-  });
-
-  it('repairs a v14 personas database without losing its sessions or assistant', () => {
-    const sqlite = tryLoadNodeSqlite();
-    if (!sqlite) return;
-    const db = new sqlite.DatabaseSync(':memory:');
-    try {
-      initProductSqliteSchema(db);
-      db.exec(`ALTER TABLE sessions DROP COLUMN permission_policy;
-        ALTER TABLE sessions ADD COLUMN assistant_id TEXT;
-        ALTER TABLE sessions ADD COLUMN assistant_instruction TEXT;
-        INSERT INTO sessions (session_id, title, created_at, updated_at, assistant_id, assistant_instruction)
-          VALUES ('existing', 'kept', '2026-12-29', '2026-12-29', 'editor', 'proofread');`);
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
-      initProductSqliteSchema(db);
-      initProductSqliteSchema(db);
-      expect(db.prepare('SELECT title, assistant_id, assistant_instruction, permission_policy FROM sessions').get())
-        .toEqual({ title: 'kept', assistant_id: 'editor', assistant_instruction: 'proofread', permission_policy: null });
-    } finally {
-      db.close();
-    }
   });
 
   it.each(['generation_params_json', 'group_id'])('upgrades v11 databases missing %s', async (missing) => {
@@ -211,10 +220,10 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
 
     const dbPath = join(dataDir, 'osmat-product.db');
     const rawDb = new sqliteMod.DatabaseSync(dbPath);
-    rawDb.exec("DELETE FROM session_fts WHERE session_id = 'sess_legacy';");
+    rawDb.exec("DELETE FROM session_fts WHERE rowid IN (SELECT fts_rowid FROM session_fts_map WHERE session_id = 'sess_legacy'); DELETE FROM session_fts_map WHERE session_id = 'sess_legacy';");
     rawDb.exec('PRAGMA user_version = 7;');
-    expect(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts WHERE session_id = 'sess_legacy'").get()?.cnt).toBe(0);
-    expect(Number(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts WHERE session_id = 'sess_v7_new'").get()?.cnt)).toBeGreaterThan(0);
+    expect(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts_map WHERE session_id = 'sess_legacy'").get()?.cnt).toBe(0);
+    expect(Number(rawDb.prepare("SELECT count(*) AS cnt FROM session_fts_map WHERE session_id = 'sess_v7_new'").get()?.cnt)).toBeGreaterThan(0);
     rawDb.close();
 
     const repaired = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
@@ -247,15 +256,16 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(reopened.searchSessions('SharedToken', 1, 5)).toEqual([]);
   });
 
-  it('quotes each whitespace segment as an adjacent FTS5 phrase and skips standalone punctuation', () => {
-    expect(buildFtsMatchQuery('数据库')).toBe('"数 据 库"');
-    expect(buildFtsMatchQuery('  数据库   迁移  ')).toBe('"数 据 库" "迁 移"');
-    expect(buildFtsMatchQuery('SQLite数据库')).toBe('"SQLite 数 据 库"');
-    expect(buildFtsMatchQuery('product-sqlite.ts')).toBe('"product-sqlite.ts"');
-    expect(buildFtsMatchQuery('/v1/sessions')).toBe('"/v1/sessions"');
-    expect(buildFtsMatchQuery('数据库 - 迁移')).toBe('"数 据 库" "迁 移"');
-    expect(buildFtsMatchQuery('foo"bar')).toBe('"foo""bar"');
-    expect(buildFtsMatchQuery('"数据库"')).toBe('""" 数 据 库 """');
+  it('emits single-token bigram/prefix FTS5 terms without phrases and skips standalone punctuation', () => {
+    expect(buildFtsMatchQuery('数据库')).toBe('"数据" "据库"');
+    expect(buildFtsMatchQuery('库')).toBe('"库"*');
+    expect(buildFtsMatchQuery('  数据库   迁移  ')).toBe('"数据" "据库" "迁移"');
+    expect(buildFtsMatchQuery('SQLite数据库')).toBe('"SQLite" "数据" "据库"');
+    expect(buildFtsMatchQuery('product-sqlite.ts')).toBe('"product" "sqlite" "ts"');
+    expect(buildFtsMatchQuery('/v1/sessions')).toBe('"v1" "sessions"');
+    expect(buildFtsMatchQuery('数据库 - 迁移')).toBe('"数据" "据库" "迁移"');
+    expect(buildFtsMatchQuery('foo"bar')).toBe('"foo" "bar"');
+    expect(buildFtsMatchQuery('"数据库"')).toBe('"数据" "据库"');
     expect(buildFtsMatchQuery('   ')).toBe('');
     expect(buildFtsMatchQuery('--- / ...')).toBe('');
   });
@@ -323,8 +333,9 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(engine.searchSessions('数据库 迁移', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed', 'sess_exact_older']);
     expect(engine.searchSessions('数据库 - 迁移', 10)).toEqual([]);
 
-    // Mixed CJK+ASCII matches both adjacent and space-separated variants
-    expect(engine.searchSessions('SQLite数据库', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed', 'sess_exact_older']);
+    // Contiguous mixed CJK+ASCII verifies exact adjacency via fts-like; space-separated mixed terms stay on pure FTS
+    expect(engine.searchSessions('SQLite数据库', 10).map((h) => h.sessionId)).toEqual(['sess_exact_older']);
+    expect(engine.searchSessions('SQLite 数据库', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed', 'sess_exact_older']);
 
     // File paths verify exact punctuation via FTS5 pre-filter + LIKE without full LIKE fallback
     expect(engine.searchSessions('product-sqlite.ts', 10).map((h) => h.sessionId)).toEqual(['sess_exact_older']);
@@ -337,17 +348,17 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
 
     // Pure emoji and unanchored symbol queries (e.g. 100%) route through LIKE fallback;
     // anchored symbol queries (e.g. snake_case) route through guaranteed-superset FTS5 pre-filter + LIKE
-    const ftsLikeSpy = vi.spyOn(internal.stSearchFtsLike, 'all');
+    likeSpy.mockRestore();
+    const spies = spySearchPaths(internal);
     expect(engine.searchSessions('🚀', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed']);
     expect(engine.searchSessions('100%', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed']);
-    expect(likeSpy).toHaveBeenCalledTimes(2);
-    expect(ftsLikeSpy).not.toHaveBeenCalled();
+    expect(spies.likeCalls()).toBe(2);
+    expect(spies.ftsLikeCalls()).toBe(0);
 
     expect(engine.searchSessions('snake_case', 10).map((h) => h.sessionId)).toEqual(['sess_exact_spaced_mixed']);
-    expect(ftsLikeSpy).toHaveBeenCalledTimes(1);
-    expect(likeSpy).toHaveBeenCalledTimes(2);
-    ftsLikeSpy.mockRestore();
-    likeSpy.mockRestore();
+    expect(spies.ftsLikeCalls()).toBe(1);
+    expect(spies.likeCalls()).toBe(2);
+    spies.restore();
   });
 
   it('classifies search plans across plain text, anchored symbol queries, unanchored/pure symbols, and disabled FTS', () => {
@@ -388,7 +399,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     });
     expect(buildSessionSearchPlan('100%完成', true)).toEqual({
       mode: 'fts-like',
-      ftsQuery: '"完 成"',
+      ftsQuery: '"完成"',
       likePattern: '%100\\%完成%',
     });
     expect(buildSessionSearchPlan('🚀 deploy_prod', true)).toEqual({
@@ -494,15 +505,13 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     const expectedPage1 = directLike('workspace_path', 2, 2);
     const expectedPage2 = directLike('workspace_path', 2, 4);
 
-    const likeSpy = vi.spyOn(internal.stSearchLike, 'all');
-    const ftsLikeSpy = vi.spyOn(internal.stSearchFtsLike, 'all');
+    const spies = spySearchPaths(internal);
 
     for (const q of prefilterQueries) {
-      likeSpy.mockClear();
-      ftsLikeSpy.mockClear();
+      spies.clear();
       const actual = engine.searchSessions(q, 20, 0);
-      expect(ftsLikeSpy).toHaveBeenCalledTimes(1);
-      expect(likeSpy).not.toHaveBeenCalled();
+      expect(spies.ftsLikeCalls()).toBe(1);
+      expect(spies.likeCalls()).toBe(0);
       expect(actual).toEqual(expectedByQuery.get(q));
     }
 
@@ -534,11 +543,10 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
 
     // Unanchored symbol / pure symbol / pure emoji queries fall back to stSearchLike and match embedded tokens in historical entries
     for (const q of likeOnlyQueries) {
-      likeSpy.mockClear();
-      ftsLikeSpy.mockClear();
+      spies.clear();
       const actual = engine.searchSessions(q, 20, 0);
-      expect(ftsLikeSpy).not.toHaveBeenCalled();
-      expect(likeSpy).toHaveBeenCalledTimes(1);
+      expect(spies.ftsLikeCalls()).toBe(0);
+      expect(spies.likeCalls()).toBe(1);
       expect(actual).toEqual(expectedByQuery.get(q));
     }
     expect(engine.searchSessions('100%', 20, 0).map((h) => [h.sessionId, h.entryId])).toEqual([
@@ -551,32 +559,28 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     ]);
 
     // Falls back to stSearchLike when stSearchFtsLike throws
-    ftsLikeSpy.mockImplementationOnce(() => {
-      throw new Error('simulated fts error');
-    });
-    likeSpy.mockClear();
+    spies.clear();
+    spies.throwNextFtsLike(new Error('simulated fts error'));
     expect(engine.searchSessions('session_entries', 10).map((h) => h.sessionId)).toEqual([
       'sess_pinned_snake',
       'sess_entry_snake',
     ]);
-    expect(likeSpy).toHaveBeenCalledTimes(1);
+    expect(spies.likeCalls()).toBe(1);
 
     // Falls back to stSearchLike when ftsMode is 'none'
     const prevMode = internal.ftsMode;
     internal.ftsMode = 'none';
-    ftsLikeSpy.mockClear();
-    likeSpy.mockClear();
+    spies.clear();
     expect(engine.searchSessions('workspace_path', 10).map((h) => h.sessionId)).toEqual([
       'sess_pinned_snake',
       'sess_title_snake',
       'sess_entry_snake',
     ]);
-    expect(ftsLikeSpy).not.toHaveBeenCalled();
-    expect(likeSpy).toHaveBeenCalledTimes(1);
+    expect(spies.ftsLikeCalls()).toBe(0);
+    expect(spies.likeCalls()).toBe(1);
     internal.ftsMode = prevMode;
 
-    ftsLikeSpy.mockRestore();
-    likeSpy.mockRestore();
+    spies.restore();
   });
 
   it('routes punctuation through LIKE verification, ranks newest FTS entries over title/older hits, and folds Unicode case across Chinese, emoji, and long tool outputs', async () => {
@@ -689,8 +693,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     engine.flushSync();
 
     const internal = engine as unknown as InternalSqlite;
-    const likeSpy = vi.spyOn(internal.stSearchLike, 'all');
-    const ftsLikeSpy = vi.spyOn(internal.stSearchFtsLike, 'all');
+    const spies = spySearchPaths(internal);
 
     // 1. Punctuation queries: C++ excludes Option C vs Option B; != matches literal; node:sqlite uses fts-like
     expect(engine.searchSessions('C++', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
@@ -699,20 +702,18 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(engine.searchSessions('!=', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
       ['sess_cpp', 'e_cpp_1'],
     ]);
-    expect(likeSpy).toHaveBeenCalledTimes(2);
-    expect(ftsLikeSpy).not.toHaveBeenCalled();
+    expect(spies.likeCalls()).toBe(2);
+    expect(spies.ftsLikeCalls()).toBe(0);
 
-    likeSpy.mockClear();
-    ftsLikeSpy.mockClear();
+    spies.clear();
     expect(engine.searchSessions('node:sqlite', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
       ['sess_unicode_cafe', 'u1'],
     ]);
-    expect(ftsLikeSpy).toHaveBeenCalledTimes(1);
-    expect(likeSpy).not.toHaveBeenCalled();
+    expect(spies.ftsLikeCalls()).toBe(1);
+    expect(spies.likeCalls()).toBe(0);
 
     // 2. FTS newest-entry ranking over __title__ and older entries, plus title-only fallback
-    likeSpy.mockClear();
-    ftsLikeSpy.mockClear();
+    spies.clear();
     const pgHits = engine.searchSessions('PostgreSQL', 10);
     expect(pgHits.map((h) => [h.sessionId, h.entryId])).toEqual([
       ['sess_pg_multi', 'm2'],
@@ -720,8 +721,8 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     ]);
     expect(pgHits[0]?.snippet).toContain('Newest PostgreSQL vacuum tuning completed');
     expect(pgHits[1]?.snippet).toBe('PostgreSQL Title Only');
-    expect(likeSpy).not.toHaveBeenCalled();
-    expect(ftsLikeSpy).not.toHaveBeenCalled();
+    expect(spies.likeCalls()).toBe(0);
+    expect(spies.ftsLikeCalls()).toBe(0);
 
     // 3. Unicode case folding in fts-like, fts, and like modes + NULL/non-string UDF safety
     const udfCheck = internal.db
@@ -741,8 +742,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     ]);
 
     // NFC/NFD combining-mark equivalence stays on pure FTS5 without falling back to LIKE
-    likeSpy.mockClear();
-    ftsLikeSpy.mockClear();
+    spies.clear();
     expect(engine.searchSessions('cafe\u0301', 10).map((h) => h.sessionId)).toEqual([
       'sess_long_cjk_emoji',
       'sess_unicode_cafe',
@@ -757,8 +757,8 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(engine.searchSessions('re\u0301sume\u0301', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
       ['sess_nfd_resume', 'nfd1'],
     ]);
-    expect(likeSpy).not.toHaveBeenCalled();
-    expect(ftsLikeSpy).not.toHaveBeenCalled();
+    expect(spies.likeCalls()).toBe(0);
+    expect(spies.ftsLikeCalls()).toBe(0);
 
     const prevMode = internal.ftsMode;
     internal.ftsMode = 'none';
@@ -781,7 +781,6 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     expect(unicodeHyphenHits.map((h) => [h.sessionId, h.entryId])).toEqual([['sess_long_cjk_emoji', 't_long']]);
     expect(unicodeHyphenHits[0]?.snippet).toContain('café-menu');
 
-    ftsLikeSpy.mockRestore();
-    likeSpy.mockRestore();
+    spies.restore();
   });
 });

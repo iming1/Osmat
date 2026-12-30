@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ModelGenerationParams, WireStreamFn } from '@osmat/protocol';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ProductSqliteEngine } from '../src/product-sqlite.js';
-import { tryLoadNodeSqlite, type SqliteDatabaseLike } from '../src/product-sqlite-schema.js';
+import { initProductSqliteSchema, tryLoadNodeSqlite, type SqliteDatabaseLike } from '../src/product-sqlite-schema.js';
 
 describe('Server per-session permissionPolicy & compare generationParams', () => {
   const dirs: string[] = [];
@@ -34,6 +34,27 @@ describe('Server per-session permissionPolicy & compare generationParams', () =>
     dirs.push(dir);
     return dir;
   }
+
+  it('repairs a v14 personas database without losing its sessions or assistant', () => {
+    const sqlite = tryLoadNodeSqlite();
+    if (!sqlite) return;
+    const db = new sqlite.DatabaseSync(':memory:');
+    try {
+      initProductSqliteSchema(db);
+      db.exec(`ALTER TABLE sessions DROP COLUMN permission_policy;
+        ALTER TABLE sessions ADD COLUMN assistant_id TEXT;
+        ALTER TABLE sessions ADD COLUMN assistant_instruction TEXT;
+        INSERT INTO sessions (session_id, title, created_at, updated_at, assistant_id, assistant_instruction)
+          VALUES ('existing', 'kept', '2026-12-29', '2026-12-29', 'editor', 'proofread');`);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
+      initProductSqliteSchema(db);
+      initProductSqliteSchema(db);
+      expect(db.prepare('SELECT title, assistant_id, assistant_instruction, permission_policy FROM sessions').get())
+        .toEqual({ title: 'kept', assistant_id: 'editor', assistant_instruction: 'proofread', permission_policy: null });
+    } finally {
+      db.close();
+    }
+  });
 
   it('migrates legacy v13 sessions missing permission_policy and persists/clears permissionPolicy across restarts', async () => {
     const dataDir = makeTempDir('osmat-perm-data-');

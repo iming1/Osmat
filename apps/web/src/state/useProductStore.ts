@@ -25,11 +25,9 @@ import { useSessionSearchJump } from './useSessionSearchJump';
 import { getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey } from './productAndroidBridge';
 import { resetActiveConnectionInfo } from './productBootstrapConn';
 import {
-  DEFAULT_BUILTIN_AGENTS, DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS,
-  fetchProductBootstrap, getActiveConnectionInfo,
-  getStoredGatewayBaseUrl, readCachedProductBootstrap, resolveHubApiUrl,
-  rollbackProductCheckpoint, sortSessionsList,
-  updateProductSession, updateProductSettings,
+  DEFAULT_BUILTIN_AGENTS, DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS, fetchProductBootstrap,
+  getActiveConnectionInfo, getStoredGatewayBaseUrl, readCachedProductBootstrap, resolveHubApiUrl,
+  rollbackProductCheckpoint, sortSessionsList, updateProductSession, updateProductSettings,
 } from './productApiClient';
 import { useCompiledPromptSync } from './useCompiledPromptSync';
 import { fetchActiveProductRuns, getStandaloneMemoryStore, getStandaloneSkillsRegistry } from './productSseClient';
@@ -47,9 +45,9 @@ import {
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
 import { prepareLocalQueuedEdit } from '../lib/composerQueueEdit';
 import {
-  mergeBootstrapSessionsPreservingEntries,
-  registerWakeFreshnessListeners, resolveActiveQueuedPrompt, resolveBootstrapLocalSession, resolveInitialProductBootDefaults,
-  useDesktopLocalHubWakeup, useProductLayoutState, useProductStoreAux, useProductToasts,
+  mergeBootstrapSessionsPreservingEntries, registerWakeFreshnessListeners, resolveActiveQueuedPrompt,
+  resolveBootstrapLocalSession, resolveInitialProductBootDefaults, useDesktopLocalHubWakeup,
+  useProductLayoutState, useProductStoreAux, useProductToasts,
 } from './useProductStoreAux';
 import { handoffActiveRunsSnapshot, pollActiveRunsApprovals, useBackgroundApprovalRefresh, useNativeApprovalState } from './nativeApprovalStore';
 import { applyConfirmedSessionPatch, createSessionPatchSequence, shouldReloadActiveSessionAfterBootstrap, type SessionPatchSequence } from './sessionPatchMerge';
@@ -622,11 +620,14 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     deletedSessionIdsRef, sendPromptRef, commandsRef, suggestedReplies: options?.suggestedReplies,
   });
 
-  const { resetCompareRun, ...compareActions } = useCompareRunActions({
+  const { resetCompareRun, reconcileCompareModels, ...compareActions } = useCompareRunActions({
     connectionMode, models, selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams, setDraftGenerationParams,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
     activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef, runEpochRef, deletedSessionIdsRef, commandsRef,
   });
+  useEffect(() => {
+    if (models.length > 0) reconcileCompareModels(models);
+  }, [models, reconcileCompareModels]);
 
   const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
     gatewayScopeSeqRef.current += 1;
