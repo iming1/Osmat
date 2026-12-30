@@ -70,6 +70,7 @@ export function OsmatContextSidebar({
     (store.connectionMode === 'platform-gateway' && (requested === 'prompts' || requested === 'devices')) ||
     (requested === 'steps' && remote);
   const tab = blocked ? 'review' : requested;
+  const docked = !isMobile && !isOverlay;
   const drawer = tab === 'sidechat' || tab === 'subagents';
   const sheet = isMobile && !drawer;
   const drawerOpen = drawer && store.rightSidebarOpen;
@@ -96,7 +97,7 @@ export function OsmatContextSidebar({
   }, [drawerOpen, tab]);
   const close = () => store.setRightSidebarOpen(false);
   const { dragBind } = useBottomSheetPhysics({
-    open: store.rightSidebarOpen && tab !== 'host' && sheet, enabled: sheet, panelRef: asideRef, onDismiss: close,
+    open: store.rightSidebarOpen && tab !== 'host' && !docked && !drawer, enabled: sheet, panelRef: asideRef, onDismiss: close,
   });
   const needsReview = store.rightSidebarOpen && tab === 'review';
   const remoteDiffCache = useRef<DiffAggregationMemoState | null>(null);
@@ -135,12 +136,12 @@ export function OsmatContextSidebar({
   const runner = agentHub?.activeRunner ?? agentHub?.runners.find(item => item.id === remote?.runnerId);
   const workspaceName = remote ? workspaceLeafLabel(remote.workspacePath, runner?.workspaceLabels)
     : workspace && workspace !== '.' ? workspace.split(/[/\\]/).filter(Boolean).pop() : store.activeSession?.workspaceLabel;
-  const docked = !isMobile && !isOverlay;
   const width = clampRightSidebarWidth(store.rightSidebarWidth ?? RIGHT_SIDEBAR_DEFAULT_WIDTH);
   return (
     <>
       {!docked && <div className="remote-drawer-backdrop open" aria-hidden="true" onClick={close} />}
       <aside ref={asideRef} id="osmat-context-sidebar" tabIndex={-1} aria-labelledby="context-tool-title"
+        role={docked ? undefined : 'dialog'} aria-modal={isMobile ? true : undefined}
         className={`osmat-context-sidebar${sheet ? ' is-mobile-sheet' : isMobile ? ' is-chat-drawer' : ''}`} style={docked ? { width } : undefined}>
         {docked && store.setRightSidebarWidth && <SidebarResizer side="right" width={width} onResize={store.setRightSidebarWidth} />}
         {sheet && <div className="ctx-sheet-handle-bar" {...dragBind}><span className="ht-sheet-handle" aria-hidden="true" /></div>}

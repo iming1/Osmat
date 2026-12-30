@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { canAutoFocusInput, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { splitThinkingContent } from '../lib/agenthubRemoteFold';
 import { makeClientCmdId } from '../lib/agenthubRemoteClient';
 import { fetchProductJson, resolveHubApiUrl } from '../state/productApiClient';
@@ -8,7 +9,6 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import { IconArrowUp, IconStop, IconTrash } from './Icons';
 import { MarkdownView } from './MarkdownView';
-import { canAutoFocusInput, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import '../styles/sidechat.css';
 
 type Message = { role: 'user' | 'assistant'; content: string };
@@ -108,13 +108,12 @@ export function Sidechat({ host, store, remote, isEn, isMobile = false }: {
         <form onSubmit={event => { event.preventDefault(); void send(); }}>
           <textarea ref={textareaRef} rows={2} maxLength={4000} value={draft} readOnly={Boolean(pending)}
             aria-label={isEn ? 'Side question' : '侧聊问题'} placeholder={isEn ? 'Ask here…' : '输入问题…'}
-            onCompositionStart={imeGuard.onCompositionStart}
-            onCompositionEnd={imeGuard.onCompositionEnd}
-            onBlur={imeGuard.onBlur}
+            {...imeGuard.inputProps}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (imeGuard.isComposingKeyEvent(event)) return;
-              if (isMobile && !(event.ctrlKey || event.metaKey)) return;
+              const modKey = event.ctrlKey || event.metaKey;
+              if ((isMobile || !canAutoFocusInput()) && !modKey) return;
               if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
                 if (event.repeat) return;
