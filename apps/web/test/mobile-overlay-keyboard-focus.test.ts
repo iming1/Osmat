@@ -62,6 +62,16 @@ vi.mock('react', async (importOriginal) => {
       const cleanup = fn();
       h.effects[idx] = { fn, deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined };
     },
+    useLayoutEffect(fn: () => void | (() => void), deps?: unknown[]) {
+      const h = harnessBox.current;
+      if (!h) return actual.useLayoutEffect(fn, deps);
+      const idx = h.effIdx++;
+      const prev = h.effects[idx];
+      if (prev && deps && prev.deps && depsEqual(prev.deps, deps)) return;
+      prev?.cleanup?.();
+      const cleanup = fn();
+      h.effects[idx] = { fn, deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined };
+    },
   };
 });
 
@@ -505,7 +515,7 @@ describe('Visual viewport CSS rules for mobile context sheet and Sidechat', () =
 
     const drawer = ctxCss.match(/\.osmat-context-sidebar\.is-chat-drawer\s*\{([^}]*)\}/)?.[1] ?? '';
     expect(drawer).toContain('var(--vv-bottom-inset, 0px)');
-    expect(drawer).toContain('height: var(--vvh, 100dvh)');
+    expect(drawer).toContain('height: var(--vvh, calc(100dvh / var(--osmat-css-zoom, 1)))');
     expect(drawer).toContain('padding-top: var(--safe-top)');
     expect(drawer).not.toContain('!important');
   });

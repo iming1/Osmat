@@ -382,19 +382,24 @@ describe('Sidechat desktop autofocus and OsmatContextSidebar focus handoff/retur
       return tree;
     };
 
-    // Open sidebar -> layout effect captures triggerBtn before Sidechat autofocuses textarea
+    // Open sidebar -> captures triggerBtn and enters panel before Sidechat mounts into portal host
     renderSidebar(true);
-    flushEffects(sidebarHarness, 'layout');
+    flushEffects(sidebarHarness);
     expect(sidechatHost).toBe(hostNode as unknown as HTMLDivElement);
+    expect(doc.activeElement).toBe(asideNode);
+    expect(asideNode.focusCalls).toBe(1);
+
+    // Sidechat mounts into host and autofocuses textarea on desktop
     renderSidechat();
     flushEffects(sidechatHarness);
     expect(doc.activeElement).toBe(textareaNode);
     expect(textareaNode.focusCalls).toBe(1);
 
-    // Flushing sidebar passive effect while focus is already inside textarea must not call aside.focus()
-    flushEffects(sidebarHarness, 'effect');
+    // Re-running sidebar passive focus effect while focus is already inside textarea must not steal focus back
+    const lastSidebarEffect = sidebarHarness.effects[sidebarHarness.effects.length - 1];
+    lastSidebarEffect?.cb();
     expect(doc.activeElement).toBe(textareaNode);
-    expect(asideNode.focusCalls).toBe(0);
+    expect(asideNode.focusCalls).toBe(1);
 
     // Close sidebar while focus is in textarea -> simulates DOM unmount and restores trigger focus
     renderSidebar(false);
@@ -405,7 +410,7 @@ describe('Sidechat desktop autofocus and OsmatContextSidebar focus handoff/retur
     expect(doc.activeElement).toBe(triggerBtn);
   });
 
-  it('keeps focus on aside on mobile when canAutoFocusInput() is false and does not steal external focus on close', () => {
+  it('keeps focus on dialog container on mobile when canAutoFocusInput() is false and does not steal external focus on close', () => {
     stubViewportMedia(true);
     const doc = installFakeDocument();
     vi.stubGlobal('HTMLButtonElement', FakeButton);
@@ -418,12 +423,12 @@ describe('Sidechat desktop autofocus and OsmatContextSidebar focus handoff/retur
 
     const triggerBtn = new FakeButton({ class: 'session-sidechat-btn' });
     const outsideBtn = new FakeButton({ class: 'outside-control' });
-    const asideNode = new FakePanelNode('aside', { id: 'osmat-context-sidebar' });
+    const panelNode = new FakePanelNode('div', { id: 'osmat-context-sidebar' });
     const hostNode = new FakeNode('div', { class: 'sidechat' });
     const textareaNode = new FakeNode('textarea');
     hostNode.append(textareaNode);
-    asideNode.append(hostNode);
-    doc.body.append(triggerBtn, outsideBtn, asideNode);
+    panelNode.append(hostNode);
+    doc.body.append(triggerBtn, outsideBtn, panelNode);
     triggerBtn.focus();
 
     const sidebarHarness = createHarness('en');
@@ -440,8 +445,8 @@ describe('Sidechat desktop autofocus and OsmatContextSidebar focus handoff/retur
           setSidechatHost: (el) => { sidechatHost = el; },
         }),
       );
-      const asideEl = findElement(tree, (el) => el.type === 'aside' && el.props.id === 'osmat-context-sidebar');
-      if (asideEl) attachRef(asideEl, asideNode);
+      const panelEl = findElement(tree, (el) => el.type === 'div' && el.props.id === 'osmat-context-sidebar');
+      if (panelEl) attachRef(panelEl, panelNode);
       const hostEl = findElement(tree, (el) => el.type === 'div' && el.props.className === 'sidechat');
       if (hostEl) attachRef(hostEl, hostNode);
       return tree;
@@ -449,7 +454,7 @@ describe('Sidechat desktop autofocus and OsmatContextSidebar focus handoff/retur
 
     renderSidebar(true);
     flushEffects(sidebarHarness);
-    expect(doc.activeElement).toBe(asideNode);
+    expect(doc.activeElement).toBe(panelNode);
 
     const sidechatTree = renderWithHarness(sidechatHarness, () =>
       Sidechat({ host: sidechatHost, store, isEn: true, isMobile: true }),
@@ -458,9 +463,9 @@ describe('Sidechat desktop autofocus and OsmatContextSidebar focus handoff/retur
     if (textareaEl) attachRef(textareaEl, textareaNode);
     flushEffects(sidechatHarness);
 
-    // Mobile must NOT autofocus textarea (avoids popping soft keyboard); focus remains on aside
+    // Mobile must NOT autofocus textarea (avoids popping soft keyboard); focus remains on dialog panel
     expect(textareaNode.focusCalls).toBe(0);
-    expect(doc.activeElement).toBe(asideNode);
+    expect(doc.activeElement).toBe(panelNode);
 
     // Move focus outside the sidebar before closing -> closing must not steal focus back to trigger
     outsideBtn.focus();
@@ -468,7 +473,7 @@ describe('Sidechat desktop autofocus and OsmatContextSidebar focus handoff/retur
 
     renderSidebar(false);
     flushEffects(sidebarHarness);
-    asideNode.isConnected = false;
+    panelNode.isConnected = false;
     while (rafQueue.length) rafQueue.shift()!();
     expect(doc.activeElement).toBe(outsideBtn);
   });
