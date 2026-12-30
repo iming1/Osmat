@@ -76,12 +76,12 @@ export function normalizeReadableText(markdown: string): string {
   if (!markdown) return '';
   let fence = '';
   let text = markdown.split(/\r\n?|\n/).filter((line) => {
-    const trimmed = line.trim();
-    const marker = /^(`{3,}|~{3,})/.exec(trimmed)?.[0];
+    const match = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+    if (!match) return !fence;
+    const marker = match[1]!;
     if (!fence) {
-      if (!marker) return true;
       fence = marker;
-    } else if (marker === trimmed && marker.startsWith(fence)) {
+    } else if (marker.startsWith(fence) && /^[ \t]*$/.test(line.slice(match[0].length))) {
       fence = '';
     }
     return false;

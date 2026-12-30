@@ -218,6 +218,14 @@ describe('speechPlayback utility', () => {
     expect(normalizeReadableText(['Intro', fence, 'hidden'].join('\n'))).toBe('Intro');
   });
 
+  it.each(['\u3000', '\u00a0'])('does not treat %j as Markdown fence padding', (space) => {
+    for (const fence of ['```', '~~~~']) {
+      expect(normalizeReadableText(`Intro\n${space}${fence}literal\nConclusion`)).toContain('Conclusion');
+      const block = ['Intro', fence, `${fence}${space}`, 'hidden', ` \t${fence}\t`, 'Conclusion'];
+      expect(normalizeReadableText(block.join('\n'))).toBe('Intro\nConclusion');
+    }
+  });
+
   it('toggles playback, resolves BCP-47 language from locale, and replaces an active utterance', () => {
     const { speak, cancel, utterances } = installSpeechHost({ languages: ['fr-FR', 'en-GB', 'zh-Hant-TW'] });
     const listener = vi.fn();
