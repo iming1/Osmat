@@ -103,9 +103,9 @@ export function getSessionRunUsage(sessionId: string | undefined): SessionRunUsa
   if (!sessionId) return undefined;
   const totalUsage = lastUsageBySession.get(sessionId);
   if (!totalUsage) {
+    // Model changes invalidate the previous run's context, but not spend already incurred.
     lastTurnUsageBySession.delete(sessionId);
     lastRunCostUsdBySession.delete(sessionId);
-    sessionCumulativeUsageBySession.delete(sessionId);
     return undefined;
   }
   const lastTurnUsage = lastTurnUsageBySession.get(sessionId);
@@ -125,8 +125,7 @@ export function getLocalUsageAggregate(): LocalUsageAggregate {
   let hasUnpricedRuns = false;
   let totalCostUsd = 0;
 
-  for (const [sessionId, usage] of sessionCumulativeUsageBySession) {
-    if (!lastUsageBySession.has(sessionId)) continue;
+  for (const usage of sessionCumulativeUsageBySession.values()) {
     sessionCount += 1;
     inputTokens += usage.inputTokens;
     outputTokens += usage.outputTokens;

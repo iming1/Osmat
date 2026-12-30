@@ -44,7 +44,7 @@ import {
   readLocalPermissionPolicy, rememberLocalMode, rememberLocalModel, rememberLocalPermissionPolicy, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
   createModelEffortMemory, resolveRestoredSessionModelAndEffort,
 } from './composerPreferences';
-import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
+import { lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
 import { estimateBase64DecodedBytes } from '../lib/composerSubmitPreflight';
 import {
   mergeBootstrapSessionsPreservingEntries,
@@ -508,7 +508,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
       settingsRef.current.activeModelProfileId, catalogSourceBaseUrlRef.current]);
     const effort = effortForModel(scope, prevModelId, prevEffort, modelId, curModels.find(model => model.id === modelId)?.supportedEfforts);
     if (modelId !== prevModelId && activeSessionIdRef.current) {
-      clearSessionRunUsage(activeSessionIdRef.current);
+      lastUsageBySession.delete(activeSessionIdRef.current);
     }
     Object.assign(composerRef.current, { modelId, effort });
     rememberLocalModel(agentId, modelId, effort);
