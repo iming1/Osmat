@@ -147,6 +147,16 @@ dialog.v2-dialog:where(.shortcuts-dialog) { width: min(620px, calc(100vw / var(-
   border-radius: 12px; background: var(--cds-surface-popover); box-shadow: var(--cds-shadow-popover);
   display: flex; flex-direction: column; gap: 2px; animation: osmat-fade-in 0.1s ease-out both;
 }
+.remote-sidebar > .session-menu-popover {
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  right: 12px; width: min(184px, 100% - 24px); min-width: 0; scroll-padding-block: 5px;
+}
+.remote-sidebar > .session-menu-popover .session-menu-item {
+  flex: none; min-height: 36px; font-size: 0.8125rem; line-height: 1.45; overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .remote-sidebar > .session-menu-popover .session-menu-item { min-height: 40px; }
+}
 .session-menu-popover.is-header-export {
   right: 0; top: calc(100% + 6px); min-width: 184px;
 }
@@ -447,7 +457,18 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
   .cmdk-item .pill { border: 0; background: transparent; color: var(--remote-secondary); font-size: 12px; }
   .cmdk-item:active { background: var(--remote-hover); }
   dialog.v2-dialog.cmdk-dialog { height: min(610px, calc(var(--vvh, 100dvh) - var(--safe-top) - 40px)); }
+}
+@media (width < 540px) {
   body:has(.remote-sidebar.drawer-open) > .product-toast-viewport { top: auto; bottom: calc(72px + var(--safe-bottom)); }
+  body:has(.remote-sidebar.drawer-open :is(.session-menu-popover, .ah-sb-batch-bar)) > .product-toast-viewport {
+    inset: calc(6px + var(--safe-top)) auto auto calc(8px + var(--safe-left));
+    max-width: calc(min(75vw, 18.25rem) - 72px);
+  }
+}
+@media (min-width: 540px) {
+  body:has(.remote-sidebar.drawer-open) > .product-toast-viewport {
+    left: auto; right: calc(12px + var(--safe-right)); max-width: min(360px, 100vw - 18.25rem - 24px);
+  }
 }
 .cmdk-item-with-snippet { align-items: flex-start; padding: 8px 10px; }
 .cmdk-item-with-snippet svg { margin-top: 2px; flex-shrink: 0; }

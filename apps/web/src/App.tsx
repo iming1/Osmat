@@ -6,7 +6,7 @@ import { DynamicBackdrop } from './components/DynamicBackdrop';
 import { bindExternalLinks, localPageUrl } from './utils/externalLinks';
 import { resolveHubApiUrl } from './state/productApiClient';
 import { LazyStageSlot } from './components/LazyStageSlot';
-import { Sidechat } from './components/Sidechat';
+import { Sidechat, supportsSidechat } from './components/Sidechat';
 import { OsmatRemoteComposer } from './components/OsmatRemoteComposer';
 import { OsmatRemoteHeader } from './components/OsmatRemoteHeader';
 import { OsmatRemoteSidebar } from './components/OsmatRemoteSidebar';
@@ -386,7 +386,7 @@ export function App() {
   useDesktopNotificationDeepLink({
     enabled: inTauriHost,
     bootstrapped: store.bootstrapped === true,
-    activeLocalSessionId: store.activeSessionId,
+    localNavigationSeq: store.localNavigationSeq ?? 0,
     activeRemoteTarget: agentHub.activeTarget,
     agentHubConfigured: agentHub.configured,
     agentHubFromCache: agentHub.fromCache,
@@ -485,7 +485,7 @@ export function App() {
     store.addQuote(label, text);
     switchPrimaryStage('local', { clearRemote: true });
   }, [store, switchPrimaryStage]);
-
+  const openPromptLibrary = useCallback(() => storeRef.current.openContextSidebar('snippets'), []);
   const chatVisible = effectivePrimaryStage === 'local' && !store.settingsOpen && !store.commandPaletteOpen &&
     !store.checkpointsModalOpen && !shortcutsModalOpen && !remoteDesktop.activeDesktopTarget && !remoteDesktop.detailTarget &&
     !(isMobile && store.drawerOpen) && !(store.rightSidebarOpen && !rightDocked);
@@ -596,7 +596,7 @@ export function App() {
                       key={`${agentHub.activeSession.runnerId}:${agentHub.activeSession.hubSessionId}`}
                       stageVisible={showRemoteSession && !store.settingsOpen}
                       agentHub={agentHub} session={agentHub.activeSession}
-                      onOpenDesktop={remoteDesktop.openRemoteDesktop}
+                      onOpenDesktop={remoteDesktop.openRemoteDesktop} onOpenLibrary={openPromptLibrary}
                       isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onScroll={handleChatScroll}
                       findInChatOpen={store.findInChatOpen} findInChatQuery={store.findInChatQuery}
                       onFindInChatOpenChange={store.setFindInChatOpen} onFindInChatQueryChange={store.setFindInChatQuery}
@@ -681,7 +681,7 @@ export function App() {
               </div>
             </div>
 
-            {hasActiveChat && <Sidechat host={sidechatHost} store={store} remote={agentHub} isEn={prefs.locale === 'en'}
+            {hasActiveChat && supportsSidechat(store.connectionMode) && <Sidechat host={sidechatHost} store={store} remote={agentHub} isEn={prefs.locale === 'en'}
               key={JSON.stringify([activeKey, store.connectionMode, store.gatewayBaseUrl, store.settings?.agentHubAuthFingerprint, agentHub.endpointKey, agentHub.draftScope?.account])} />}
             {store.rightSidebarOpen ? (
               <LazyStageSlot scope="context-sidebar" locale={prefs.locale} loadingLabel={msg.lazyLoadingSidebar} fallbackVariant="sidebar" onDismiss={() => store.setRightSidebarOpen(false)}>

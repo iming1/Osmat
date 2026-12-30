@@ -35,7 +35,11 @@ import {
 import { clearScrollPositions, readMessageAnchor, readScrollPosition } from '../utils/experienceContinuity';
 import {
   BUILTIN_CHANNELS_FALLBACK,
+  canProbeDovet,
+  canRunDovetAction,
+  createBlockedDovetProbeResult,
   createDovetClientMessageId,
+  createEmptyFailedUploadBatchResult,
   deleteMapKey,
   deleteSetItem,
   fileIntentFingerprint,
@@ -487,6 +491,7 @@ export function useDovetPluginStore(params: {
   }, [connectionMode]);
 
   const loadOlderMessages = useCallback(async (roomOverride?: string) => {
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current)) return;
     const room = roomOverride ?? activeRoomRef.current;
     const oldestId = pagesRef.current.get(room)?.items[0]?.id;
     if (oldestId === undefined || loadingOlderRoomsRef.current.has(room)) return;
@@ -540,18 +545,21 @@ export function useDovetPluginStore(params: {
     }
   }, [abortPendingConfigLoad, applyConfig]);
 
-  const probeConnection = useCallback(
-    (
-      draft?: DovetProbeDraft,
-      options?: DovetRequestOptions,
-    ) => probeDovetPlugin(draft, options),
-    [],
-  );
+  const probeConnection = useCallback(async (
+    draft?: DovetProbeDraft,
+    options?: DovetRequestOptions,
+  ): Promise<DovetProbeResult> => {
+    if (!canProbeDovet(configRef.current.enabled, connectionModeRef.current, draft)) {
+      return createBlockedDovetProbeResult(connectionModeRef.current, draft);
+    }
+    return probeDovetPlugin(draft, options);
+  }, []);
 
   const sendText = useCallback(async (
     text: string,
     opts?: { room?: string; summary?: string; sessionId?: string; clientMessageId?: string },
   ): Promise<boolean> => {
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current)) return false;
     const room = opts?.room ?? activeRoomRef.current;
     let clientMessageId = opts?.clientMessageId?.trim();
     if (!clientMessageId) {
@@ -591,6 +599,7 @@ export function useDovetPluginStore(params: {
     path: string,
     opts?: { workspacePath?: string; room?: string; summary?: string; clientMessageId?: string },
   ): Promise<boolean> => {
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current)) return false;
     const room = opts?.room ?? configRef.current.defaultRoom ?? 'osmat';
     const intentKey = `${room}\0${opts?.workspacePath ?? ''}\0${path}`;
     const clientMessageId = opts?.clientMessageId?.trim() || deliverIntentKeysRef.current.get(intentKey) || createDovetClientMessageId();
@@ -622,8 +631,8 @@ export function useDovetPluginStore(params: {
     files: File[],
     opts?: { room?: string; summary?: string; allowSidecar?: boolean },
   ): Promise<DovetUploadBatchResult> => {
-    if (files.length === 0) {
-      return { ok: false, deliveredCount: 0, failedCount: 0, totalCount: 0, succeeded: [], failed: [] };
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current) || files.length === 0) {
+      return createEmptyFailedUploadBatchResult();
     }
     const room = opts?.room ?? activeRoomRef.current;
     setFileSendingCount((c) => c + 1);
@@ -679,6 +688,7 @@ export function useDovetPluginStore(params: {
     room: string;
     workspacePath?: string;
   }): Promise<DovetPullWorkspaceResult | null> => {
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current)) return null;
     const res = await pullDovetFileToWorkspaceRemote(p);
     if (revision !== serviceRevision.current) return null;
     if (!res.ok || !res.data) {
@@ -689,6 +699,7 @@ export function useDovetPluginStore(params: {
   }, [revision]);
 
   const createChannel = useCallback(async (room: string, input: DovetChannelUpsertInput): Promise<boolean> => {
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current)) return false;
     const res = await upsertDovetChannelRemote(room, input);
     if (revision !== serviceRevision.current) return false;
     if (!res.ok || !res.data?.channel) {
@@ -702,6 +713,7 @@ export function useDovetPluginStore(params: {
   }, [selectRoom, revision]);
 
   const deleteChannel = useCallback(async (room: string): Promise<boolean> => {
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current)) return false;
     const res = await removeDovetChannelRemote(room);
     if (revision !== serviceRevision.current) return false;
     if (!res.ok) {
@@ -717,6 +729,7 @@ export function useDovetPluginStore(params: {
   }, [clearRoomTracking, selectRoom, revision]);
 
   const revokeMessage = useCallback(async (id: number, room: string): Promise<boolean> => {
+    if (!canRunDovetAction(configRef.current.enabled, connectionModeRef.current)) return false;
     const res = await revokeDovetMessageRemote(id, room);
     if (revision !== serviceRevision.current) return false;
     if (!res.ok) {
