@@ -3,12 +3,12 @@
  * Extracted from `SidebarAgentHubPanel.tsx` to keep sidebar components focused and well below the 800-line gate.
  * Author: Tanner
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { SessionGroup } from '@osmat/protocol';
 import type { Conversation } from '../lib/conversationList';
-import { useMenuPopoverKeyboard } from '../utils/useAccessibleOverlay';
 import { IconFolder, IconTrash } from './Icons';
-import { BottomSheet, registerOverlayBackHandler } from './Primitives';
+import { BottomSheet } from './Primitives';
+import { useSidebarMenu } from './SidebarGroupSection';
 
 interface DeleteConfirmSnapshot {
   items?: readonly Conversation[];
@@ -49,40 +49,18 @@ function BatchMoveToGroupButton({
   onApplyBatchMoveToGroup,
 }: BatchMoveToGroupButtonProps) {
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
-  const moveWrapRef = useRef<HTMLDivElement>(null);
-  const moveTriggerRef = useRef<HTMLButtonElement>(null);
-  const movePopoverRef = useRef<HTMLDivElement>(null);
   const closeMoveMenu = useCallback(() => setMoveMenuOpen(false), []);
   const moveMenuAriaLabel = isEn ? 'Move selected sessions to folder' : '将选中会话移入分组';
-  const { closeAndRestoreFocus: closeMoveAndRestore, menuProps } = useMenuPopoverKeyboard({
-    open: moveMenuOpen,
-    menuRef: movePopoverRef,
-    triggerRef: moveTriggerRef,
-    onClose: closeMoveMenu,
-    ariaLabel: moveMenuAriaLabel,
-  });
-
-  useEffect(() => {
-    if (!moveMenuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!moveWrapRef.current?.contains(event.target as Node)) closeMoveMenu();
-    };
-    const unregister = registerOverlayBackHandler(closeMoveAndRestore);
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      unregister();
-      document.removeEventListener('pointerdown', onPointerDown);
-    };
-  }, [moveMenuOpen, closeMoveMenu, closeMoveAndRestore]);
+  const { triggerRef, renderMenu } = useSidebarMenu(moveMenuOpen, closeMoveMenu, moveMenuAriaLabel);
 
   useEffect(() => {
     if (selectedCount === 0 && moveMenuOpen) setMoveMenuOpen(false);
   }, [selectedCount, moveMenuOpen]);
 
   return (
-    <div ref={moveWrapRef} className="ah-sb-batch-move-wrap">
+    <>
       <button
-        ref={moveTriggerRef}
+        ref={triggerRef}
         type="button"
         className="ah-sb-batch-move"
         disabled={disabled}
@@ -93,12 +71,8 @@ function BatchMoveToGroupButton({
         <IconFolder size={12} />
         <span>{isEn ? 'Move' : '移入分组'}</span>
       </button>
-      {moveMenuOpen ? (
-        <div
-          ref={movePopoverRef}
-          className="session-menu-popover ah-sb-batch-move-menu"
-          {...menuProps}
-        >
+      {moveMenuOpen ? renderMenu(
+        <>
           {groups.map((group) => (
             <button
               key={group.id}
@@ -125,9 +99,9 @@ function BatchMoveToGroupButton({
           >
             <span className="session-menu-subitem-name">{isEn ? 'Ungrouped' : '未分组'}</span>
           </button>
-        </div>
+        </>
       ) : null}
-    </div>
+    </>
   );
 }
 
