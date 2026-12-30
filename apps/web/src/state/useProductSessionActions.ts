@@ -30,7 +30,7 @@ import {
 } from './productApiClient';
 import { runGuardedBranchFromEntry, runGuardedSessionFork, type ForkSessionOptions } from './productBranchSwitcher';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
-import { applyConfirmedSessionPatch } from './sessionPatchMerge';
+import { applyConfirmedSessionPatch, isServerTimestampNotOlder } from './sessionPatchMerge';
 import { abortActiveProductRun } from './productSseClient';
 import type { SendPromptOptions } from './productRunActions';
 import { clearSessionRunUsage, setStreamingDeltaSnapshot } from './ephemeralStores';
@@ -269,7 +269,13 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
         return false;
       }
       if (isLatestOp) {
-        setSessions((prev) => applyConfirmedSessionPatch(prev, id, updated));
+        // A bootstrap refresh can replace the optimistic group while this PATCH is in flight.
+        const groupId = flight.confirmedGroupId;
+        setSessions((prev) => prev.map((s) =>
+          s.sessionId === id && isServerTimestampNotOlder(s.updatedAt, updated.updatedAt)
+            ? applyGroup({ ...s, updatedAt: updated.updatedAt }, groupId)
+            : s,
+        ));
       }
       return true;
     };
