@@ -104,6 +104,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   const [windowLimit, setWindowLimit] = useState<number>(INITIAL_WINDOW_TURNS);
   const [expandClicks, setExpandClicks] = useState<number>(0);
   const [submission, setSubmission] = useState(0);
+  const stageRootRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stageInnerRef = useRef<HTMLDivElement | null>(null);
   const turnCacheRef = useRef<AgentHubTurnCache | null>(null);
@@ -155,6 +156,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   const waiting = isLiveWaitingExecutionState(session.executionState) || activePendingApprovals.length > 0 || activePendingQuestions.length > 0;
   const { composerDockRef, interventionsRef } = useRemoteInterventionFocusHandoff(session.runnerId, activePendingApprovals, activePendingQuestions);
   const getScrollHost = useCallback(() => scrollRef.current, []);
+  const getExternalDetailContainer = useCallback(() => stageRootRef.current, []);
   const activeTurnKey = session.currentTurnId || '';
   const remoteTurnStartedAtMs = useMemo(
     () => resolveAnchoredRemoteTurnStart(sessionScopeKey, activeTurnKey, isRemoteRunning, session.lastActivityAtMs, undefined, { isWaiting: waiting }),
@@ -172,6 +174,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
 
   const viewportStage = useOsmatChatViewportStage({
     getScrollHost,
+    getExternalDetailContainer,
     sessionScopeKey,
     hasItems: allTurns.length > 0,
     isLoading: loadingHistory && allTurns.length === 0,
@@ -539,7 +542,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   );
 
   return (
-    <div className="ah-stage-root">
+    <div ref={stageRootRef} className="ah-stage-root">
       {pageUrl && stageVisible !== false && <RemotePageDialog url={pageUrl} runnerId={session.runnerId}
         deviceName={runnerLabel} online={session.online && agentHub.browserOnline}
         onView={viewDesktop} onClose={() => setPageUrl('')} />}
