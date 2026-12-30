@@ -68,3 +68,10 @@
 .cmdk-hit-expand:hover { background: var(--remote-hover); color: var(--remote-ink); }
 .cmdk-hit-expand:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: 1px; }
 .cmdk-item-subhit { margin-left: 26px; padding-top: 6px; padding-bottom: 6px; }
+.timeline-find-notice {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  margin-top: 6px; padding: 7px 12px; border-radius: 10px;
+  border: 1px solid var(--cds-clay); background: var(--remote-surface); box-shadow: var(--cds-shadow-sm);
+  color: var(--remote-ink); font-size: 12.5px; font-weight: 400;
+}
+.timeline-find-notice-btn { min-height: 26px; padding: 0 9px; font-weight: 500; }

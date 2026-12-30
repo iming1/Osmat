@@ -51,6 +51,11 @@ export interface TimelineFindControllerProps {
   notifyStreamingFrame: () => void;
   onExpandHistoryForMatch: (targetStart: number) => void;
   onFindStateChange: (next: TimelineFindActiveState) => void;
+  hasMoreOlder?: boolean;
+  unloadedOlderCount?: number;
+  loadingOlderHistory?: boolean;
+  olderHistoryError?: string | null;
+  onLoadFullHistory?: () => Promise<boolean> | boolean | void;
   onClose: () => void;
   hiddenTargetNotice?: TimelineFindHiddenTargetNotice | null;
 }
@@ -73,6 +78,11 @@ export const TimelineFindController = memo(function TimelineFindController({
   notifyStreamingFrame,
   onExpandHistoryForMatch,
   onFindStateChange,
+  hasMoreOlder,
+  unloadedOlderCount,
+  loadingOlderHistory,
+  olderHistoryError,
+  onLoadFullHistory,
   onClose,
   hiddenTargetNotice = null,
 }: TimelineFindControllerProps) {
@@ -111,6 +121,11 @@ export const TimelineFindController = memo(function TimelineFindController({
     optionsKey,
     buildIndex,
     onExpandHistoryForMatch,
+    hasMoreOlder,
+    unloadedOlderCount,
+    loadingOlderHistory,
+    olderHistoryError,
+    onLoadFullHistory,
     onClose,
   });
 

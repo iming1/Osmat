@@ -163,6 +163,7 @@ class LoopbackControlServer(
         nowPlayingController = nowPlayingController, agentHubClient = agentHubClient,
         nativeAgentHubStream = nativeAgentHubStream, crossDeviceBridge = crossDeviceBridge,
         magpieClient = magpieClient, dovetClient = dovetClient,
+        onQuiesceRemotePcApprovals = { runRegistry.rejectPendingRemotePcApprovals() },
     )
 
     private val connectionPool = ThreadPoolExecutor(
@@ -193,6 +194,14 @@ class LoopbackControlServer(
             }
         },
     )
+
+    private val emergencyStopCallback: () -> Unit = {
+        runRegistry.abortAllActiveRuns("Emergency stop activated.")
+    }
+
+    init {
+        shizukuManager.registerEmergencyStopCallback(emergencyStopCallback)
+    }
 
     val boundPort: Int
         get() = socketLifecycle.boundPort
@@ -231,6 +240,7 @@ class LoopbackControlServer(
     }
 
     override fun close() {
+        shizukuManager.unregisterEmergencyStopCallback(emergencyStopCallback)
         agentRunner.dreams.close()
         runRegistry.close()
         crossDeviceBridge.close()
