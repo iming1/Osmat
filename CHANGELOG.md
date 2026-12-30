@@ -11,6 +11,7 @@
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
+- 修复本机 MCP 配置发现（`local-mcp-discovery.ts`）漏掉同源不同命名别名或不同 `timeoutMs` 变体及漏检顶层映射格式 `mcp.json` 冲突的问题：将 `timeoutMs` 纳入 stdio/http 指纹、将指纹去重收敛为仅跨来源生效以保留单配置内的不同命名服务，并让 `readExistingServerNames` 回退识别无 `mcpServers` 包裹的顶层服务映射（同时忽略非对象元数据键）。
 - 优化移动端对话体验、横屏悬浮窗适配、统一分组操作与本机 Claude Code CLI 探测：
   - **Android 横屏悬浮窗适配**（`OsmatWorkOverlayView.kt`、`WorkOverlayControls.kt`、`FloatingSessionWindow.kt`、`remote-timeline-composer.css`）：横屏展开窗口改为宽屏比例与紧贴安全区高度，顶栏按钮自动紧凑化；贴边收起把手在横屏按安全区缩放并避开左右挖孔与导航栏；监听 `DisplayManager.DisplayListener` 与 `ComponentCallbacks`，后台横竖屏切换时实时重算尺寸并同步 WebView 安全区。
   - **输入框底部遮罩防漏字**（`chatViewportAnchors.ts`、`useChatViewportStage.ts`、`timelineFindIndex.ts`、`remote-timeline-composer.css`）：保留消息滚至输入框顶部与圆角后方的无断层体验，将 `--composer-overlap` 严格截断在顶层卡片圆角安全切入量之内，避免多卡片停靠区产生超大负边距并同步会话内查找居中高度，彻底消除输入框下方底部间距/安全区露出聊天文字的问题。
