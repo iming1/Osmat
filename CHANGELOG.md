@@ -15,6 +15,7 @@
   - **补齐本机 Claude Code CLI 路径探测与未检出提示**（`vendor/agenthub/crates/runner/src/agent_binary.rs`、`claude_gateway/config_library.rs`、`ComposerRemoteTargetPicker.tsx`）：Windows 托管目录探测补齐 `%APPDATA%`（`Roaming`）、`Claude Nest` / `Claude Nest-3p`（含 MSIX）与 `claude-code-fixed/{a,b}` 槽位，用户级探测补齐 Anthropic 原生安装器 `~/.local/share/claude/versions/*` 与 Windows `%APPDATA%\npm` / `%LOCALAPPDATA%\Programs\claude-code`（Windows 上过滤无后缀 POSIX shim）；同时为 `claude_code` `binary_not_found` 补充安装 CLI 或在 Claude Desktop 打开一次 Code 标签页的明确引导。
 - 工作区 MCP 配置变更后，原有授权不再有效。跨主目录回归覆盖旧进程回收、单独重新授权及未授权目录重载不干扰已授权进程。
 - 修复 Dovet Web 端在实时流重连与远端删除频道/撤回消息后的状态漂移：断线重连收到 `connected(ws)` 时静默回补频道列表、`osmat` 与当前活跃房间（跳过首次挂载连接）；远端 `channelRemoved` 移除当前房间时同步清零 `osmat` 未读并静默刷新；输入框 Dovet 选择器与工作台弹窗（撤回确认、图片灯箱、删除频道确认）在目标消失、切房或 `serviceRevision` 变化时自动对账回退或关闭。
+- 统一 Antigravity Swarm 服务端与面板成员状态分类（`RUNNING`/`ACTIVE` 为执行中、`WAITING`/`IDLE`/`READY` 为待命中并计入 `activeCount`，`KILLED`/`ENDED` 为已结束，其余为已停止），为当前成员补充 `aria-current="true"`，补齐面板内嵌焦点环、粗指针 44px 触控热区、非活跃状态点对比度及刷新/切换失败的行内重试提示。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
