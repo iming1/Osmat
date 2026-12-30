@@ -91,7 +91,7 @@ import { AgentHubControlStrip } from '../src/components/AgentHubControlStrip';
 import { AgentHubMainStage, type AgentHubMainStageProps } from '../src/components/AgentHubMainStage';
 import { AgentHubTurnList } from '../src/components/AgentHubTurnList';
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
-import { evaluateQueuedRetryGuard } from '../src/lib/composerSubmitPreflight';
+import { evaluateQueuedRetryGuard } from '../src/lib/remoteQueuedRetryGuard';
 import type { OptimisticRemoteAttachment } from '../src/state/agentHubFsm';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { useRemotePromptQueue, type RemoteQueueEntry } from '../src/state/useRemotePromptQueue';
