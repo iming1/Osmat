@@ -28,6 +28,7 @@ import {
   createAnthropicToolIdNormalizer,
   extractHttpErrorDetail,
   hasUnsignedAnthropicToolContinuation,
+  hasVersionedEndpointBase,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
   isOpenAiCompatEndpointBase,
@@ -89,23 +90,22 @@ function nowMs(): number {
 
 export function resolveWireEndpointUrl(endpointBase: string, protocol: WireProtocol, modelId = ''): string {
   const trimmed = normalizeWireEndpointBase(endpointBase, DEFAULT_ENDPOINT_BASE);
+  if (protocol === 'gemini-generate-content') {
+    return resolveGeminiStreamUrl(trimmed, modelId);
+  }
   if (protocol === 'openai-completions' && /[^/]\/openai$/i.test(trimmed)) {
     return `${trimmed}/chat/completions`;
   }
-  const base =
-    trimmed
-      .replace(/\/v1beta$/i, '')
-      .replace(/\/v1$/i, '')
-      .replace(/\/+$/, '') || DEFAULT_ENDPOINT_BASE;
+  const versionedBase = hasVersionedEndpointBase(trimmed)
+    ? trimmed
+    : `${trimmed.replace(/\/v1beta$/i, '').replace(/\/+$/, '') || DEFAULT_ENDPOINT_BASE}/v1`;
   switch (protocol) {
     case 'anthropic-messages':
-      return `${base}/v1/messages`;
+      return `${versionedBase}/messages`;
     case 'openai-responses':
-      return `${base}/v1/responses`;
+      return `${versionedBase}/responses`;
     case 'openai-completions':
-      return `${base}/v1/chat/completions`;
-    case 'gemini-generate-content':
-      return resolveGeminiStreamUrl(trimmed, modelId);
+      return `${versionedBase}/chat/completions`;
   }
 }
 
