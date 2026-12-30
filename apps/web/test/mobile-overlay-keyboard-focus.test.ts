@@ -348,7 +348,7 @@ describe('OsmatContextSidebar ARIA & unmount-safe focus restoration', () => {
   });
 });
 
-describe('Sidechat backdrop guard, IME guard & mobile Enter newline behavior', () => {
+describe('Sidechat drawer, IME guard & mobile Enter newline behavior', () => {
   function mountSidechat(opts: { mobile: boolean; initialDraft?: string }) {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ text: 'ok' }), {
       status: 200,
@@ -370,14 +370,14 @@ describe('Sidechat backdrop guard, IME guard & mobile Enter newline behavior', (
 
     const h = createHarness();
     const store = createMinimalSidebarStore();
-    const onClose = vi.fn();
+    const host = { nodeType: 1 } as HTMLDivElement;
 
     const render = () => {
       harnessBox.current = h;
       h.refIdx = 0;
       h.stateIdx = 0;
       h.effIdx = 0;
-      const tree = Sidechat({ open: true, onClose, store, isEn: true });
+      const tree = Sidechat({ host, store, isEn: true })?.children;
       harnessBox.current = null;
       return tree;
     };
@@ -390,15 +390,13 @@ describe('Sidechat backdrop guard, IME guard & mobile Enter newline behavior', (
       tree = render();
     }
 
-    return { tree, render, fetchMock, onClose, unmount: () => unmountHarness(h) };
+    return { tree, render, fetchMock, unmount: () => unmountHarness(h) };
   }
 
-  it('uses closedby="any" without unguarded backdrop onClick on <dialog>', () => {
+  it('renders the log in the sidebar host without opening a second dialog', () => {
     const { tree, unmount } = mountSidechat({ mobile: true });
-    const dialog = findElement(tree, (el) => el.type === 'dialog');
-    expect(dialog).not.toBeNull();
-    expect(dialog!.props.closedby).toBe('any');
-    expect(dialog!.props.onClick).toBeUndefined();
+    expect(findElement(tree, el => el.props.role === 'log')).not.toBeNull();
+    expect(findElement(tree, el => el.type === 'dialog')).toBeNull();
     unmount();
   });
 
@@ -498,21 +496,17 @@ describe('Sidechat backdrop guard, IME guard & mobile Enter newline behavior', (
 });
 
 describe('Visual viewport CSS rules for mobile context sheet and Sidechat', () => {
-  it('lifts .osmat-context-sidebar.is-mobile-sheet and dialog.sidechat with --vv-bottom-inset and --vvh', () => {
+  it('lifts the mobile sheet and chat drawer with --vv-bottom-inset and --vvh', () => {
     const ctxCss = readFileSync(resolve(process.cwd(), 'apps/web/src/styles/context-sidebar.css'), 'utf8');
     const mobileSheetBlock = ctxCss.match(/\.osmat-context-sidebar\.is-mobile-sheet\s*\{([^}]*)\}/)?.[1] ?? '';
     expect(mobileSheetBlock).toContain('bottom: var(--vv-bottom-inset, 0px)');
     expect(mobileSheetBlock).toContain('max-height: min(80dvh, calc(var(--vvh, 100dvh) - var(--safe-top, 0px) - 16px))');
     expect(mobileSheetBlock).not.toContain('!important');
 
-    const sidechatCss = readFileSync(resolve(process.cwd(), 'apps/web/src/styles/sidechat.css'), 'utf8');
-    const dialogBlock = sidechatCss.match(/^dialog\.sidechat\s*\{([^}]*)\}/m)?.[1] ?? '';
-    const panelBlock = sidechatCss.match(/\.sidechat-panel\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(dialogBlock).toContain('bottom: var(--vv-bottom-inset, 0px)');
-    expect(dialogBlock).toContain('top: var(--safe-top, 0px)');
-    expect(dialogBlock).toContain('var(--vvh, 100dvh)');
-    expect(panelBlock).toContain('var(--vvh, 100dvh)');
-    expect(panelBlock).toContain('var(--safe-top, 0px)');
-    expect(sidechatCss).not.toContain('!important');
+    const drawer = ctxCss.match(/\.osmat-context-sidebar\.is-chat-drawer\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(drawer).toContain('var(--vv-bottom-inset, 0px)');
+    expect(drawer).toContain('height: var(--vvh, 100dvh)');
+    expect(drawer).toContain('padding-top: var(--safe-top)');
+    expect(drawer).not.toContain('!important');
   });
 });
