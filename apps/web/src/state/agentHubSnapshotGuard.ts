@@ -2,7 +2,7 @@ import { extractEventTurnId } from '@xiaoran7/agenthub-remote-core/fold';
 import { toCoreRemoteEvent, type RemoteEventEnvelope } from '../lib/agenthubRemoteFold';
 import { isCodexInterruptContext } from '../lib/codexTranscript';
 import { terminalFailure } from '../lib/remoteTurnRetry';
-import { sameEventValue } from './agentHubEventCompare';
+import { extractCompletedMessageText, sameEventValue } from './agentHubEventCompare';
 import { createSnapshotIndex, type SnapshotIndex } from './agentHubSnapshotIndex';
 
 export type HistoryItem = {
@@ -59,20 +59,6 @@ const TOOL_ITEM_TYPES = new Set([
 
 export function isToolItemPayload(value: Record<string, unknown>): boolean {
   return value.kind === 'tool' || (typeof value.type === 'string' && TOOL_ITEM_TYPES.has(value.type));
-}
-
-function extractCompletedMessageText(item: Record<string, unknown>): string {
-  if (typeof item.text === 'string' && item.text.length > 0) return item.text;
-  if (typeof item.content === 'string') return item.content;
-  if (Array.isArray(item.content)) {
-    return item.content
-      .map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
-        ? (part as { text: string }).text
-        : ''))
-      .filter(Boolean)
-      .join('\n');
-  }
-  return '';
 }
 
 function hasMessageBody(value: unknown): boolean {
@@ -369,7 +355,7 @@ function analyzeConfirmedEvents(
       const role = item.type === 'agentMessage' ? 'assistant' : 'user';
       const text = extractCompletedMessageText(item);
       const matched = Boolean(
-        (itemId && afterIndex.findFirstByIdForTurn(itemId, turn)) ||
+        (itemId && afterIndex.hasCompletedMessageByIdForTurn(itemId, turn, role, text)) ||
         (turn && text && afterIndex.hasMessageByTurnRoleText(turn, role, text)),
       );
       if (matched) markConfirmed(i, itemId, turn, role);
@@ -728,9 +714,17 @@ export function missingStreamContent(events: RemoteEventEnvelope[], snapshot: Re
   } else {
     let hasCompletedMessage = false;
     let hasCompletedAssistantMessage = false;
-    for (const { frame } of completedFrames) {
-      const item = toCoreRemoteEvent(frame).payload.event?.raw?.params?.item as Record<string, unknown> | undefined;
-      if (isCompletedMessageItem(item)) hasCompletedMessage = true;
+    const completedItemKeys = new Set<string>();
+    const unconfirmedMessageIds = new Set<string>();
+    for (const { frame, turnId } of completedFrames) {
+      const params = toCoreRemoteEvent(frame).payload.event?.raw?.params;
+      const item = params?.item as Record<string, unknown> | undefined;
+      const id = extractFrameItemId(params);
+      if (id) completedItemKeys.add(scopedItemKey(id, turnId));
+      if (isCompletedMessageItem(item)) {
+        hasCompletedMessage = true;
+        if (id) unconfirmedMessageIds.add(id);
+      }
       if (item?.type === 'agentMessage') hasCompletedAssistantMessage = true;
     }
     const beforeKeyCounts = new Map<string, number>();
@@ -746,24 +740,18 @@ export function missingStreamContent(events: RemoteEventEnvelope[], snapshot: Re
         beforeKeyCounts.set(key, remaining - 1);
         continue;
       }
+      if (item.id && unconfirmedMessageIds.has(item.id)) continue;
       if (hasCompletedAssistantMessage ? item.kind !== 'tool' && item.role === 'assistant' : !hasCompletedMessage || item.kind !== 'tool') {
         hasNewEntry = true;
         break;
       }
     }
     if (!hasNewEntry) return true;
-    if (streamingMissing.length > 0) {
-      const completedItemKeys = new Set<string>();
-      for (const { frame, turnId } of completedFrames) {
+    if (streamingMissing.length > 0 && completedItemKeys.size > 0) {
+      streamingToCheck = streamingMissing.filter(({ frame, turnId }) => {
         const id = extractFrameItemId(toCoreRemoteEvent(frame).payload.event?.raw?.params);
-        if (id) completedItemKeys.add(scopedItemKey(id, turnId));
-      }
-      if (completedItemKeys.size > 0) {
-        streamingToCheck = streamingMissing.filter(({ frame, turnId }) => {
-          const id = extractFrameItemId(toCoreRemoteEvent(frame).payload.event?.raw?.params);
-          return !id || !completedItemKeys.has(scopedItemKey(id, turnId));
-        });
-      }
+        return !id || !completedItemKeys.has(scopedItemKey(id, turnId));
+      });
     }
   }
   if (streamingToCheck.length > 0 && !snapshotConfirmsStreamingTail(before, after, streamingToCheck, afterIndex)) return true;

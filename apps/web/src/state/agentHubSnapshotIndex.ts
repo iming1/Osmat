@@ -4,8 +4,14 @@
  * cross-call mutable caches that could go stale if callers mutate arrays.
  * Author: Tanner
  */
-import { getToolArgsSignature, getToolNameTokens } from './agentHubEventCompare';
+import {
+  completedMessageEntryMatches,
+  getToolArgsSignature,
+  getToolNameTokens,
+} from './agentHubEventCompare';
 import type { HistoryItem } from './agentHubSnapshotGuard';
+
+type EntryBucket = HistoryItem | HistoryItem[];
 
 interface ToolIndexList {
   indices: number[];
@@ -25,6 +31,12 @@ interface ToolFallbackBucket {
 
 export interface SnapshotIndex {
   findFirstByIdForTurn(itemId: string, turnId: string | undefined): HistoryItem | undefined;
+  hasCompletedMessageByIdForTurn(
+    itemId: string,
+    turnId: string | undefined,
+    role: 'assistant' | 'user',
+    text: string,
+  ): boolean;
   findCompletedToolById(itemId: string, turnId: string | undefined): number;
   claimCompletedToolById(itemId: string, turnId: string | undefined, claimedToolIndices: Set<number>): number;
   hasMessageByTurnRoleText(turnId: string, role: string, text: string): boolean;
@@ -34,6 +46,35 @@ export interface SnapshotIndex {
     turnId: string,
     claimedToolIndices: Set<number>,
   ): number;
+}
+
+function appendEntry(map: Map<string, EntryBucket>, key: string, entry: HistoryItem): void {
+  const existing = map.get(key);
+  if (!existing) {
+    map.set(key, entry);
+  } else if (Array.isArray(existing)) {
+    existing.push(entry);
+  } else {
+    map.set(key, [existing, entry]);
+  }
+}
+
+function anyMessageMatches(
+  bucket: EntryBucket | undefined,
+  role: 'assistant' | 'user',
+  text: string,
+  turnId: string | undefined,
+): boolean {
+  if (!bucket) return false;
+  if (!Array.isArray(bucket)) {
+    return completedMessageEntryMatches(bucket as Record<string, unknown>, role, text, true, turnId);
+  }
+  for (let i = 0; i < bucket.length; i++) {
+    if (completedMessageEntryMatches(bucket[i] as Record<string, unknown>, role, text, true, turnId)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function appendToolIndex(map: Map<string, ToolIndexList>, key: string, idx: number): void {
@@ -72,6 +113,10 @@ export function createSnapshotIndex(items: readonly HistoryItem[]): SnapshotInde
   const firstIndexByTurnAndId = new Map<string, Map<string, number>>();
   const firstTurnlessIndexById = new Map<string, number>();
 
+  const messagesById = new Map<string, EntryBucket>();
+  const messagesByTurnAndId = new Map<string, Map<string, EntryBucket>>();
+  const messagesTurnlessById = new Map<string, EntryBucket>();
+
   const completedToolsById = new Map<string, ToolIndexList>();
   const completedToolsByTurnAndId = new Map<string, Map<string, ToolIndexList>>();
   const completedToolsTurnlessById = new Map<string, ToolIndexList>();
@@ -95,7 +140,19 @@ export function createSnapshotIndex(items: readonly HistoryItem[]): SnapshotInde
       firstTurnlessIndexById.set(id, i);
     }
 
-    if (entry.kind === 'tool' && entry.status !== 'running') {
+    if (entry.kind !== 'tool') {
+      appendEntry(messagesById, id, entry);
+      if (turn) {
+        let byId = messagesByTurnAndId.get(turn);
+        if (!byId) {
+          byId = new Map<string, EntryBucket>();
+          messagesByTurnAndId.set(turn, byId);
+        }
+        appendEntry(byId, id, entry);
+      } else {
+        appendEntry(messagesTurnlessById, id, entry);
+      }
+    } else if (entry.status !== 'running') {
       appendToolIndex(completedToolsById, id, i);
       if (turn) {
         let byId = completedToolsByTurnAndId.get(turn);
@@ -136,7 +193,7 @@ export function createSnapshotIndex(items: readonly HistoryItem[]): SnapshotInde
     messageFallbackByTurn = new Map();
     for (let i = 0; i < items.length; i++) {
       const entry = items[i];
-      if (!entry || !entry.turn_id || !entry.role || !entry.text) continue;
+      if (!entry || entry.kind === 'tool' || !entry.turn_id || !entry.role || !entry.text) continue;
       let byRole = messageFallbackByTurn.get(entry.turn_id);
       if (!byRole) {
         byRole = new Map();
@@ -184,6 +241,16 @@ export function createSnapshotIndex(items: readonly HistoryItem[]): SnapshotInde
       const turnlessIdx = firstTurnlessIndexById.get(itemId) ?? -1;
       const idx = minValidIndex(turnIdx, turnlessIdx);
       return idx >= 0 ? items[idx] : undefined;
+    },
+
+    hasCompletedMessageByIdForTurn(itemId, turnId, role, text) {
+      if (!turnId) {
+        return anyMessageMatches(messagesById.get(itemId), role, text, turnId);
+      }
+      return (
+        anyMessageMatches(messagesByTurnAndId.get(turnId)?.get(itemId), role, text, turnId) ||
+        anyMessageMatches(messagesTurnlessById.get(itemId), role, text, turnId)
+      );
     },
 
     findCompletedToolById(itemId, turnId) {
