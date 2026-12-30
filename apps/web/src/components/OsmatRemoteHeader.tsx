@@ -12,6 +12,7 @@ import { buildRunnerDeviceLabelMap } from '../lib/agenthubRunnerLabels';
 import { getAgentBrandMeta, isRemoteSessionRunning, sameProviderSessionId } from '../lib/agenthubSessionTree';
 import { humanizeToolStatusLabel } from '../lib/liveTurnProgress';
 import { toolActivity } from '../lib/turnActivity';
+import { useStreamingReply } from '../state/ephemeralStores';
 import { SessionUnreadDot } from '../state/sessionReadState';
 import { programLabel } from './TurnProgressIndicator';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
@@ -146,6 +147,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
       ? store.streamingRun
       : null;
 
+  const replying = useStreamingReply(liveRunForSession?.sessionId);
   const rawLiveRunStatusText = (() => {
     if (!liveRunForSession) return '';
     const todos = liveRunForSession.todos;
@@ -157,6 +159,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
     }
     const runningTool = liveRunForSession.activeTools.findLast((item) => item.status === 'running');
     if (runningTool) return programLabel(toolActivity(runningTool), isEn) ?? humanizeToolStatusLabel(runningTool.name, isEn);
+    if (replying) return isEn ? 'Writing a reply' : '正在回复';
     return isEn ? 'Thinking…' : '正在思考…';
   })();
   const liveRunStatusText = useStabilizedStatusLabel(

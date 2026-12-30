@@ -108,6 +108,14 @@ vi.mock('react', async (importOriginal) => {
       if (!harnessRef.current) return actual.useContext(ctx);
       return (ctx as unknown as { _currentValue: T })._currentValue;
     },
+    useSyncExternalStore<T>(
+      subscribe: (onStoreChange: () => void) => () => void,
+      getSnapshot: () => T,
+      getServerSnapshot?: () => T,
+    ) {
+      if (!harnessRef.current) return actual.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+      return getSnapshot();
+    },
   };
 });
 
