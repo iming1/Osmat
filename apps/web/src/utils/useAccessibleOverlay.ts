@@ -270,6 +270,7 @@ export function handleMenuNavigationKeyDown(
   else if (event.key === 'ArrowUp') nextIdx = currentIdx >= 0 ? (currentIdx - 1 + items.length) % items.length : items.length - 1;
   else if (event.key === 'End') nextIdx = items.length - 1;
   items[nextIdx]?.focus({ preventScroll: true });
+  items[nextIdx]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   return true;
 }
 
