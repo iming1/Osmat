@@ -16,7 +16,7 @@ import { useStreamingReply } from '../state/ephemeralStores';
 import { SessionUnreadDot } from '../state/sessionReadState';
 import { programLabel } from './TurnProgressIndicator';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
-import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
+import type { SessionExportAction } from '../lib/sessionExport';
 import { bindHeaderScrolledHost } from '../state/ephemeralStores';
 import { getNativeApprovalsList, selectPrimaryNativeApproval } from '../state/nativeApprovalStore';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
@@ -45,7 +45,7 @@ import { useRealElapsedLabel, useStabilizedStatusLabel } from './LiveTurnProgres
 import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
 import { SessionExportMenu } from './SessionExportMenu';
 import { SessionActionsMenu } from './SessionActionsMenu';
-import { supportsSidechat } from './Sidechat';
+import { supportsSidechat } from './LazyStageSlot';
 
 export interface OsmatRemoteHeaderProps {
   store: OsmatProductStore;
@@ -123,9 +123,10 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
   const resolvedTheme = resolveOsmatTheme(themeMode);
   const nativeApprovals = getNativeApprovalsList(store);
   const primaryNativeApproval = selectPrimaryNativeApproval(nativeApprovals, store.activeSession?.sessionId);
+  const suppressRemoteBannerForMobileNative = isMobile && Boolean(primaryNativeApproval);
   const remotePendingCount = (agentHub?.allPendingApprovals.length ?? 0) + (agentHub?.allPendingQuestions.length ?? 0);
   const totalBadgeCount = nativeApprovals.length + remotePendingCount;
-  const bannerRemoteApproval = !primaryNativeApproval
+  const bannerRemoteApproval = !suppressRemoteBannerForMobileNative
     ? agentHub?.allPendingApprovals.find(
         (a) =>
           !remoteSession ||
@@ -133,7 +134,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           (a.runnerId && a.runnerId !== remoteSession.runnerId),
       ) ?? null
     : null;
-  const bannerRemoteQuestion = !primaryNativeApproval && !bannerRemoteApproval
+  const bannerRemoteQuestion = !suppressRemoteBannerForMobileNative && !bannerRemoteApproval
     ? agentHub?.allPendingQuestions.find(
         (q) =>
           !remoteSession ||
@@ -245,20 +246,22 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
     }
     if (remoteSession && agentHub) {
       const runner = agentHub.runners.find((r) => r.id === remoteSession.runnerId);
-      void runRemoteSessionExport(action, {
-        session: remoteSession,
-        runnerId: remoteSession.runnerId,
-        runnerOnline: Boolean(runner?.online ?? remoteSession.online),
-        runners: agentHub.runners,
-        sessions: agentHub.sessions,
-        verifiedLocalRunnerId: agentHub.verifiedLocalRunnerId,
-        activeTarget: agentHub.activeTarget,
-        activeItems: agentHub.activeItems,
-        activePlanSteps: agentHub.activePlanSteps,
-        streamConnected: agentHub.streamState === 'connected',
-        pushToast: store.pushToast,
-        isEn,
-      });
+      void import('../lib/sessionExport').then(({ runRemoteSessionExport }) =>
+        runRemoteSessionExport(action, {
+          session: remoteSession,
+          runnerId: remoteSession.runnerId,
+          runnerOnline: Boolean(runner?.online ?? remoteSession.online),
+          runners: agentHub.runners,
+          sessions: agentHub.sessions,
+          verifiedLocalRunnerId: agentHub.verifiedLocalRunnerId,
+          activeTarget: agentHub.activeTarget,
+          activeItems: agentHub.activeItems,
+          activePlanSteps: agentHub.activePlanSteps,
+          streamConnected: agentHub.streamState === 'connected',
+          pushToast: store.pushToast,
+          isEn,
+        }),
+      );
     }
   };
 

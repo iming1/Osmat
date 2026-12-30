@@ -607,10 +607,13 @@ export class OsmatAcpServer {
         harnessMode: decision.resolvedMode,
         modelId: model.id,
       });
-      session.memoryStore = session.context.reloadMemoryFromDisk();
       session.liveHistory = streamGuard.snapshot;
-      session.context.refreshDiskSkills(prep.workspace.rootDir);
-      const refreshed = session.context.refreshWorkspaceContext(prep.workspace.rootDir);
+      const [reloadedMemory, , refreshed] = await Promise.all([
+        session.context.reloadMemoryFromDiskAsync(),
+        session.context.refreshDiskSkillsAsync(prep.workspace.rootDir),
+        session.context.refreshWorkspaceContextAsync(prep.workspace.rootDir),
+      ]);
+      session.memoryStore = reloadedMemory;
       const hostHandlers = createServerHostToolHandlers({
         shellError: prep.shellError,
         workspace: prep.workspace,
@@ -690,7 +693,7 @@ export class OsmatAcpServer {
         session.cancelled ||
         abort.signal.aborted ||
         (this.cancelGenerations.get(session.sessionId) ?? 0) !== expectedCancelGen;
-      settleCompletedAcpTurn({
+      const persistedTurn = settleCompletedAcpTurn({
         session,
         store: this.sessionStore,
         snap: preTurnSnap,
@@ -706,15 +709,17 @@ export class OsmatAcpServer {
         return out;
       }
 
-      if (loopRes.turnsExecuted > 0) {
-        pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
-      } else {
-        const compactionUsage = buildAcpCompactionUsageUpdatePayload(
-          loopRes.entries.slice(preTurnSnap.priorEntryCount),
-          model.contextWindow,
-        );
-        if (compactionUsage) {
-          pushUpdate('usage_update', compactionUsage);
+      if (!wasCancelled || persistedTurn) {
+        if (loopRes.turnsExecuted > 0) {
+          pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
+        } else {
+          const compactionUsage = buildAcpCompactionUsageUpdatePayload(
+            loopRes.entries.slice(preTurnSnap.priorEntryCount),
+            model.contextWindow,
+          );
+          if (compactionUsage) {
+            pushUpdate('usage_update', compactionUsage);
+          }
         }
       }
 

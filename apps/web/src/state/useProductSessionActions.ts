@@ -6,18 +6,12 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { firstPromptTitle } from '../lib/codexTranscript';
-import {
-  deliverSessionExport,
-  formatLocalSessionExport,
-  getSessionExportFailureToast,
-  resolveFullLocalSession,
-  type SessionExportAction,
-} from '../lib/sessionExport';
+import type { SessionExportAction } from '../lib/sessionExport';
 import type {
   ExecutionPlane, HarnessMode, ModelStrengthProfile, PersistentChatSession,
 } from '@osmat/protocol';
 import type {
-  ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, MainPageId,
+  ActiveStreamingRun, ComposerDocumentAttachment, ComposerImageAttachment, ConnectionRuntimeMode, MainPageId,
   ProductEffortLevel, QueuedFollowUpItem, QuotedSnippet,
 } from '../types/product';
 import {
@@ -52,6 +46,7 @@ export interface UseProductSessionActionsParams {
   deletedSessionIdsRef: MutableRefObject<Set<string>>;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
   imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
+  documentsByScopeRef?: MutableRefObject<Record<string, ComposerDocumentAttachment[]>>;
   queuedBySessionRef: MutableRefObject<Record<string, QueuedFollowUpItem[]>>;
   streamingRunRef: MutableRefObject<ActiveStreamingRun | null>;
   runAbortRef: MutableRefObject<AbortController | null>;
@@ -68,6 +63,7 @@ export interface UseProductSessionActionsParams {
   setDrawerOpen: (open: boolean) => void;
   setQuotesByScope: Dispatch<SetStateAction<Record<string, QuotedSnippet[]>>>;
   setImagesByScope: Dispatch<SetStateAction<Record<string, ComposerImageAttachment[]>>>;
+  setDocumentsByScope?: Dispatch<SetStateAction<Record<string, ComposerDocumentAttachment[]>>>;
   setQueuedBySession: Dispatch<SetStateAction<Record<string, QueuedFollowUpItem[]>>>;
   clearSessionApproval: (sessionId: string) => void;
   setLastRunAborted: Dispatch<SetStateAction<boolean>>;
@@ -105,11 +101,11 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
     selectedModelId, effortLevel, harnessMode, executionPlane,
     sessionsRef, activeSessionIdRef, pendingRestoreSessionIdRef, selectSessionSeqRef,
-    gatewayScopeSeqRef, deletedSessionIdsRef, quotesByScopeRef, imagesByScopeRef,
+    gatewayScopeSeqRef, deletedSessionIdsRef, quotesByScopeRef, imagesByScopeRef, documentsByScopeRef,
     queuedBySessionRef, streamingRunRef, runAbortRef, manualAbortedRef, runEpochRef,
     activeRunSettledRef, sendPromptRef, setSessions, setActiveSessionId,
     setPendingRestoreSessionId, setActivePageState, setDrawerOpen, setQuotesByScope,
-    setImagesByScope, setQueuedBySession, clearSessionApproval, setLastRunAborted,
+    setImagesByScope, setDocumentsByScope, setQueuedBySession, clearSessionApproval, setLastRunAborted,
     setStreamingRun, clearQuotes, clearImageAttachments, clearDocumentAttachments, pushToast,
   } = params;
 
@@ -141,6 +137,9 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
       if (imagesByScopeRef.current[WELCOME_ATTACHMENT_SCOPE]?.length) {
         setImagesByScope((prev) => migrateScopedItemsInRecord(prev, WELCOME_ATTACHMENT_SCOPE, created.sessionId));
       }
+      if (documentsByScopeRef?.current[WELCOME_ATTACHMENT_SCOPE]?.length) {
+        setDocumentsByScope?.((prev) => migrateScopedItemsInRecord(prev, WELCOME_ATTACHMENT_SCOPE, created.sessionId));
+      }
     }
     setSessions((prev) => sortSessionsList([created, ...prev.filter((s) => s.sessionId !== created.sessionId)]));
     setActiveSessionId(created.sessionId); setActivePageState('chat'); setDrawerOpen(false);
@@ -149,8 +148,9 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
   }, [
     selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, effortLevel,
     harnessMode, executionPlane, gatewayScopeSeqRef, deletedSessionIdsRef, activeSessionIdRef,
-    quotesByScopeRef, imagesByScopeRef, setQuotesByScope, setImagesByScope, setSessions,
-    setActiveSessionId, setActivePageState, setDrawerOpen, sendPromptRef, pushToast,
+    quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, setQuotesByScope, setImagesByScope,
+    setDocumentsByScope, setSessions, setActiveSessionId, setActivePageState, setDrawerOpen,
+    sendPromptRef, pushToast,
   ]);
 
   const renameSession = useCallback(async (id: string, title: string) => {
@@ -357,6 +357,13 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
   const exportSession = useCallback(async (sessionId: string, action: SessionExportAction) => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const hasLocalRecord = sessionsRef.current.some((s) => s.sessionId === sessionId);
+    const {
+      deliverSessionExport,
+      formatLocalSessionExport,
+      getSessionExportFailureToast,
+      resolveFullLocalSession,
+    } = await import('../lib/sessionExport');
+    if (!scopeGuard.isCurrent()) return;
     const full = await resolveFullLocalSession(sessionId, sessionsRef.current);
     if (!scopeGuard.isCurrent()) return;
     const m = getActiveStoreMessages();

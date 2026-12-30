@@ -20,6 +20,7 @@ import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
 import type { OsmatProductStore } from '../types/product';
 import { formatLocalizedConnectionLabel } from '../utils/copyLabels';
+import { restoreFocusWithFallback } from '../utils/restoreFocusTarget';
 import { handleDesktopDragMouseDown, isMobilePlatformContext, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { DesktopWindowControls } from './DesktopWindowControls';
 import { DetailTitleSlot } from './DetailTitle';
@@ -143,6 +144,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const pluginCategoryMeta = buildSettingsPluginCategoryMeta(effectivePluginRegistry, isEn);
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
+  const [categoryResetSeq, setCategoryResetSeq] = useState<number>(0);
   const isUsageSubPending = (targetSubView?: string) =>
     isOptionalPluginRuntimePending({ ...optionalPluginInput, targetSubView, category: 'usage' });
   const usageRuntimePending = isUsageSubPending(usageView);
@@ -208,14 +210,10 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setHeaderScrolled(false);
       const restoreTarget = prevFocusRef.current;
       prevFocusRef.current = null;
-      if (restoreTarget) {
-        const raf = window.requestAnimationFrame(() => {
-          if (restoreTarget.isConnected) {
-            restoreTarget.focus({ preventScroll: true });
-          }
-        });
-        return () => window.cancelAnimationFrame(raf);
-      }
+      const raf = window.requestAnimationFrame(() => {
+        restoreFocusWithFallback(restoreTarget, { isMobile, container: pageRef.current });
+      });
+      return () => window.cancelAnimationFrame(raf);
     }
     return undefined;
   }, [isOpen]);
@@ -280,8 +278,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     setUsageView(view);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     setHeaderScrolled(false);
-    scheduleFocus(() => detailInnerRef.current);
-  }, [scheduleFocus]);
+  }, []);
   const back = useRef<() => void>(() => {});
   back.current = () => {
     if (searchQuery) {
@@ -315,6 +312,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const handleSelectCategory = useCallback((id: SettingsCategoryId, fromSearch = false) => {
     searchOrigin.current = fromSearch ? searchQuery : '';
     setDrillDir(isMobile ? 'forward' : 'none');
+    if (!isMobile && !fromSearch && id === activeCategory) setCategoryResetSeq((seq) => seq + 1);
     setActiveCategory(id);
     setConnSubTarget({ seq: 0 });
     setPluginSubTarget({ seq: 0 });
@@ -324,7 +322,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     setHeaderScrolled(false);
     if (isMobile || fromSearch) scheduleFocus(() => detailInnerRef.current);
-  }, [isMobile, scheduleFocus, searchQuery]);
+  }, [activeCategory, isMobile, scheduleFocus, searchQuery]);
 
   const handleScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
     const next = e.currentTarget.scrollTop > 8;
@@ -509,6 +507,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           return (
             <PlatformAccountPanel
               store={store}
+              settingsOpen={isOpen}
               onWorkspaceSwitched={() => {
                 remoteDesktop?.dismissAllOverlays();
                 agentHub?.clearRemoteTarget();
@@ -517,12 +516,12 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           );
         case 'remote':
         case 'plugins':
-          return <PlatformDevicesPanel store={store} agentHub={agentHub} remoteDesktop={remoteDesktop} />;
+          return <PlatformDevicesPanel store={store} agentHub={agentHub} remoteDesktop={remoteDesktop} settingsOpen={isOpen} />;
         case 'usage':
           return (
             <div className="settings-pane-stack">
               <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
-                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={agentHub?.runners ?? []} onToast={store.pushToast} />
+                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={agentHub?.runners ?? []} verifiedLocalRunnerId={agentHub?.verifiedLocalRunnerId} onToast={store.pushToast} />
               </Suspense>
             </div>
           );
@@ -555,7 +554,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             />
           );
         case 'system':
-          return <PlatformSystemAuditPanel store={store} resetAppearance={resetAppearance} />;
+          return <PlatformSystemAuditPanel store={store} resetAppearance={resetAppearance} settingsOpen={isOpen} />;
       }
     }
     switch (activeCategory) {
@@ -577,6 +576,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             magpiePlugin={magpiePlugin}
             magpieAvailable={pluginAvailability.magpieAvailable}
             pluginRegistry={effectivePluginRegistry}
+            settingsOpen={isOpen}
             subView={usageView}
             onNavigate={navigateUsage}
             onOpenPlatformLogin={openPlatformLogin}
@@ -742,7 +742,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           <div
             ref={detailInnerRef}
             tabIndex={-1}
-            key={showMobileIndex ? 'index' : q ? 'search' : `${activeCategory}:${usageView}`}
+            key={showMobileIndex ? 'index' : q ? 'search' : `${activeCategory}:${categoryResetSeq}`}
             className="settings-md-detail-inner"
             data-dir={enteringMobileWhileOpen ? 'none' : drillDir}
           >
