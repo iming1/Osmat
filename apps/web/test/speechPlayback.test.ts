@@ -243,6 +243,17 @@ describe('speechPlayback utility', () => {
     }
   });
 
+  it.each(['\n', '\r\n'])('only starts an interrupting ordered list at one with %j line endings', newline => {
+    for (const continuation of ['2. bar', '0) bar', '0012. bar', '    1. bar', '1.   ', '+   ']) {
+      const body = ['Intro ```foo', continuation, 'end``` prose'].join(newline);
+      expect(normalizeReadableText(body)).toBe('Intro prose');
+    }
+    for (const start of ['1. bar', '1) bar', '   01. bar']) {
+      const body = ['Intro ```foo', start, 'end``` prose'].join(newline);
+      expect(normalizeReadableText(body)).toContain('bar');
+    }
+  });
+
   it.each(['\u3000', '\u00a0'])('does not treat %j as Markdown fence padding', (space) => {
     for (const fence of ['```', '~~~~']) {
       expect(normalizeReadableText(`Intro\n${space}${fence}literal\nConclusion`)).toContain('Conclusion');

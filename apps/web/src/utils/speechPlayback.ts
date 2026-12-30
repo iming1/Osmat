@@ -89,7 +89,7 @@ export function normalizeReadableText(markdown: string): string {
     return '';
   });
   let text = lines.join('\n')
-    .split(/\n(?=[ \t]*(?:\n|>|(?:#{1,6}|[-+*]|\d{1,9}[.)])[ \t]))/)
+    .split(/\n(?=[ \t]*\n| {0,3}(?:>|#{1,6}(?:[ \t]|\n|$)|(?:[-+*]|0{0,8}1[.)])[ \t]+[^ \t\n]))/)
     .map(block => block.replace(/(?<!`)(`{3,})(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' '))
     .join('\n');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');
