@@ -52,7 +52,7 @@ fn parse_valid_runner_json_bytes(
     let text = std::str::from_utf8(bytes).ok()?;
     let val: serde_json::Value = serde_json::from_str(strip_utf8_bom(text)).ok()?;
     let obj = val.as_object()?.clone();
-    if require_device_id && read_non_empty_str(Some(&obj), &["device_id", "deviceId"]).is_none() {
+    if require_device_id && !crate::identity_validation::is_valid_runner_identity_obj(&obj) {
         return None;
     }
     Some(obj)
@@ -120,7 +120,7 @@ fn is_legacy_runtime_state_compatible(osmat_dir: &Path, legacy_dir: &Path) -> bo
     let osmat_identity = read_valid_runner_json(&osmat_dir.join("identity.json"), true);
     let Some(osmat_id) = read_non_empty_str(osmat_identity.as_ref(), &["device_id", "deviceId"])
     else {
-        return true;
+        return false;
     };
     let legacy_identity = read_valid_runner_json(&legacy_dir.join("identity.json"), true);
     let legacy_id = read_non_empty_str(legacy_identity.as_ref(), &["device_id", "deviceId"]);

@@ -133,7 +133,7 @@ pub(crate) fn read_valid_runner_json(
     require_device_id: bool,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     let obj = read_json_object(path)?;
-    if require_device_id && read_non_empty_str(Some(&obj), &["device_id", "deviceId"]).is_none() {
+    if require_device_id && !crate::identity_validation::is_valid_runner_identity_obj(&obj) {
         return None;
     }
     Some(obj)
@@ -242,7 +242,7 @@ pub(crate) fn is_legacy_runner_file_compatible(
     let osmat_identity = read_valid_runner_json(&osmat_dir.join("identity.json"), true);
     let Some(osmat_id) = read_non_empty_str(osmat_identity.as_ref(), &["device_id", "deviceId"])
     else {
-        return true;
+        return false;
     };
     let file_id = read_non_empty_str(Some(legacy_obj), &["device_id", "deviceId"]);
     if file_id.as_deref().is_some_and(|id| id != osmat_id) {
@@ -254,6 +254,26 @@ pub(crate) fn is_legacy_runner_file_compatible(
         return false;
     }
     file_id.as_deref() == Some(osmat_id.as_str()) || legacy_id.as_deref() == Some(osmat_id.as_str())
+}
+
+fn is_readable_legacy_metadata(
+    osmat_dir: &Path,
+    legacy_dir: &Path,
+    legacy_obj: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    if is_legacy_runner_file_compatible(osmat_dir, legacy_dir, legacy_obj) {
+        return true;
+    }
+    if has_valid_runner_identity(osmat_dir) {
+        return false;
+    }
+    let legacy_identity = read_valid_runner_json(&legacy_dir.join("identity.json"), true);
+    let Some(legacy_id) = read_non_empty_str(legacy_identity.as_ref(), &["device_id", "deviceId"])
+    else {
+        return false;
+    };
+    let file_id = read_non_empty_str(Some(legacy_obj), &["device_id", "deviceId"]);
+    file_id.as_deref().is_none_or(|id| id == legacy_id)
 }
 
 fn read_freshest_json(
@@ -269,7 +289,7 @@ fn read_freshest_json(
     }
     let osmat_obj = read_json_object(&osmat_path);
     let legacy_obj = read_json_object(&legacy_path)
-        .filter(|obj| is_legacy_runner_file_compatible(osmat_dir, legacy_dir, obj));
+        .filter(|obj| is_readable_legacy_metadata(osmat_dir, legacy_dir, obj));
     if osmat_obj.is_some()
         && legacy_obj.is_some()
         && is_file_strictly_newer(&legacy_path, &osmat_path)
