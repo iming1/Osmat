@@ -26,6 +26,7 @@ import type { OsmatNotificationPrefs } from './uiPreferences';
 import { dispatchOsmatNotification } from './uiPreferences';
 import type { AgentHubGlobalStore } from './useAgentHubStore';
 import { useDesktopActivityReporter } from './useDesktopActivityReporter';
+import { useDesktopTaskbarStatus } from './useDesktopTaskbarStatus';
 import type { ConnectionRuntimeMode, OsmatProductStore } from '../types/product';
 
 export function resolveLocalNotificationPrefs(
@@ -298,6 +299,7 @@ export function useAppNotifications(params: {
     [store.connectionMode, notifications],
   );
   useDesktopActivityReporter(store.connectionMode);
+  useDesktopTaskbarStatus({ store, agentHub });
   useEffect(() => {
     if (!hasAndroidNotificationBridge()) {
       ensureDesktopAudioGestureUnlock();
