@@ -71,12 +71,13 @@ export function OsmatContextSidebar({
     (store.connectionMode === 'platform-gateway' && (requested === 'prompts' || requested === 'devices')) ||
     (requested === 'steps' && remote);
   const tab = blocked ? 'review' : requested;
-  const drawer = tab === 'sidechat' || tab === 'subagents';
   const docked = !isMobile && !isOverlay;
+  const drawer = tab === 'sidechat' || tab === 'subagents';
   const sheet = isMobile && !drawer;
   const { panelProps } = useOverlayPanelFocus({
     open: store.rightSidebarOpen && tab !== 'host',
     isOverlay: !docked,
+    isModal: isMobile,
     focusOnOpen: !docked || drawer,
     panelRef: asideRef,
     tabKey: tab,
@@ -85,7 +86,7 @@ export function OsmatContextSidebar({
   });
   const close = () => store.setRightSidebarOpen(false);
   const { dragBind } = useBottomSheetPhysics({
-    open: store.rightSidebarOpen && tab !== 'host' && sheet, enabled: sheet, panelRef: asideRef, onDismiss: close,
+    open: store.rightSidebarOpen && tab !== 'host' && !docked && !drawer, enabled: sheet, panelRef: asideRef, onDismiss: close,
   });
   const needsReview = store.rightSidebarOpen && tab === 'review';
   const remoteDiffCache = useRef<DiffAggregationMemoState | null>(null);

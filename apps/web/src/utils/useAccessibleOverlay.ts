@@ -240,6 +240,8 @@ export type UseMenuPopoverKeyboardOptions = MenuAccessibleName & {
   menuRef: RefObject<HTMLElement | null>;
   triggerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
+  onStepBack?: () => boolean;
+  onOpenSubmenu?: (item: HTMLElement) => boolean;
 };
 
 const MENU_ITEM_SELECTOR =
@@ -291,6 +293,8 @@ export function useMenuPopoverKeyboard({
   menuRef,
   triggerRef,
   onClose,
+  onStepBack,
+  onOpenSubmenu,
   ariaLabel,
   ariaLabelledBy,
 }: UseMenuPopoverKeyboardOptions): {
@@ -337,7 +341,25 @@ export function useMenuPopoverKeyboard({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (onStepBack?.()) return;
       closeAndRestoreFocus();
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      if (onStepBack?.()) event.preventDefault();
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      if (onOpenSubmenu) {
+        const items = getEnabledMenuItems(menuRef.current);
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        const item = (active && items.includes(active as HTMLElement)
+          ? active
+          : (event.target && items.includes(event.target as HTMLElement) ? event.target : null)) as HTMLElement | null;
+        if (item?.getAttribute?.('aria-haspopup') === 'menu' && onOpenSubmenu(item)) {
+          event.preventDefault();
+        }
+      }
       return;
     }
     if (event.key === 'Tab') {
@@ -346,7 +368,7 @@ export function useMenuPopoverKeyboard({
       return;
     }
     handleMenuNavigationKeyDown(event, menuRef.current);
-  }, [closeAndRestoreFocus, menuRef]);
+  }, [closeAndRestoreFocus, menuRef, onOpenSubmenu, onStepBack]);
 
   const menuProps = useMemo(
     () => buildMenuContainerProps(
@@ -365,6 +387,7 @@ const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEff
 export interface UseOverlayPanelFocusOptions {
   open: boolean;
   isOverlay: boolean;
+  isModal?: boolean;
   focusOnOpen: boolean;
   panelRef: RefObject<HTMLElement | null>;
   tabKey?: string;
@@ -392,6 +415,7 @@ function isFocusableRestoreTarget(el: HTMLElement | null): el is HTMLElement {
 export function useOverlayPanelFocus({
   open,
   isOverlay,
+  isModal,
   focusOnOpen,
   panelRef,
   tabKey,
@@ -469,13 +493,15 @@ export function useOverlayPanelFocus({
     if (activeFocus) panelRef.current?.focus?.({ preventScroll: true });
   }, [activeFocus, tabKey, panelRef]);
 
+  const modal = isOverlay && (isModal ?? true);
   const panelProps = useMemo<OverlayPanelAriaProps>(
     () => ({
       tabIndex: -1,
-      ...(isOverlay ? { role: 'dialog' as const, 'aria-modal': true as const } : {}),
+      ...(isOverlay ? { role: 'dialog' as const } : {}),
+      ...(modal ? { 'aria-modal': true as const } : {}),
       ...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {}),
     }),
-    [isOverlay, ariaLabelledBy],
+    [isOverlay, modal, ariaLabelledBy],
   );
 
   return { panelProps };

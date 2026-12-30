@@ -434,7 +434,8 @@ describe('OsmatContextSidebar dialog semantics & non-drawer focus', () => {
         createElement(OsmatContextSidebar, { store: makeSidebarStore('review'), isMobile: false, isOverlay: true }),
       ),
     );
-    expect(compactHtml).toMatch(/<div [^>]*id="osmat-context-sidebar"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="context-tool-title"/);
+    expect(compactHtml).toMatch(/<div [^>]*id="osmat-context-sidebar"[^>]*role="dialog"[^>]*aria-labelledby="context-tool-title"/);
+    expect(compactHtml).not.toContain('aria-modal');
 
     const dockedHtml = renderToStaticMarkup(
       createElement(
@@ -525,7 +526,7 @@ describe('OsmatContextSidebar dialog semantics & non-drawer focus', () => {
           expect(newEl?.type).toBe(toOverlay ? 'div' : 'aside');
           if (toOverlay) {
             expect(newEl?.props.role).toBe('dialog');
-            expect(newEl?.props['aria-modal']).toBe(true);
+            expect(newEl?.props['aria-modal']).toBeUndefined();
           } else {
             expect(newEl?.props.role).toBeUndefined();
             expect(newEl?.props['aria-modal']).toBeUndefined();

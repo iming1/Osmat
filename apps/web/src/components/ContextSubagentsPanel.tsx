@@ -81,7 +81,7 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
       if (restoreId) {
         returnFocusId.current = null;
         const row = children.find(item => sameProviderSessionId(item.providerSessionId, restoreId));
-        ((row ? rowRefs.current.get(row.key) : null) ?? listRef.current)?.focus?.({ preventScroll: true });
+        ((row ? rowRefs.current.get(conversationSelectionKey(row)) : null) ?? listRef.current)?.focus?.({ preventScroll: true });
       }
       return;
     }
@@ -113,8 +113,10 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
       {children.length === 0 && <div className="ctx-subagent-empty">
         <IconSwarm size={24} />{isEn ? 'No subagents in this session' : '此会话暂无子代理'}
       </div>}
-      {children.map((item, position) => (
-        <button type="button" key={item.key} ref={el => { if (el) rowRefs.current.set(item.key, el); else rowRefs.current.delete(item.key); }} className="ah-tree-subrow" onClick={() => void read(item)}>
+      {children.map((item, position) => {
+        const rowKey = conversationSelectionKey(item);
+        return (
+        <button type="button" key={rowKey} ref={el => { if (el) rowRefs.current.set(rowKey, el); else rowRefs.current.delete(rowKey); }} className="ah-tree-subrow" onClick={() => void read(item)}>
           <span className={`ah-tree-subdot is-${item.status.dotClass}`} aria-hidden="true" />
           <span className="ah-tree-subcopy">
             <span className="ah-tree-subtitle">{labels[position]}</span>
@@ -124,7 +126,8 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
           {item.hubSessionId && <SessionUnreadDot sessionKey={`ah:${item.runnerId}::${item.hubSessionId}`} isEn={isEn} />}
           <IconChevronRight size={16} />
         </button>
-      ))}
+        );
+      })}
     </section>
   );
   const isActive = active && active.runnerId === child.runnerId && active.hubSessionId === child.hubSessionId;
