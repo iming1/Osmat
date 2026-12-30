@@ -57,7 +57,7 @@ export async function dispatchRemotePrompt(params: PromptDispatch) {
     const rejected = res.outcome === 'failed' && receipt?.status === 'rejected' && receipt.client_cmd_id === clientCmdId &&
       (!envelope?.client_cmd_id || envelope.client_cmd_id === clientCmdId) &&
       (!envelope?.hub_session_id || envelope.hub_session_id === hubSessionId) && matchesPromptReceipt(entry, receipt);
-    if (params.sameConnection() && (res.ok || res.outcome === 'not_delivered' || rejected)) {
+    if (params.sameConnection() && (res.ok || res.outcome !== 'indeterminate')) {
       clearDirectPromptCmdId(runnerId, hubSessionId, clientCmdId);
     }
     return { res, command, acquireControl, startedAt, rejection: rejected ? receipt.code : undefined, cancelled: false };
