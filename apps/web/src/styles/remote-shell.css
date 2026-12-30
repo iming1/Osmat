@@ -581,8 +581,8 @@
   height: 34px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid var(--remote-line);
-  background: var(--well-bg);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--remote-ink);
   cursor: pointer;
   flex-shrink: 0;
