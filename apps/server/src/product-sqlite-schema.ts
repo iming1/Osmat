@@ -20,7 +20,7 @@ import {
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
 import { extractEntryContent, tokenizeForFts } from './product-sqlite-search.js';
-import { backfillSessionHasBranches } from './session-page-helpers.js';
+import { backfillSessionHasBranches, BRANCH_NODE_SQL } from './session-page-helpers.js';
 import { clearCleanSqliteClose, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export {
@@ -219,6 +219,9 @@ const PRODUCT_SQLITE_PRAGMAS_SQL = `
   PRAGMA foreign_keys = ON;
 `;
 
+const BRANCH_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_entries_branch_nodes
+  ON session_entries (session_id, seq, ${BRANCH_NODE_SQL});`;
+
 const PRODUCT_SQLITE_CORE_DDL_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -262,6 +265,7 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_entries_session_seq
     ON session_entries (session_id, seq ASC);
+  ${BRANCH_INDEX_SQL}
 
   CREATE TABLE IF NOT EXISTS checkpoints (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -333,6 +337,7 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
   if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION) {
     const columns = readSessionColumns(db);
     if (columns.has('assistant_id') && columns.has('assistant_instruction')) {
+      db.exec(BRANCH_INDEX_SQL);
       return probeFtsTableAvailable(db) ? 'unicode61' : 'none';
     }
   }
