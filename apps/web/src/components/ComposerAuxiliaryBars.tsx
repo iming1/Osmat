@@ -2,7 +2,6 @@
  * Osmat — Composer Auxiliary Chrome Bars & Attachment Helpers (`ComposerAuxiliaryBars.tsx`).
  * Extracted from `OsmatRemoteComposer.tsx` for strict single-file hygiene:
  * - Approval confirmation bar (`ComposerApprovalBanner`)
- * - Mobile folded composer pill (`ComposerFoldedPill`)
  * - Quoted snippets tray (`ComposerQuotesTray`)
  * - Queued prompt bar (`ComposerQueuedBar`)
  * - Local file attachment reader & Welcome <-> Session draft scope synchronizer
@@ -46,7 +45,7 @@ import {
 const AgentHubRemoteFolderModal = lazy(() =>
   import('./AgentHubRemoteFolderModal').then((m) => ({ default: m.AgentHubRemoteFolderModal })),
 );
-import { IconClose, IconFileText, IconPlus, IconQuote, IconShieldKey } from './Icons';
+import { IconClose, IconFileText, IconQuote, IconShieldKey } from './Icons';
 import { RemoteMessageImages } from './RemoteMessageImages';
 
 const MAX_TEXT_ATTACHMENT_CHARS = 48_000;
@@ -609,16 +608,6 @@ export function ComposerApprovalBanner({
   );
 }
 
-export function ComposerFoldedPill({ onExpand }: { onExpand: () => void }) {
-  const { t } = useI18n();
-  return (
-    <button type="button" className="remote-composer-folded" onClick={onExpand}>
-      <span>{t.composerFolded}</span>
-      <IconPlus size={16} />
-    </button>
-  );
-}
-
 export function ComposerQuotesTray({
   quotes,
   onRemove,
@@ -665,7 +654,7 @@ export function ComposerQueuedBar({
   running: boolean;
   onPromoteToSteer?: (id: string) => Promise<void>;
   onRemoveItem?: (id: string) => void;
-  onEditItem?: (id: string) => void;
+  onEditItem?: (id: string) => boolean | Promise<boolean | void> | void;
   onCancel: () => void;
 }) {
   const { locale } = useI18n();
