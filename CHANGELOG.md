@@ -136,6 +136,8 @@
 - 修复三处未读状态跨模块失步：在 `SessionReadProvider` 中纳入 `store.rightSidebarOpen` 依赖以在移动端/窄屏关闭右侧抽屉解除 `inert` 后立即消除活跃会话未读（不破坏桌面端常驻侧栏），本地分支会话优先按 `activeLeafId` 解析末条回复标识以避免全量历史加载后被兄弟分支末项误报未读；在 `useAgentHubStore` 拒绝落后后台快照提前返回前，若非 `reconcile` 且本地已载入实时历史则补置 `historyVerified = true`，防止远端活跃会话未读卡死。
 - 修复 Web 网关设置页布局截断、推送状态不可见与英文文案残留：为审计范围 `SegmentedControl` 解除窄收缩截断并在 `<= 640px` 窄屏下为配对绑定码行、设备/会话操作头与账号头像栏增加响应式换行；将 `PlatformNotificationsPanel` 拆分至独立模块并在浏览器推送区行内直出非默认状态与错误原因；清理 `ContextHostTelemetryCard` 空状态旧 `AgentHub` 文案并按是否位于设置页区分指引；基于 `resolveActiveLocale` 本地化 `formatArchiveSyncFailureToast` 英文提示。
 - 修复本地 MCP 工作区首次保存自动信任授权并立即拉起 stdio 进程、以及多编辑器同名候选默认全选导致导入返回 400 `duplicate_selection` 的问题：`saveLocalMcpConfigAndReload` 不再在保存 `.Osmat/mcp.json` 时自动调用 `approveProjectMcpConfig`，统一由 `POST /v1/mcp/local/trust` 完成显式 SHA-256 信任授权；同步对齐 `LocalMcpAddDialog` 与 `LocalMcpCatalogDialog` 的工作区 stdio 中英文信任提示，并在 `LocalMcpImportDialog` 中按服务名默认仅勾选首个非冲突候选、勾选同名来源时自动互斥取消同级选项并展示 `Same name` / `同名来源` 徽标（服务端 `duplicate_selection` 校验保持不变）。
+- 修复 Windows 锁屏或断开 RDP 后 5 分钟内误静默手机推送的问题：`osmat-win-driver` 的 `sample_activity` 接入 `DesktopSession::current()` 判定并通过无 FFI 纯函数 `resolve_activity_for_session`（`system_telemetry_helpers.rs`）在 `Locked` / `Disconnected` 会话下立即上报 `activityState: "idle"`（保留真实 `idle_seconds` 或失败时返回 `None`，不伪造空闲时长），`Ready` / `Unknown` 会话保持原有 `GetLastInputInfo` 300 秒阈值、32 位溢出与时钟前偏逻辑，并补充 Rust 单元测试及服务端 FCM 回归测试。
+
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
