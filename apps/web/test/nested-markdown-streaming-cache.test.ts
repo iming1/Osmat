@@ -81,7 +81,7 @@ vi.mock('../src/components/MarkdownExtras', async (importOriginal) => {
 });
 
 import { MarkdownBlockItem, RemoteLinkContext } from '../src/components/MarkdownCodeAndBlocks';
-import { splitMarkdownBlocks } from '../src/components/MarkdownExtras';
+import { buildListTree, splitMarkdownBlocks } from '../src/components/MarkdownExtras';
 import { parseMarkdownAlert, visitMarkdownHighlightSegments } from '../src/components/markdownInlineParser';
 import { MarkdownView } from '../src/components/MarkdownView';
 import { NestedMarkdownBody, type NestedMarkdownBlockProps } from '../src/components/NestedMarkdownBody';
@@ -169,6 +169,24 @@ afterEach(() => {
 
 describe('NestedMarkdownBody streaming cache & parity', () => {
   const alertWithCode = ['> [!NOTE]', '> ```txt', '> alpha', '>', '> beta', '> ```'].join('\n');
+
+  it.each(['', '> [!TIP]\n'])('uses the current marker width for loose list continuations, prefix=%s', (prefix) => {
+    const render = (source: string) => {
+      const content = prefix + source.split('\n').map(line => prefix ? `> ${line}` : line).join('\n');
+      return renderToStaticMarkup(createElement(MarkdownView, { content }));
+    };
+    expect(render('10) Alpha\n\n   - Beta')).toContain('<ul class="md-list">');
+    expect(render('10) Alpha\n\n    - Beta')).toContain('<ul class="md-list md-list-nested">');
+    expect(render('100. Alpha\n\n  Beta')).toMatch(/<p class="md-paragraph">\s*Beta<\/p>/);
+    expect(render('100. Alpha\n\n     Beta')).not.toContain('<p class="md-paragraph">');
+    expect(render('9. A\n\n10. B\n\n   - C')).not.toContain('md-list-nested');
+  });
+
+  it('dedents to the nearest list item whose content indentation is met after a blank', () => {
+    const rows = ['1. A', '   10) B', ''];
+    expect(buildListTree([...rows, '     - C'])[0]?.children.map(item => item.text)).toEqual(['B', 'C']);
+    expect(buildListTree([...rows, '       - C'])[0]?.children[0]?.children[0]?.text).toBe('C');
+  });
 
   it.each(['', '> [!TIP]\n'])('starts new sibling lists when markers change, prefix=%s', (prefix) => {
     const rows = ['1. Alpha', '', '7) Beta', '   - First', '', '   + Second', '8) Gamma', '', '* Last', '', '- Done'];
