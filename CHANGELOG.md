@@ -15,6 +15,7 @@
 - 全新安装 Magpie 直接从默认值生成配置，不再先删除旧文件。默认配置写入失败时不挂接新存储，仍可显式迁移原配置。
 - 修复 `MagpiePluginLifecycleHost.install()` 从 `not_installed` 全新安装时静默吸收未迁移 `<dataDir>/magpie-plugin.json` 的问题：首次安装前清理未迁移的旧版配置文件并以干净默认配置落盘，省略 `enabled` 时默认进入 `installed_disabled` 且保持 `migratedFromLegacy: false`；已安装时的幂等 `install` 与显式 `migrateLegacy()` 迁移路径保持不变。
 - 加固 Web 平台网关认证刷新、启动重试、断线重连与请求清理：`PlatformGatewayShell` 为 `refreshAccount` 与 `notifyAuthExpired` 增加 `mountedRef` / `signingOutRef` / `authGenRef` 代次围栏，防止过期 `/v1/auth/me` 响应在登出或会话失效后复活旧账号；为 `loadBootAccount` 增加 `bootSeqRef` / `bootInFlightRef` 去重与重试禁用态，在重试成功前保留网关错误视图并保护预加载不被陈旧失败误清空；`AccountGateView` 在 `/v1/auth/status` 失败时监听 `online` 与在线态 `OSMAT_POWER_RESUMED_EVENT` 自动重试并清理监听；`platformFetch` 改用 `try / finally` 释放 12 秒回退定时器与 `callerSignal` 中止监听。
+- 修复右栏子代理列表（`ContextSubagentsPanel`）按钮在由合成/发现候选态提升为已绑定会话时因 `key` 前缀变化导致卸载重挂与键盘焦点丢失的问题：扩展 `conversationSelectionKey` 支持 `AgentHubSidebarSubItem`（缺省 `providerSessionId` 时安全回退至 `key`），并在 `ContextSubagentsPanel` 中改用 `conversationSelectionKey(item)` 与顶层会话行对齐，补充回归测试验证节点引用与 `document.activeElement` 保持不变。
 - 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
 - 本机及工作站的进度圈按当前回合的实际操作显示检索、读取、修改、Git、构建、测试、回复等状态。工具输出不再替换原命令，后台任务不抢占前台图标。
