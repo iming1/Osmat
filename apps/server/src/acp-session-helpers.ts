@@ -723,3 +723,29 @@ function readHubEndpoint() {
   return { url: 'http://127.0.0.1:4390', token: envToken };
 }`;
 }
+
+/**
+ * Generates the zero-dependency JS Hub error parser helpers embedded into
+ * the standalone ACP plugin bridge (`index.mjs`), preserving Hub `code`,
+ * `message`, and `error` fields with a clean HTTP status fallback.
+ */
+export function buildAcpBridgeHubErrorSnippet(): string {
+  return `function formatHubError(data, status, fallback) {
+  const code = typeof data?.code === 'string' && data.code.trim() ? data.code.trim() : '';
+  const message = typeof data?.message === 'string' && data.message.trim() ? data.message.trim() : '';
+  const error = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+  const detail = message || error;
+  const suffix = ' (HTTP ' + status + ')';
+  if (code && detail) {
+    return (detail.includes(code) ? detail : code + ': ' + detail) + suffix;
+  }
+  if (detail) return detail + suffix;
+  if (code) return code + suffix;
+  return fallback + suffix;
+}
+
+async function readHubErrorMessage(res, fallback) {
+  const data = await res.json().catch(() => null);
+  return formatHubError(data, res.status, fallback);
+}`;
+}
