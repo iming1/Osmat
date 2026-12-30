@@ -1,6 +1,7 @@
 package dev.tanner.osmat.agenthub
 
 import android.os.Build
+import android.os.SystemClock
 import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -37,6 +38,7 @@ internal class MobileNodeRelayWorker(
     private val executeCommand: (action: String, params: JsonObject) -> JsonObject,
     private val powerPolicy: MobileNodeRelayPowerPolicy = MobileNodeRelayPowerPolicy(),
     private val createCommandExecutor: () -> ExecutorService = { defaultCommandExecutor() },
+    private val monotonicClockMs: () -> Long = { defaultMonotonicClockMs() },
     private val nowNanos: () -> Long = System::nanoTime,
 ) : AutoCloseable {
 
@@ -257,7 +259,7 @@ internal class MobileNodeRelayWorker(
     private fun runMobileNodeLoop() {
         var errorBackoffMs = powerPolicy.initialErrorBackoffMs
         var unsupportedBackoffMs = INITIAL_UNSUPPORTED_BACKOFF_MS
-        var lastHeartbeatAtMs = 0L
+        var lastHeartbeatAtMs: Long? = null
         var seenGeneration = currentResetGeneration()
         var seenScreenGeneration = screenGeneration.get()
         val deviceName = "${Build.MANUFACTURER ?: "Android"} ${Build.MODEL ?: "Phone"}".trim()
@@ -268,7 +270,7 @@ internal class MobileNodeRelayWorker(
             if (currentGen != seenGeneration) {
                 Thread.interrupted()
                 seenGeneration = currentGen
-                lastHeartbeatAtMs = 0L
+                lastHeartbeatAtMs = null
                 errorBackoffMs = powerPolicy.initialErrorBackoffMs
                 unsupportedBackoffMs = INITIAL_UNSUPPORTED_BACKOFF_MS
             }
@@ -276,7 +278,7 @@ internal class MobileNodeRelayWorker(
             if (currentScreenGen != seenScreenGeneration) {
                 seenScreenGeneration = currentScreenGen
                 if (screenInteractive.get()) {
-                    lastHeartbeatAtMs = 0L
+                    lastHeartbeatAtMs = null
                     errorBackoffMs = powerPolicy.initialErrorBackoffMs
                 }
             }
@@ -294,13 +296,14 @@ internal class MobileNodeRelayWorker(
             val cfg = configStore.getAgentHubConfig()
             val hasAuth = cfg.baseUrl.isNotBlank() && (cfg.token.isNotBlank() || cfg.cookie.isNotBlank())
             if (!isRemoteControlAllowed() || !hasAuth) {
-                lastHeartbeatAtMs = 0L
+                lastHeartbeatAtMs = null
                 waitInterruptibly(IDLE_DISABLED_WAIT_MS, seqBefore)
                 continue
             }
 
-            val now = System.currentTimeMillis()
-            if (lastHeartbeatAtMs == 0L || (now - lastHeartbeatAtMs) >= HEARTBEAT_INTERVAL_MS) {
+            val now = monotonicClockMs()
+            val lastHb = lastHeartbeatAtMs
+            if (lastHb == null || (now - lastHb) >= HEARTBEAT_INTERVAL_MS) {
                 val hbPayload = buildJsonObject {
                     put("node_id", nodeId)
                     put("device_name", deviceName)
@@ -322,6 +325,7 @@ internal class MobileNodeRelayWorker(
                 }
                 val (hbGen, hbNetGen) = synchronized(stateLock) { resetGeneration to networkGeneration }
                 val hbScreenGen = screenGeneration.get()
+                val hbWakeSeq = currentWakeSeq()
                 val hbRes = agentHubClient.proxyJson(
                     "POST",
                     "/v3/remote/mobile-nodes/heartbeat",
@@ -339,7 +343,7 @@ internal class MobileNodeRelayWorker(
                 )
                 if (isAccountSwitchSuspended() || currentResetGeneration() != hbGen) {
                     Thread.interrupted()
-                    lastHeartbeatAtMs = 0L
+                    lastHeartbeatAtMs = null
                     errorBackoffMs = powerPolicy.initialErrorBackoffMs
                     unsupportedBackoffMs = INITIAL_UNSUPPORTED_BACKOFF_MS
                     continue
@@ -360,16 +364,16 @@ internal class MobileNodeRelayWorker(
                     continue
                 }
                 if (hbRes.status == 404 || hbRes.status == 501) {
-                    waitInterruptibly(unsupportedBackoffMs, currentWakeSeq())
+                    waitInterruptibly(unsupportedBackoffMs, hbWakeSeq)
                     unsupportedBackoffMs = (unsupportedBackoffMs * 2).coerceAtMost(MAX_UNSUPPORTED_BACKOFF_MS)
                     continue
                 }
                 if (!hbRes.ok) {
-                    waitFailureBackoff(hbRes, errorBackoffMs)
+                    waitFailureBackoff(hbRes, errorBackoffMs, hbWakeSeq)
                     errorBackoffMs = powerPolicy.nextErrorBackoffMs(errorBackoffMs, screenInteractive.get())
                     continue
                 }
-                lastHeartbeatAtMs = System.currentTimeMillis()
+                lastHeartbeatAtMs = monotonicClockMs()
                 errorBackoffMs = powerPolicy.initialErrorBackoffMs
                 unsupportedBackoffMs = INITIAL_UNSUPPORTED_BACKOFF_MS
             }
@@ -383,7 +387,8 @@ internal class MobileNodeRelayWorker(
             }
             val (pollGen, pollNetGen) = synchronized(stateLock) { resetGeneration to networkGeneration }
             val pollScreenGen = screenGeneration.get()
-            val pollStart = System.currentTimeMillis()
+            val pollWakeSeq = currentWakeSeq()
+            val pollStart = monotonicClockMs()
             val pollRes = agentHubClient.proxyJson(
                 method = "GET",
                 pathWithQuery = "/v3/remote/mobile-nodes/$encodedNode/poll?wait_ms=$LONG_POLL_WAIT_MS",
@@ -402,7 +407,7 @@ internal class MobileNodeRelayWorker(
             )
             if (isAccountSwitchSuspended() || currentResetGeneration() != pollGen) {
                 Thread.interrupted()
-                lastHeartbeatAtMs = 0L
+                lastHeartbeatAtMs = null
                 errorBackoffMs = powerPolicy.initialErrorBackoffMs
                 unsupportedBackoffMs = INITIAL_UNSUPPORTED_BACKOFF_MS
                 continue
@@ -423,12 +428,12 @@ internal class MobileNodeRelayWorker(
                 continue
             }
             if (pollRes.status == 404 || pollRes.status == 501) {
-                waitInterruptibly(unsupportedBackoffMs, currentWakeSeq())
+                waitInterruptibly(unsupportedBackoffMs, pollWakeSeq)
                 unsupportedBackoffMs = (unsupportedBackoffMs * 2).coerceAtMost(MAX_UNSUPPORTED_BACKOFF_MS)
                 continue
             }
             if (!pollRes.ok) {
-                waitFailureBackoff(pollRes, errorBackoffMs)
+                waitFailureBackoff(pollRes, errorBackoffMs, pollWakeSeq)
                 errorBackoffMs = powerPolicy.nextErrorBackoffMs(errorBackoffMs, screenInteractive.get())
                 continue
             }
@@ -440,9 +445,9 @@ internal class MobileNodeRelayWorker(
                 continue
             }
             if (!dispatched) {
-                val elapsed = System.currentTimeMillis() - pollStart
+                val elapsed = monotonicClockMs() - pollStart
                 if (elapsed < FAST_POLL_FLOOR_MS) {
-                    waitInterruptibly(FAST_POLL_SLEEP_MS, currentWakeSeq())
+                    waitInterruptibly(FAST_POLL_SLEEP_MS, pollWakeSeq)
                 }
             }
         }
@@ -628,15 +633,18 @@ internal class MobileNodeRelayWorker(
     private fun waitFailureBackoff(
         res: AgentHubGatewayClient.GatewayCallResult,
         errorBackoffMs: Long,
+        preRequestWakeSeq: Long,
     ) {
+        if (res.status != 429 && currentWakeSeq() != preRequestWakeSeq) return
+        val trackCooldown = res.status == 429 || res.status == 503
         NativeAgentHubStreamPolicy.waitBackoffOrCooldown(
             delayMs = computeFailureDelayMs(res, errorBackoffMs),
-            trackCooldown = res.status == 429 || res.status == 503,
+            trackCooldown = trackCooldown,
             nowNanos = nowNanos,
             setCooldownDeadline = { cooldownUntilNanos = it },
             getCooldownDeadline = { cooldownUntilNanos },
             shouldContinue = { relayRunning.get() && isNetworkAvailable() && !isAccountSwitchSuspended() },
-            awaitMs = { ms -> waitInterruptibly(ms, currentWakeSeq()) },
+            awaitMs = { ms -> waitInterruptibly(ms, if (trackCooldown) currentWakeSeq() else preRequestWakeSeq) },
         )
     }
 
@@ -679,6 +687,11 @@ internal class MobileNodeRelayWorker(
         private const val RESULT_POST_MAX_ATTEMPTS = 3
         private val RESULT_POST_RETRY_BACKOFF_MS = longArrayOf(250L, 750L)
         private const val QUEUE_FULL_RESULT_READ_TIMEOUT_MS = 3_000
+
+        private fun defaultMonotonicClockMs(): Long {
+            val elapsed = SystemClock.elapsedRealtime()
+            return if (elapsed > 0L) elapsed else TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+        }
 
         private fun defaultCommandExecutor(): ExecutorService = ThreadPoolExecutor(
             1,
