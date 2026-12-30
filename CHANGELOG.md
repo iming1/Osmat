@@ -17,6 +17,7 @@
 - Gemini 工具参数转换只沿 JSON 自有字段解析本地引用，保留 `__proto__`、`constructor` 等合法参数名，避免必填字段在序列化请求时消失。
 - 修复 `@osmat/plugins` 原生 Gemini 与 Codex Mini 请求契约：`sanitizeSchemaForGemini` 递归内联本地 `$defs`/`definitions` 的 `$ref`（带循环检测）、规范化可空联合 `type` 与 `const`/非字符串 `enum` 并剥离不支持的 JSON Schema 关键字与非 `enum`/`date-time` 格式；`resolveGeminiGenerationConfig` 将 `gemini-2.5-flash`（含 Flash-Lite）思考预算上限约束为 `24576`（保留 Pro 的 `32768`）；`isOpenAiReasoningModel` 纳入 `codex-mini` 以锁定采样参数并在 Completions 路径改用 `max_completion_tokens`。
 - 模型流式客户端（`@osmat/plugins`）现对 HTTP 408、首段增量前的空流/提前断开（`Unexpected EOF`）及 SSE 空闲超时自动按退避重试并隔离新连接；首段输出后中断仍保持 `streamInterrupted: true` 不重放，Chat Completions 的 `finish_reason: "error"` 明确按失败终止而非误判正常完成。
+- 修复 Codex 接管与释放控制权在 HTTP 202 排队轮询期间忽略绑定漂移与指令丢失的问题：`controlCommand` 每次轮询校验 `detail.data.binding` 的 `host_generation`、`hub_session_id` 及空绑定状态并在漂移或解绑时立即以未知结果退出（不重复提交指令），同时对连续 3 次未找到对应 `client_cmd_id` 的排队指令快速终止，避免前端最长卡死 90 秒。
 - 工作区 MCP 配置变更后，原有授权不再有效。跨主目录回归覆盖旧进程回收、单独重新授权及未授权目录重载不干扰已授权进程。
 - 修复 Dovet Web 端在实时流重连与远端删除频道/撤回消息后的状态漂移：断线重连收到 `connected(ws)` 时静默回补频道列表、`osmat` 与当前活跃房间（跳过首次挂载连接）；远端 `channelRemoved` 移除当前房间时同步清零 `osmat` 未读并静默刷新；输入框 Dovet 选择器与工作台弹窗（撤回确认、图片灯箱、删除频道确认）在目标消失、切房或 `serviceRevision` 变化时自动对账回退或关闭。
 - 统一 Antigravity Swarm 服务端与面板成员状态分类（`RUNNING`/`ACTIVE` 为执行中、`WAITING`/`IDLE`/`READY` 为待命中并计入 `activeCount`，`KILLED`/`ENDED` 为已结束，其余为已停止），为当前成员补充 `aria-current="true"`，补齐面板内嵌焦点环、粗指针 44px 触控热区、非活跃状态点对比度及刷新/切换失败的行内重试提示。
