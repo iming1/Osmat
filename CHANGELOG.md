@@ -138,6 +138,7 @@
 - 修复本地 MCP 工作区首次保存自动信任授权并立即拉起 stdio 进程、以及多编辑器同名候选默认全选导致导入返回 400 `duplicate_selection` 的问题：`saveLocalMcpConfigAndReload` 不再在保存 `.Osmat/mcp.json` 时自动调用 `approveProjectMcpConfig`，统一由 `POST /v1/mcp/local/trust` 完成显式 SHA-256 信任授权；同步对齐 `LocalMcpAddDialog` 与 `LocalMcpCatalogDialog` 的工作区 stdio 中英文信任提示，并在 `LocalMcpImportDialog` 中按服务名默认仅勾选首个非冲突候选、勾选同名来源时自动互斥取消同级选项并展示 `Same name` / `同名来源` 徽标（服务端 `duplicate_selection` 校验保持不变）。
 - 修复 Windows 锁屏或断开 RDP 后 5 分钟内误静默手机推送的问题：`osmat-win-driver` 的 `sample_activity` 接入 `DesktopSession::current()` 判定并通过无 FFI 纯函数 `resolve_activity_for_session`（`system_telemetry_helpers.rs`）在 `Locked` / `Disconnected` 会话下立即上报 `activityState: "idle"`（保留真实 `idle_seconds` 或失败时返回 `None`，不伪造空闲时长），`Ready` / `Unknown` 会话保持原有 `GetLastInputInfo` 300 秒阈值、32 位溢出与时钟前偏逻辑，并补充 Rust 单元测试及服务端 FCM 回归测试。
 
+- Android 本机运行时补齐只读 Plan Mode 强制约束：在 `OnDeviceToolCatalog` 集中只读工具目录过滤、`isPlanModeReadonlyToolCall` 混合工具动作判定与 `<plan_mode_readonly>` 提示块；`OnDeviceContextTools` 在 Plan Mode 下保留 `todo_write` 活跃且限制 `tool_search`/`restoreTools` 仅限只读目录；`OnDeviceAgentRunner.runGuardedToolCall` 在审批评估前无条件以 `[PLAN_MODE_READONLY]` 硬阻断写入与变更调用（不受 `disableApprovals` 或 `sessionAllowedTools` 绕过），`OnDeviceAgentHelpers` 注入只读提示并豁免 Plan Mode 审批弹窗，`GET /v1/tools` 支持透传可选 `permissionPolicy` 查询参数，并补充 JVM 回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
