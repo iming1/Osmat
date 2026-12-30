@@ -480,7 +480,7 @@ export function buildBgProcessToolsRuntime(options: {
   manager?: BackgroundProcessManager;
   sessionId?: string;
   scopeKey?: string;
-  shellError?: (command: string, cwd?: string) => string | undefined;
+  shellError?: (command: string, cwd?: string) => string | undefined | Promise<string | undefined>;
   readonly?: boolean;
 }): {
   runtimeId: string;
@@ -515,7 +515,7 @@ export function buildBgProcessToolsRuntime(options: {
     const command = String(call.input.command ?? '');
     if (action === 'start') {
       const cwd = typeof call.input.cwd === 'string' ? call.input.cwd : undefined;
-      const error = options.shellError?.(command, cwd);
+      const error = await options.shellError?.(command, cwd);
       if (error) return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
       if (options.readonly) {
         const readonlyError = 'BLOCKED (READONLY_MODE): Cannot start background processes in readonly mode.';
@@ -558,7 +558,7 @@ export function buildBgProcessToolsRuntime(options: {
         if (!task) {
           return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unknown background taskId "${taskId}".` }) };
         }
-        const error = options.shellError(task.command, task.cwd) ?? options.shellError(stdinInput, task.cwd);
+        const error = (await options.shellError(task.command, task.cwd)) ?? (await options.shellError(stdinInput, task.cwd));
         if (error) return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
       }
       const res = manager.writeStdin(
@@ -582,7 +582,7 @@ export function buildBgProcessToolsRuntime(options: {
         if (!task) {
           return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unknown background taskId "${taskId}".` }) };
         }
-        const error = options.shellError(task.command, task.cwd);
+        const error = await options.shellError(task.command, task.cwd);
         if (error) return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
       }
       const res = await manager.stopTask(taskId, options.workspaceRoot, options.sessionId, options.scopeKey);
