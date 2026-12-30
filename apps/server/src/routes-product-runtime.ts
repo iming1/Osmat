@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
 import type {
   ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile,
-  TerminalEngineKind,
+  ResolvedHarnessMode, TerminalEngineKind,
 } from '@osmat/protocol';
 import {
   analyzeTaskPrompt, formatShanghaiDate, initializeLoopToolSurface,
@@ -38,6 +38,7 @@ import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
 import {
   attachGatewayAdapterToStreamTurn,
+  attachKeyPoolToStreamTurn,
   isFallbackMagpieAllowed,
   resolveFallbackMagpieUrl,
   resolveGatewayAdapter,
@@ -372,6 +373,7 @@ export async function handleProductRuntimeRoute(
     }
     const effectiveActiveLeafId = hasBranchParent ? branchParent : session.activeLeafId;
     let streamedPersistCount = 0;
+    let fallbackHarnessMode: ResolvedHarnessMode = requestedMode === 'auto' ? 'pi-sovereign' : requestedMode;
 
     const runEpoch = productStore.getSessionEpoch(session.sessionId);
     const maxTurns = typeof body.maxTurns === 'number' && Number.isFinite(body.maxTurns) ? Math.max(1, Math.min(64, Math.floor(body.maxTurns))) : 25;
@@ -482,10 +484,22 @@ export async function handleProductRuntimeRoute(
           : typeof body.apiKey === 'string' && body.apiKey.trim()
             ? body.apiKey
             : '';
-      const { apiKey, hasExplicitKey: hasExplicitRunKey } = resolveUpstreamApiKey({
+      const activeProfile =
+        (settings.modelProfiles ?? []).find((p) => p.id === settings.activeModelProfileId) ??
+        settings.modelProfiles?.[0];
+      const {
+        apiKey,
+        apiKeyPool,
+        enabledPoolKeys,
+        poolScopeKey,
+        hasExplicitKey: hasExplicitRunKey,
+        allowStoredKey,
+      } = resolveUpstreamApiKey({
         endpointBase,
         storedBaseUrl: configuredStoredBase,
         storedApiKey: settings.upstreamApiKey,
+        storedApiKeys: activeProfile?.apiKeys,
+        profileId: activeProfile?.id,
         requestedBaseOverride,
         rawExplicitKey: rawRunKey,
       });
@@ -535,6 +549,7 @@ export async function handleProductRuntimeRoute(
       const taskProfile = analyzeTaskPrompt(effectivePrompt, requestedPlane === 'phone-direct-api' ? 'android' : 'desktop');
       if (attachedImages) taskProfile.hasVisualInput = true;
       const decision = routeTaskAndModel(model, taskProfile, effectiveDiy, requestedMode);
+      fallbackHarnessMode = decision.resolvedMode;
       runCtrl.acceptsSteerImages = !decision.enabledGuards.includes('multimodal-context-firewall');
       if (isReasoningEffort(requestedEffort) && model.supportedEfforts.includes(requestedEffort)) {
         decision.recommendedEffort = requestedEffort;
@@ -563,7 +578,14 @@ export async function handleProductRuntimeRoute(
       });
 
       const baseStreamTurn = createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl);
-      const streamTurnWithAdapter = attachGatewayAdapterToStreamTurn(baseStreamTurn, gatewayAdapter, endpointBase);
+      const streamTurnWithPool = !hasExplicitRunKey && allowStoredKey && enabledPoolKeys.length > 0
+        ? attachKeyPoolToStreamTurn(baseStreamTurn, {
+            poolScopeKey,
+            enabledPoolKeys,
+            initialCandidates: apiKeyPool,
+          })
+        : baseStreamTurn;
+      const streamTurnWithAdapter = attachGatewayAdapterToStreamTurn(streamTurnWithPool, gatewayAdapter, endpointBase);
 
       const composedExtras = composeExtraToolRuntimes([
         options.magpiePlugin?.createMcpToolRuntime(options.fetchImpl) ?? null,
@@ -730,7 +752,8 @@ export async function handleProductRuntimeRoute(
               title: 'User Prompt',
               content: effectivePrompt, memoryWorkspace: null,
               ...(attachedImages ? { images: attachedImages } : {}),
-              harnessMode: 'pi-sovereign',
+              ...(attachedDocuments ? { documents: attachedDocuments } : {}),
+              harnessMode: fallbackHarnessMode,
               modelId: requestedModelId || settings.defaultModelId,
             },
           ],
