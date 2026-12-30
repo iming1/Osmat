@@ -11,7 +11,8 @@ import type {
   EmbeddedAgentDescriptor, ExecutionPlane, HarnessMode, MemoryTargetFile, ModelStrengthProfile,
   WireStreamFn, WorkspaceDirectoryEntry,
 } from '@osmat/protocol';
-import { estimateTextTokens, isPermissionPolicy, isReasoningEffort, projectActiveBranchEntries } from '@osmat/protocol';
+import { estimateTextTokens, isPermissionPolicy, isReasoningEffort, projectActiveBranchEntries, validateAssistantPersonasPatch } from '@osmat/protocol';
+import { resolveSessionCreationPersonaDefaults } from './assistant-persona-runtime.js';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
 import type { AgentHubRunnerSidecarManager } from './agenthub-runner-sidecar.js';
 import type { CollabRuntime } from './routes-collab.js';
@@ -385,8 +386,9 @@ export async function handleOsmatProductRoute(
       return true;
     }
     const profileGenCheck = validateProfilePatchesGenerationParams(body.modelProfiles);
-    if (!profileGenCheck.ok) {
-      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: profileGenCheck.field, message: profileGenCheck.message });
+    const generationCheck = profileGenCheck.ok ? validateAssistantPersonasPatch(body.assistantPersonas) : profileGenCheck;
+    if (!generationCheck.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: generationCheck.field, message: generationCheck.message });
       return true;
     }
     const profilesPatch = parseModelProfilesPatchFromBody(body);
@@ -426,6 +428,7 @@ export async function handleOsmatProductRoute(
       ...(Array.isArray(body.sessionGroups) ? { sessionGroups: body.sessionGroups as ProductSettings['sessionGroups'] } : {}),
       ...(Array.isArray(body.promptSnippets) ? { promptSnippets: body.promptSnippets as ProductSettings['promptSnippets'] } : {}),
       ...(webSearchParsed.patch ? { webSearch: webSearchParsed.patch } : {}),
+      ...(Array.isArray(body.assistantPersonas) ? { assistantPersonas: body.assistantPersonas as ProductSettings['assistantPersonas'] } : {}),
     };
     productStore.updateSettings(patch);
     const updated = productStore.getSettings();
@@ -497,16 +500,18 @@ export async function handleOsmatProductRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGen.field, message: parsedGen.message });
       return true;
     }
+    const personaDefaults = resolveSessionCreationPersonaDefaults({
+      body, settings: productStore.getSettings(),
+      parsedGenParams: parsedGen.value, hasExplicitGenParams: parsedGen.hasField,
+    });
     const session = productStore.createSession({
       sessionId,
       title: typeof body.title === 'string' ? body.title : undefined,
       workspaceLabel: typeof body.workspaceLabel === 'string' ? body.workspaceLabel : undefined,
       workspacePath: validatedWorkspacePath,
       agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
+      ...personaDefaults,
       strengthProfile: typeof body.strengthProfile === 'string' ? (body.strengthProfile as ModelStrengthProfile) : undefined,
-      effort: isReasoningEffort(body.effort) ? body.effort : '',
-      ...(parsedGen.hasField && parsedGen.value ? { generationParams: parsedGen.value } : {}),
-      modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
       harnessMode: typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : undefined,
       ...(isPermissionPolicy(body.permissionPolicy) ? { permissionPolicy: body.permissionPolicy } : {}),
       executionPlane: typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : undefined,
@@ -641,6 +646,8 @@ export async function handleOsmatProductRoute(
           ...(typeof body.workspaceLabel === 'string' ? { workspaceLabel: body.workspaceLabel } : {}),
           ...(clearWorkspace ? { workspacePath: '', workspaceLabel: '' } : validatedWorkspacePath ? { workspacePath: validatedWorkspacePath } : {}),
           ...(typeof body.agentId === 'string' ? { agentId: body.agentId } : {}),
+          ...(body.assistantId === null ? { assistantId: null } : typeof body.assistantId === 'string' ? { assistantId: body.assistantId } : {}),
+          ...(body.assistantInstruction === null ? { assistantInstruction: null } : typeof body.assistantInstruction === 'string' ? { assistantInstruction: body.assistantInstruction } : {}),
           ...(typeof body.strengthProfile === 'string' ? { strengthProfile: body.strengthProfile as ModelStrengthProfile } : {}),
           ...(body.effort === '' || isReasoningEffort(body.effort) ? { effort: body.effort } : {}),
           ...(parsedGen.hasField ? { generationParams: parsedGen.value ?? null } : {}),

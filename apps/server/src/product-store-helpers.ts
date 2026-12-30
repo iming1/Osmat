@@ -6,23 +6,18 @@
 import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import {
-  deriveBranchPreview,
-  isPermissionPolicy,
-  isReasoningEffort,
-  normalizeGenerationParams,
-  normalizeLegacyFlatEntryParents,
-  projectActiveBranchEntries,
-  resolveBranchTodos,
-  resolveEffectiveSessionLeafId,
-  truncateSessionTreeEntries,
+  deriveBranchPreview, isPermissionPolicy, isReasoningEffort, normalizeAssistantInstruction, normalizeGenerationParams,
+  normalizeLegacyFlatEntryParents, projectActiveBranchEntries, resolveBranchTodos,
+  resolveEffectiveSessionLeafId, truncateSessionTreeEntries,
 } from '@osmat/protocol';
+import { applySessionPersonaPatch } from './assistant-persona-runtime.js';
 import type {
   FileCheckpointRecord,
   ModelGenerationParams,
   PermissionPolicy,
   PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, TodoChecklistItem, ToolApprovalDecision, WireUserMessage,
 } from '@osmat/protocol';
-import { getBuiltinSkills } from '@osmat/harness';
+import { formatShanghaiDate, getBuiltinSkills } from '@osmat/harness';
 import { sameGenerationParams } from './generation-params-helpers.js';
 import type { ProductSqliteEngine, SessionSearchHit, SessionSearchOptions, SessionSummaryRow } from './product-sqlite.js';
 import { beginCorruptSqliteQuarantine, isCorruptSqliteError } from './product-sqlite-schema.js';
@@ -105,7 +100,7 @@ export interface ProductStoreOptions {
 
 export type CreateSessionInput = Partial<Pick<
   PersistentChatSession,
-  'sessionId' | 'title' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
+  'sessionId' | 'title' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'assistantId' | 'assistantInstruction' | 'strengthProfile'
   | 'modelId' | 'effort' | 'generationParams' | 'harnessMode' | 'permissionPolicy' | 'executionPlane'
   | 'pinned' | 'archived' | 'groupId' | 'entries' | 'todos' | 'parentSessionId' | 'branchedFromEntryId'
   | 'activeLeafId' | 'allowedTools'
@@ -121,7 +116,12 @@ export type UpdateSessionPatch = Partial<Pick<
   PersistentChatSession,
   'title' | 'pinned' | 'archived' | 'groupId' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
   | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'
->> & { generationParams?: ModelGenerationParams | null; permissionPolicy?: PermissionPolicy | null };
+>> & {
+  generationParams?: ModelGenerationParams | null;
+  permissionPolicy?: PermissionPolicy | null;
+  assistantId?: string | null;
+  assistantInstruction?: string | null;
+};
 
 export type PersistentChatSessionSummary = PersistentChatSession & {
   entryCount?: number;
@@ -129,27 +129,30 @@ export type PersistentChatSessionSummary = PersistentChatSession & {
   summaryOnly?: boolean;
 };
 
+export function conversationDate(createdAt?: string): string {
+  const start = createdAt ? Date.parse(createdAt) : NaN;
+  return formatShanghaiDate(Number.isFinite(start) ? new Date(start) : undefined);
+}
+
 export function cloneEntry(entry: SessionTreeEntry): SessionTreeEntry {
   return {
     ...entry,
     ...(entry.toolInput ? { toolInput: { ...entry.toolInput } } : {}),
     ...(entry.diffStat ? { diffStat: { ...entry.diffStat } } : {}),
-    ...(entry.compaction
-      ? {
-          compaction: {
-            ...entry.compaction,
-            constraints: [...entry.compaction.constraints],
-            ...(entry.compaction.userRules ? { userRules: [...entry.compaction.userRules] } : {}),
-            ...(entry.compaction.identifiers ? { identifiers: [...entry.compaction.identifiers] } : {}),
-            done: [...entry.compaction.done],
-            inProgress: [...entry.compaction.inProgress],
-            keyDecisions: [...entry.compaction.keyDecisions],
-            nextSteps: [...entry.compaction.nextSteps],
-            readFiles: [...entry.compaction.readFiles],
-            modifiedFiles: [...entry.compaction.modifiedFiles],
-          },
-        }
-      : {}),
+    ...(entry.compaction ? {
+      compaction: {
+        ...entry.compaction,
+        constraints: [...entry.compaction.constraints],
+        ...(entry.compaction.userRules ? { userRules: [...entry.compaction.userRules] } : {}),
+        ...(entry.compaction.identifiers ? { identifiers: [...entry.compaction.identifiers] } : {}),
+        done: [...entry.compaction.done],
+        inProgress: [...entry.compaction.inProgress],
+        keyDecisions: [...entry.compaction.keyDecisions],
+        nextSteps: [...entry.compaction.nextSteps],
+        readFiles: [...entry.compaction.readFiles],
+        modifiedFiles: [...entry.compaction.modifiedFiles],
+      },
+    } : {}),
   };
 }
 
@@ -171,6 +174,8 @@ export function sessionToSummaryRow(s: PersistentChatSession): SessionSummaryRow
     workspaceLabel: s.workspaceLabel,
     ...(s.workspacePath ? { workspacePath: s.workspacePath } : {}),
     agentId: s.agentId ?? 'osmat',
+    ...(s.assistantId ? { assistantId: s.assistantId } : {}),
+    ...(s.assistantInstruction ? { assistantInstruction: s.assistantInstruction } : {}),
     strengthProfile: s.strengthProfile ?? 'auto',
     effort: s.effort ?? '',
     ...(s.generationParams ? { generationParams: { ...s.generationParams } } : {}),
@@ -205,6 +210,8 @@ export function summaryRowToSession(
     workspaceLabel: meta.workspaceLabel,
     ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
     agentId: meta.agentId,
+    ...(meta.assistantId ? { assistantId: meta.assistantId } : {}),
+    ...(meta.assistantInstruction ? { assistantInstruction: meta.assistantInstruction } : {}),
     strengthProfile: meta.strengthProfile,
     effort: meta.effort,
     ...(meta.generationParams ? { generationParams: { ...meta.generationParams } } : {}),
@@ -307,6 +314,8 @@ export function buildBranchedSessionInput(
     workspaceLabel: source.workspaceLabel,
     workspacePath: source.workspacePath,
     agentId: source.agentId,
+    ...(source.assistantId ? { assistantId: source.assistantId } : {}),
+    ...(source.assistantInstruction ? { assistantInstruction: source.assistantInstruction } : {}),
     strengthProfile: source.strengthProfile,
     effort: source.effort,
     ...(source.generationParams ? { generationParams: { ...source.generationParams } } : {}),
@@ -486,6 +495,8 @@ export function buildNewSessionRecord(
     workspaceLabel: derivedLabel,
     ...(cleanWsPath ? { workspacePath: resolve(cleanWsPath) } : {}),
     agentId: input.agentId?.trim() || 'osmat',
+    ...(input.assistantId?.trim() ? { assistantId: input.assistantId.trim() } : {}),
+    ...(normalizeAssistantInstruction(input.assistantInstruction) ? { assistantInstruction: normalizeAssistantInstruction(input.assistantInstruction) } : {}),
     strengthProfile: input.strengthProfile && VALID_STRENGTH_PROFILES.has(input.strengthProfile) ? input.strengthProfile : 'auto',
     effort: isReasoningEffort(input.effort) ? input.effort : '',
     ...(generationParams ? { generationParams } : {}),
@@ -604,6 +615,8 @@ export function applySessionMetaPatch(
   if (typeof patch.agentId === 'string' && patch.agentId.trim() && patch.agentId.trim() !== meta.agentId) {
     meta.agentId = patch.agentId.trim(); changed = true;
   }
+  const personaPatch = applySessionPersonaPatch(meta, patch);
+  if (personaPatch.changed) { changed = true; if (personaPatch.invalidateCache) invalidateCache = true; }
   if (patch.strengthProfile && VALID_STRENGTH_PROFILES.has(patch.strengthProfile) && patch.strengthProfile !== meta.strengthProfile) {
     meta.strengthProfile = patch.strengthProfile; invalidateCache = true; changed = true;
   }
@@ -665,6 +678,8 @@ export function applySessionMetaPatch(
       if (meta.workspacePath) hot.workspacePath = meta.workspacePath;
       else delete hot.workspacePath;
       hot.agentId = meta.agentId; hot.strengthProfile = meta.strengthProfile; hot.effort = meta.effort;
+      if (meta.assistantId) hot.assistantId = meta.assistantId; else delete hot.assistantId;
+      if (meta.assistantInstruction) hot.assistantInstruction = meta.assistantInstruction; else delete hot.assistantInstruction;
       if (meta.generationParams) hot.generationParams = { ...meta.generationParams };
       else delete hot.generationParams;
       hot.modelId = meta.modelId; hot.harnessMode = meta.harnessMode;

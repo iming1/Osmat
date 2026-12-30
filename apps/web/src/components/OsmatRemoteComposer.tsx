@@ -40,6 +40,7 @@ import { ComposerRemoteLaunchPermissionControl, RemoteModelControl } from './Com
 import { ComposerRemoteAgentPopover, type RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
 import { ComposerFloatingActions, ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
 import { ComposerWebSearchButton } from './ComposerWebSearchButton';
+import { useComposerPersonaControl } from './ComposerPersonaPicker';
 import { useComposerPromptControl } from './ComposerPromptToolbarControl';
 import { nativePromptSuggestion, resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
 import { ComposerAddMenuPopover, ComposerPermissionPopover } from './ComposerToolsPopovers';
@@ -260,10 +261,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   }, [targetScopeKey]);
 
   useEffect(() => {
-    if (!openMenu) {
-      preserveWorkspaceScopeRef.current = null;
-      return;
-    }
+    if (!openMenu) { preserveWorkspaceScopeRef.current = null; return; }
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       const targetEl = target instanceof Element ? target : null;
@@ -335,6 +333,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     itemCount: acMatch?.items.length ?? 0,
   });
 
+  const personaPicker = useComposerPersonaControl({ store, isEn, disabled: Boolean(activeRemoteLaunch), onWillOpen: () => setOpenMenu(null) });
   const promptControl = useComposerPromptControl({
     isMobile,
     snippets: store.settings?.promptSnippets ?? [],
@@ -713,7 +712,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
             />
           </ComposerInput>
 
-          {!compactFloating && <ComposerToolbar voice={voice} promptPicker={promptControl.toolbarConfig} canSend={canSendIdle && !launchingRemote}
+          {!compactFloating && <ComposerToolbar voice={voice} promptPicker={promptControl.toolbarConfig} personaPicker={activeRemoteLaunch ? undefined : personaPicker} canSend={canSendIdle && !launchingRemote}
             sendLabel={sendActionLabel}
             onStop={isCurrentSessionRunning ? stopRun : undefined} stopLabel={t.stopBtn}>
             {addMenuControl}

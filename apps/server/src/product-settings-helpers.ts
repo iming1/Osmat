@@ -12,6 +12,8 @@ import {
   normalizeAutoApproveSettings,
   normalizeSessionGroups,
   normalizePromptSnippets,
+  normalizeAssistantPersonas,
+  type AssistantPersona,
   type AutoApproveSettings,
   type ExecutionPlane,
   type HarnessMode,
@@ -60,6 +62,7 @@ export interface ProductSettings {
   sessionGroups?: SessionGroup[];
   promptSnippets?: PromptSnippet[];
   webSearch?: WebSearchSettings;
+  assistantPersonas?: AssistantPersona[];
 }
 
 export interface PublicProductSettings extends Omit<ProductSettings, 'upstreamApiKey' | 'modelProfiles' | 'agentHubToken' | 'agentHubCookie' | 'agentHubCfClientSecret' | 'webSearch'> {
@@ -213,6 +216,7 @@ export function normalizeProductSettings(base: ProductSettings, patch: Partial<P
     sessionGroups: normalizeSessionGroups(patch.sessionGroups ?? base.sessionGroups),
     promptSnippets: normalizePromptSnippets(patch.promptSnippets ?? base.promptSnippets),
     webSearch: normalizeWebSearchSettings(patch.webSearch, base.webSearch),
+    assistantPersonas: normalizeAssistantPersonas(patch.assistantPersonas ?? base.assistantPersonas),
   };
 }
 
@@ -252,6 +256,7 @@ export function buildDefaultProductSettings(magpieUrl?: string, seedMagpieUrlDef
       sessionGroups: [],
       promptSnippets: [],
       webSearch: { ...DEFAULT_WEB_SEARCH_SETTINGS },
+      assistantPersonas: [],
     },
   };
 }
@@ -274,6 +279,7 @@ export function toPublicProductSettings(settings: ProductSettings): PublicProduc
     sessionGroups: normalizeSessionGroups(settings.sessionGroups),
     promptSnippets: normalizePromptSnippets(settings.promptSnippets),
     webSearch: toPublicWebSearchSettings(webSearch),
+    assistantPersonas: normalizeAssistantPersonas(settings.assistantPersonas),
     upstreamBaseUrl: cleanBaseUrl(unified.upstreamBaseUrl),
     defaultModelId: unified.defaultModelId,
     sidebarPages: [...rest.sidebarPages],

@@ -25,7 +25,6 @@ import {
   READONLY_SUBAGENT_TOOLS,
   SessionPromptCache,
   analyzeTaskPrompt,
-  formatShanghaiDate,
   routeTaskAndModel,
   runAdaptiveAgentLoop,
 } from '@osmat/harness';
@@ -35,6 +34,7 @@ import { getOrCreateWorkspaceOps, probeHostCapabilities } from './host-capabilit
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
 import {
   assertValidPatchActiveLeafId,
+  conversationDate,
   InvalidActiveLeafIdError,
   isRunAuthoritativeForSession,
   materializeLegacyFlatSessionParents,
@@ -44,6 +44,7 @@ import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-regi
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers } from './production-executors.js';
 import { botRunContext } from './routes-bots.js';
 import { resolveEnabledProjectRulesAsync } from './rules-sync-async.js';
+import { resolveEffectiveSessionStartInstruction } from './assistant-persona-runtime.js';
 import {
   attachGatewayAdapterToStreamTurn,
   isFallbackMagpieAllowed,
@@ -61,11 +62,6 @@ import type { OsmatHubStore } from './store.js';
 const MIN_COMPARE_MODELS = 2;
 const MAX_COMPARE_MODELS = 4;
 const MAX_COMPARE_TURNS = 8;
-
-function conversationDate(createdAt?: string): string {
-  const start = createdAt ? Date.parse(createdAt) : NaN;
-  return formatShanghaiDate(Number.isFinite(start) ? new Date(start) : undefined);
-}
 
 function resolveEffectiveHarnessMode(baseMode: HarnessMode, strengthProfile?: ModelStrengthProfile): HarnessMode {
   if (strengthProfile === 'strong-pi') return 'pi-sovereign';
@@ -476,7 +472,10 @@ export async function handleCompareRuntimeRoute(
   const maxTurns = typeof body.maxTurns === 'number' && Number.isFinite(body.maxTurns)
     ? Math.max(1, Math.min(MAX_COMPARE_TURNS, Math.floor(body.maxTurns)))
     : MAX_COMPARE_TURNS;
-  const own = botRunContext(options, session.sessionId, settings.startInstruction);
+  const effectiveStartInstruction = resolveEffectiveSessionStartInstruction({
+    options, sessionId: session.sessionId, session, settings,
+  });
+  const own = botRunContext(options, session.sessionId, effectiveStartInstruction);
   const effectiveDiy = { ...store.getDiyProfile(), defaultExecutionPlane: requestedPlane };
 
   const [hostCapabilities, scopedSkills, resolvedRules, mentionRes] = await Promise.all([

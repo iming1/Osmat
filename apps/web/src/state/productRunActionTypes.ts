@@ -38,6 +38,7 @@ export interface ProductRunActionsDeps {
   models: ModelDescriptor[];
   selectedWorkspacePath: string;
   selectedAgentId: string;
+  selectedAssistantId?: string;
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   harnessMode: HarnessMode;

@@ -95,6 +95,8 @@ export interface AndroidSessionOverlay {
   archived?: boolean;
   groupId?: string | null;
   agentId?: string;
+  assistantId?: string | null;
+  assistantInstruction?: string | null;
   modelId?: string;
   harnessMode?: HarnessMode;
   permissionPolicy?: PermissionPolicy | null;
@@ -575,6 +577,8 @@ export function mapAndroidRecordToSession(
     workspaceLabel: (typeof raw.workspaceLabel === 'string' && raw.workspaceLabel) || (meta.workspaceLabel ?? ''),
     ...(workspacePath ? { workspacePath } : {}),
     ...(agentId ? { agentId } : {}),
+    ...(typeof raw.assistantId === 'string' && raw.assistantId.trim() ? { assistantId: raw.assistantId.trim() } : typeof meta.assistantId === 'string' && meta.assistantId.trim() ? { assistantId: meta.assistantId.trim() } : {}),
+    ...(typeof raw.assistantInstruction === 'string' && raw.assistantInstruction.trim() ? { assistantInstruction: raw.assistantInstruction } : typeof meta.assistantInstruction === 'string' && meta.assistantInstruction.trim() ? { assistantInstruction: meta.assistantInstruction } : {}),
     ...(strengthProfile ? { strengthProfile } : {}),
     ...(activeLeafId !== undefined ? { activeLeafId } : {}),
     ...(typeof raw.parentSessionId === 'string' && raw.parentSessionId ? { parentSessionId: raw.parentSessionId } : {}),
@@ -682,6 +686,7 @@ export function buildAndroidConfigUpdatePayload(
     ...(Array.isArray(restPatch.modelProfiles) ? { modelProfiles: restPatch.modelProfiles } : {}),
     ...(typeof restPatch.activeModelProfileId === 'string' ? { activeModelProfileId: restPatch.activeModelProfileId } : {}),
     ...(Array.isArray(restPatch.promptSnippets) ? { promptSnippets: nextLocal.promptSnippets ?? [] } : {}),
+    ...(Array.isArray(restPatch.assistantPersonas) ? { assistantPersonas: nextLocal.assistantPersonas ?? [] } : {}),
   };
   if (clearUpstreamApiKey) {
     payload.clearApiKey = true;

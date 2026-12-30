@@ -201,12 +201,12 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
       setActiveConnectionInfo({ mode: 'platform-gateway', hubOrigin: '', androidOrigin: null });
     }
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const { promptSnippets, sessionGroups } = normalizeProductSettings(null);
+    const { promptSnippets, sessionGroups, assistantPersonas } = normalizeProductSettings(null);
     if (isScopeCurrent()) notifyPromptSnippetsChanged(promptSnippets);
     return buildPlatformGatewayBootstrap({
       serverVersion: clientVersion,
       origin,
-      settings: { ...DEFAULT_PRODUCT_SETTINGS, promptSnippets, sessionGroups },
+      settings: { ...DEFAULT_PRODUCT_SETTINGS, promptSnippets, sessionGroups, assistantPersonas },
       memory: EMPTY_DECLARATIVE_MEMORY,
       hostCapabilities: DEFAULT_HOST_CAPABILITIES,
       agents: DEFAULT_BUILTIN_AGENTS,
@@ -287,7 +287,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
       const hostCapabilities: ProductHostCapabilities = androidStatus
         ? { ...baseCaps, ...(androidStatus.shizuku ? { shizuku: androidStatus.shizuku as NativeShizukuLiveStatus } : {}), ...(androidStatus.termux ? { termux: androidStatus.termux as NativeTermuxLiveStatus } : {}) }
         : baseCaps;
-      const settings = normalizeProductSettings({ sessionGroups: [], promptSnippets: [], ...res.data.settings as Record<string, unknown> });
+      const settings = normalizeProductSettings({ sessionGroups: [], promptSnippets: [], assistantPersonas: [], ...res.data.settings as Record<string, unknown> });
       const discoveryObj = (res.data.magpieDiscovery as { fallbackUsed?: boolean; errorCode?: string } | undefined) ?? {};
       const rawModels = Array.isArray(res.data.models) && !discoveryObj.fallbackUsed
         ? (res.data.models as ModelDescriptor[])
@@ -502,7 +502,7 @@ export async function fetchProductSession(sessionId: string, signal?: AbortSigna
 }
 
 export async function createProductSession(opts?: {
-  sessionId?: string; title?: string; workspacePath?: string; workspaceLabel?: string; agentId?: string;
+  sessionId?: string; title?: string; workspacePath?: string; workspaceLabel?: string; agentId?: string; assistantId?: string; assistantInstruction?: string;
   effort?: PersistentChatSession['effort']; generationParams?: PersistentChatSession['generationParams'];
   strengthProfile?: ModelStrengthProfile; modelId?: string; harnessMode?: HarnessMode; permissionPolicy?: PersistentChatSession['permissionPolicy'] | null; executionPlane?: ExecutionPlane;
   allowedTools?: string[]; activeLeafId?: string | null; parentSessionId?: string; branchedFromEntryId?: string;
@@ -516,16 +516,22 @@ export async function createProductSession(opts?: {
   const executionPlane = opts?.executionPlane ?? cfg.defaultExecutionPlane;
   const workspacePath = opts?.workspacePath?.trim();
   const agentId = opts?.agentId?.trim() || 'osmat';
+  const assistantId = opts?.assistantId?.trim() || undefined;
+  const assistantInstruction = opts?.assistantInstruction?.trim() || undefined;
   const strengthProfile = opts?.strengthProfile ?? 'auto';
   const effort = opts?.effort ?? '';
   const generationParams = opts?.generationParams;
   const permissionPolicy = opts?.permissionPolicy ?? undefined;
+  const sessionOptions = {
+    ...(assistantId ? { assistantId } : {}), ...(assistantInstruction ? { assistantInstruction } : {}),
+    ...(permissionPolicy ? { permissionPolicy } : {}),
+  };
 
   const mode = getActiveConnectionInfo().mode;
   if (mode === 'server-hub') {
     const res = await fetchJson(resolveHubApiUrl('/v1/sessions'), jsonPost('POST', {
-      sessionId, title, workspacePath, agentId, strengthProfile, modelId, effort,
-      ...(generationParams ? { generationParams } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane,
+      sessionId, title, workspacePath, agentId, ...sessionOptions,
+      strengthProfile, modelId, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane,
     }));
     return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
   }
@@ -536,7 +542,8 @@ export async function createProductSession(opts?: {
     if (!res.ok || !res.data?.session) return null;
     if (!canPersist()) return mapAndroidRecordToSession(res.data.session as Record<string, unknown>, {});
     const overlay = patchAndroidSessionOverlay(sessionId, {
-      title, workspacePath, agentId, ...(modelId ? { modelId } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane, strengthProfile,
+      title, workspacePath, agentId, ...sessionOptions,
+      ...(modelId ? { modelId } : {}), harnessMode, executionPlane, strengthProfile,
     });
     const mapped = mapAndroidRecordToSession(res.data.session as Record<string, unknown>, overlay);
     syncAndroidSessionOverlay(mapped);
@@ -549,8 +556,8 @@ export async function createProductSession(opts?: {
     : [];
   const created: PersistentChatSession = {
     sessionId, title, pinned: false, archived: false, workspaceLabel: wsLabel,
-    ...(workspacePath ? { workspacePath } : {}), agentId, strengthProfile,
-    modelId, effort, ...(generationParams ? { generationParams } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
+    ...(workspacePath ? { workspacePath } : {}), agentId, ...sessionOptions, strengthProfile,
+    modelId, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
     ...(opts?.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
     ...(opts?.branchedFromEntryId ? { branchedFromEntryId: opts.branchedFromEntryId } : {}),
     ...(opts?.activeLeafId !== undefined ? { activeLeafId: opts.activeLeafId } : {}),

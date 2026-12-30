@@ -61,6 +61,8 @@ export interface SessionSummaryRow {
   workspaceLabel: string;
   workspacePath?: string;
   agentId: string;
+  assistantId?: string;
+  assistantInstruction?: string;
   strengthProfile: PersistentChatSession['strengthProfile'];
   effort?: PersistentChatSession['effort'];
   generationParams?: PersistentChatSession['generationParams'];
@@ -167,6 +169,8 @@ export function rowToSessionMeta(row: Record<string, unknown>): SessionSummaryRo
     workspaceLabel: String(row.workspace_label ?? '.osmat-workspace'),
     ...(typeof row.workspace_path === 'string' && row.workspace_path ? { workspacePath: row.workspace_path } : {}),
     agentId: String(row.agent_id ?? 'osmat'),
+    ...(typeof row.assistant_id === 'string' && row.assistant_id.trim() ? { assistantId: row.assistant_id.trim() } : {}),
+    ...(typeof row.assistant_instruction === 'string' && row.assistant_instruction.trim() ? { assistantInstruction: row.assistant_instruction } : {}),
     strengthProfile: (row.strength_profile as PersistentChatSession['strengthProfile']) || 'auto',
     effort: (row.effort as PersistentChatSession['effort']) || '',
     ...(generationParams ? { generationParams } : {}),
@@ -232,6 +236,8 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     workspace_label TEXT NOT NULL DEFAULT '.osmat-workspace',
     workspace_path TEXT,
     agent_id TEXT NOT NULL DEFAULT 'osmat',
+    assistant_id TEXT,
+    assistant_instruction TEXT,
     strength_profile TEXT NOT NULL DEFAULT 'auto',
     effort TEXT NOT NULL DEFAULT '',
     generation_params_json TEXT,
@@ -343,9 +349,12 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     );
   }
   const hasSessionFtsMap = hasSessionFtsMapTable(db);
-  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION && hasSessionFtsMap && readSessionColumns(db).has('permission_policy')) {
-    db.exec(BRANCH_INDEX_SQL);
-    return probeFtsTableAvailable(db) ? 'unicode61' : 'none';
+  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION && hasSessionFtsMap) {
+    const columns = readSessionColumns(db);
+    if (columns.has('permission_policy') && columns.has('assistant_id') && columns.has('assistant_instruction')) {
+      db.exec(BRANCH_INDEX_SQL);
+      return probeFtsTableAvailable(db) ? 'unicode61' : 'none';
+    }
   }
 
   db.exec('BEGIN IMMEDIATE');
@@ -370,6 +379,8 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     if (!sessionColumns.has('active_leaf_id')) db.exec('ALTER TABLE sessions ADD COLUMN active_leaf_id TEXT');
     if (!sessionColumns.has('allowed_tools_json')) db.exec("ALTER TABLE sessions ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
     if (!sessionColumns.has('group_id')) db.exec('ALTER TABLE sessions ADD COLUMN group_id TEXT');
+    if (!sessionColumns.has('assistant_id')) db.exec('ALTER TABLE sessions ADD COLUMN assistant_id TEXT');
+    if (!sessionColumns.has('assistant_instruction')) db.exec('ALTER TABLE sessions ADD COLUMN assistant_instruction TEXT');
     if (!sessionColumns.has('has_branches')) db.exec('ALTER TABLE sessions ADD COLUMN has_branches INTEGER NOT NULL DEFAULT 1');
     if (userVer > 0 && userVer < 13) backfillSessionHasBranches(db);
 

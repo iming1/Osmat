@@ -50,6 +50,8 @@ export interface CompareRunActionsDeps {
   models: ModelDescriptor[];
   selectedWorkspacePath: string;
   selectedAgentId: string;
+  selectedAssistantId?: string;
+  assistantPersonas?: ReadonlyArray<import('@osmat/protocol').AssistantPersona>;
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   harnessMode: HarnessMode;
@@ -353,6 +355,8 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     runEpochRef,
     deletedSessionIdsRef,
     commandsRef,
+    selectedAssistantId,
+    assistantPersonas,
   } = deps;
 
   const [compareModelIds, setCompareModelIdsState] = useState<string[]>([]);
@@ -450,10 +454,12 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
 
     try {
       if (!sid) {
+        const pickedPersona = selectedAssistantId ? assistantPersonas?.find((p) => p.id === selectedAssistantId) : undefined;
         const created = await createProductSession({
           title: autoTitle,
           workspacePath: selectedWorkspacePath || undefined,
           agentId: selectedAgentId || 'osmat',
+          ...(pickedPersona ? { assistantId: pickedPersona.id, assistantInstruction: pickedPersona.systemInstruction } : {}),
           strengthProfile,
           modelId: selectedModelId || modelIds[0],
           effort: effortLevel,
@@ -652,6 +658,8 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     quotesByScopeRef,
     runEpochRef,
     selectedAgentId,
+    selectedAssistantId,
+    assistantPersonas,
     selectedModelId,
     selectedWorkspacePath,
     sessionsRef,

@@ -42,8 +42,6 @@ describe('Server per-session permissionPolicy & compare generationParams', () =>
     try {
       initProductSqliteSchema(db);
       db.exec(`ALTER TABLE sessions DROP COLUMN permission_policy;
-        ALTER TABLE sessions ADD COLUMN assistant_id TEXT;
-        ALTER TABLE sessions ADD COLUMN assistant_instruction TEXT;
         INSERT INTO sessions (session_id, title, created_at, updated_at, assistant_id, assistant_instruction)
           VALUES ('existing', 'kept', '2026-12-29', '2026-12-29', 'editor', 'proofread');`);
       expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);

@@ -15,7 +15,7 @@ import type {
   ProductEffortLevel, QueuedFollowUpItem, QuotedSnippet,
 } from '../types/product';
 import {
-  clearSessionQueueInRecord, migrateScopedItemsInRecord, WELCOME_ATTACHMENT_SCOPE,
+  applyLocalSessionPatch, clearSessionQueueInRecord, migrateScopedItemsInRecord, WELCOME_ATTACHMENT_SCOPE, type LocalSessionPatch,
 } from './productSessionTree';
 import {
   createProductSession, deleteProductSession, exportProductSessionMarkdown,
@@ -24,7 +24,7 @@ import {
 } from './productApiClient';
 import { runGuardedBranchFromEntry, runGuardedSessionFork, type ForkSessionOptions } from './productBranchSwitcher';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
-import { applyConfirmedSessionPatch } from './sessionPatchMerge';
+import { applyConfirmedSessionPatch, type SessionPatchSequence } from './sessionPatchMerge';
 import { abortActiveProductRun } from './productSseClient';
 import type { SendPromptOptions } from './productRunActions';
 import { clearSessionRunUsage, setStreamingDeltaSnapshot } from './ephemeralStores';
@@ -33,6 +33,8 @@ export interface UseProductSessionActionsParams {
   connectionMode: ConnectionRuntimeMode;
   selectedWorkspacePath: string;
   selectedAgentId: string;
+  selectedAssistantId?: string;
+  assistantPersonas?: ReadonlyArray<import('@osmat/protocol').AssistantPersona>;
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   effortLevel: ProductEffortLevel;
@@ -99,10 +101,36 @@ function getGroupAssignTracker(sessionsRef: MutableRefObject<PersistentChatSessi
   return tracker;
 }
 
+type SessionConfigPatch = Pick<LocalSessionPatch,
+  'modelId' | 'effort' | 'agentId' | 'strengthProfile' | 'harnessMode' | 'executionPlane' |
+  'generationParams' | 'permissionPolicy' | 'assistantId' | 'assistantInstruction'
+>;
+
+export function useActiveSessionConfig({
+  activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef, setSessions,
+}: Pick<UseProductSessionActionsParams, 'activeSessionIdRef' | 'gatewayScopeSeqRef' | 'setSessions'> & {
+  sessionPatchSeqRef: MutableRefObject<SessionPatchSequence>;
+}) {
+  return useCallback((patch: SessionConfigPatch) => {
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId) return;
+    const scope = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const token = sessionPatchSeqRef.current.next(sessionId);
+    setSessions((previous) => previous.map((session) =>
+      session.sessionId === sessionId ? applyLocalSessionPatch(session, patch, session.updatedAt)! : session));
+    void updateProductSession(sessionId, patch, { summary: true })
+      .then((updated) => {
+        if (!updated || !scope.isCurrent() || !sessionPatchSeqRef.current.isCurrent(sessionId, token)) return;
+        setSessions((previous) => applyConfirmedSessionPatch(previous, sessionId, updated));
+      })
+      .catch(() => {});
+  }, [activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef, setSessions]);
+}
+
 export function useProductSessionActions(params: UseProductSessionActionsParams) {
   const {
-    connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
-    selectedModelId, effortLevel, generationParams, harnessMode, permissionPolicy, executionPlane,
+    connectionMode, selectedWorkspacePath, selectedAgentId, selectedAssistantId, assistantPersonas, generationParams, strengthProfile,
+    selectedModelId, effortLevel, harnessMode, permissionPolicy, executionPlane,
     sessionsRef, activeSessionIdRef, pendingRestoreSessionIdRef, selectSessionSeqRef,
     gatewayScopeSeqRef, deletedSessionIdsRef, quotesByScopeRef, imagesByScopeRef, documentsByScopeRef,
     queuedBySessionRef, streamingRunRef, runAbortRef, manualAbortedRef, runEpochRef,
@@ -113,17 +141,22 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
   } = params;
 
   const createNewSession = useCallback(async (opts?: {
-    title?: string; workspacePath?: string; agentId?: string; strengthProfile?: ModelStrengthProfile;
+    title?: string; workspacePath?: string; agentId?: string; assistantId?: string; assistantInstruction?: string; strengthProfile?: ModelStrengthProfile;
     modelId?: string; generationParams?: ModelGenerationParams; harnessMode?: HarnessMode;
     permissionPolicy?: PermissionPolicy | null; executionPlane?: ExecutionPlane; initialPrompt?: string;
   }) => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const nextGenParams = opts?.generationParams ?? generationParams;
     const nextPermPolicy = opts?.permissionPolicy !== undefined ? opts.permissionPolicy : permissionPolicy;
+    const effectiveAssistantId = opts?.assistantId ?? (selectedAssistantId || undefined);
+    const pickedPersona = effectiveAssistantId ? assistantPersonas?.find((persona) => persona.id === effectiveAssistantId) : undefined;
+    const effectiveAssistantInstruction = opts?.assistantInstruction ?? pickedPersona?.systemInstruction;
     const created = await createProductSession({
       title: opts?.title ?? (firstPromptTitle(opts?.initialPrompt ?? '') || '新建对话'),
       workspacePath: opts?.workspacePath ?? (selectedWorkspacePath || undefined),
       agentId: opts?.agentId ?? (selectedAgentId || 'osmat'),
+      ...(effectiveAssistantId ? { assistantId: effectiveAssistantId } : {}),
+      ...(effectiveAssistantInstruction ? { assistantInstruction: effectiveAssistantInstruction } : {}),
       strengthProfile: opts?.strengthProfile ?? strengthProfile,
       effort: effortLevel,
       ...(nextGenParams ? { generationParams: nextGenParams } : {}),
@@ -155,7 +188,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     if (opts?.initialPrompt?.trim()) void sendPromptRef.current(opts.initialPrompt.trim(), created.sessionId);
     return created.sessionId;
   }, [
-    selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, effortLevel, generationParams,
+    selectedWorkspacePath, selectedAgentId, selectedAssistantId, assistantPersonas, generationParams, strengthProfile, selectedModelId, effortLevel,
     harnessMode, permissionPolicy, executionPlane, gatewayScopeSeqRef, deletedSessionIdsRef, activeSessionIdRef,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, setQuotesByScope, setImagesByScope,
     setDocumentsByScope, setDraftGenerationParams, setSessions,

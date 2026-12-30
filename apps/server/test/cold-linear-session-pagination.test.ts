@@ -205,7 +205,8 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
     try {
       expect(database.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
       if (version === 13) {
-        database.exec('ALTER TABLE sessions DROP COLUMN permission_policy; PRAGMA user_version = 13;');
+        database.exec('ALTER TABLE sessions DROP COLUMN permission_policy;');
+        database.exec('ALTER TABLE sessions DROP COLUMN assistant_id; ALTER TABLE sessions DROP COLUMN assistant_instruction; PRAGMA user_version = 13;');
       }
       database.exec('DROP INDEX idx_entries_branch_nodes');
     } finally {
