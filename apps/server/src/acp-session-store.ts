@@ -567,3 +567,27 @@ export function buildAcpUsageUpdatePayload(
     },
   };
 }
+
+export function buildAcpCompactionUsageUpdatePayload(
+  newEntries: readonly SessionTreeEntry[],
+  contextWindow: number,
+): Record<string, unknown> | undefined {
+  for (let i = newEntries.length - 1; i >= 0; i -= 1) {
+    const entry = newEntries[i];
+    if (entry?.kind !== 'compaction') continue;
+    const tokensAfter = entry.compaction?.tokensAfter;
+    if (typeof tokensAfter === 'number' && Number.isFinite(tokensAfter) && tokensAfter > 0) {
+      return {
+        used: Math.round(tokensAfter),
+        size: contextWindow,
+        estimated: true,
+        usage: {
+          contextWindow,
+          estimated: true,
+          reported: false,
+        },
+      };
+    }
+  }
+  return undefined;
+}

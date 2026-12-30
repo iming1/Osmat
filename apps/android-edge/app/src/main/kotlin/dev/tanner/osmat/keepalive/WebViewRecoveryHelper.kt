@@ -309,7 +309,7 @@ internal object WebViewRecoveryHelper {
     ) {
         val port = service.boundPort
         val token = service.loopbackToken
-        if (initialLoadStarted && webView != null && port <= 0) {
+        if (webView != null && port <= 0) {
             coordinator.restartForWebView(
                 service = service,
                 webView = webView,

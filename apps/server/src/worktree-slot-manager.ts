@@ -229,13 +229,15 @@ export class WorktreeSlotManager {
       if (this.listSlots(identity.repoKey, false).some((s) => !existsSync(s.worktreePath))) {
         await execGit(identity.repoRoot, ['worktree', 'prune']);
       }
-      const target = await prepareWorktreeSlotTarget(
+      const prepared = await prepareWorktreeSlotTarget(
         identity.repoRoot,
         identity.repoKey,
         this.worktreesRoot,
         headCheck.stdout.trim(),
         input,
       );
+      if (!prepared.ok) return prepared;
+      const { target } = prepared;
       const addRes = await addWorktreeBranchWithPruneRetry(
         identity.repoRoot,
         target.branchName,
