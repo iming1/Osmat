@@ -326,6 +326,7 @@ class OnDeviceAgentRunner(
             dovetClient = dovetClient,
             crossDeviceBridge = crossDeviceBridge,
             enabledMagpieMcpServersOverride = enabledMcpServers,
+            permissionPolicy = params.permissionPolicy,
         )
         val contextTools = OnDeviceToolCatalog.buildContextTools(
             registeredTools = registeredTools,
@@ -333,6 +334,7 @@ class OnDeviceAgentRunner(
             keepRecentTurns = params.keepRecentTurns,
             sessionMessages = existingSession?.messages.orEmpty(),
             activeAccount = activeAgentHubAccount(),
+            permissionPolicy = params.permissionPolicy,
         )
         fun estimateTokens() = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, conversation, resolvedProtocol) +
             contextTools.active.sumOf { it.description.length + it.inputSchema.toString().length } / 4
@@ -477,7 +479,7 @@ class OnDeviceAgentRunner(
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(
                     role = "assistant", content = turnOutcome.text, timestampMs = System.currentTimeMillis(),
                     entryId = assistantEntryId, modelId = resolvedModel, thinking = turnOutcome.thinking,
-                    thinkingBlocks = turnOutcome.thinkingBlocks.map { SecureConfigStore.StoredThinkingBlock(it.thinking, it.signature, it.redactedData) },
+                    thinkingBlocks = turnOutcome.thinkingBlocks.map(OnDeviceAgentHelpers::toStoredThinkingBlock),
                     reasoningContent = turnOutcome.reasoningContent,
                     toolCalls = normalizedCalls.map {
                         val persistedArgs = if (isMemoryManageToolName(it.name)) {
@@ -709,6 +711,9 @@ class OnDeviceAgentRunner(
         onShellDelta: (String, String) -> Unit,
         checkCancelled: suspend () -> Unit,
     ): Triple<String, Boolean, String> {
+        if (OnDeviceToolCatalog.isPlanMode(params.permissionPolicy) && !OnDeviceToolCatalog.isPlanModeReadonlyToolCall(call.name, call.arguments)) {
+            return OnDeviceToolCatalog.buildPlanModeBlockedResult(call.name)
+        }
         val approvalReq = if (params.enableApprovals && runControl?.awaitApproval != null) {
             OnDeviceAgentHelpers.evaluateToolApproval(call.name, call.arguments, resolvedPermissionPolicy, sessionAllowedTools)
         } else null
