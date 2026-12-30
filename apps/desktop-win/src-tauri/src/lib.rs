@@ -4,6 +4,7 @@
 mod desktop_actions;
 mod dictation;
 mod file_links;
+pub mod global_hotkey;
 mod host_commands;
 pub mod host_runtime;
 pub mod hub_auth;
@@ -70,6 +71,10 @@ pub(crate) fn is_quit_requested() -> bool {
     QUIT_REQUESTED.load(Ordering::SeqCst)
 }
 
+pub(crate) fn is_close_to_tray_enabled() -> bool {
+    CLOSE_TO_TRAY_ENABLED.load(Ordering::SeqCst)
+}
+
 pub(crate) fn mark_quit_requested() {
     QUIT_REQUESTED.store(true, Ordering::SeqCst);
 }
@@ -90,6 +95,7 @@ pub(crate) fn request_app_quit(app: &AppHandle) {
     let handle = app.clone();
     thread::spawn(move || {
         shutdown_active_single_instance_server();
+        global_hotkey::shutdown_global_hotkey();
         toast_activation::shutdown_toast_activator();
         let _ = release_main_webview(&handle);
         power_wake::unregister_system_power_listener();
@@ -680,6 +686,8 @@ pub fn run_desktop_host() {
             host_commands::osmat_runner_takeover_legacy,
             host_commands::osmat_get_launch_at_login,
             host_commands::osmat_set_launch_at_login,
+            host_commands::osmat_get_global_hotkey,
+            host_commands::osmat_set_global_hotkey,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -722,6 +730,7 @@ pub fn run_desktop_host() {
             if is_self_test {
                 spawn_self_test_runner(handle, opts.self_test_out.clone(), opts.self_test_stdout);
             } else if !QUIT_REQUESTED.load(Ordering::SeqCst) {
+                global_hotkey::init_global_hotkey(handle.clone());
                 // Start `osmat-runner` immediately without waiting for Codex CLI update latency
                 thread::spawn(|| {
                     let _ = ensure_osmat_runner_online_if_enabled();
@@ -752,6 +761,7 @@ pub fn run_desktop_host() {
             ) {
                 window_lifecycle::ExitRequestedAction::PreventExit => api.prevent_exit(),
                 window_lifecycle::ExitRequestedAction::RunCleanupAndAllowExit => {
+                    global_hotkey::shutdown_global_hotkey();
                     toast_activation::shutdown_toast_activator();
                     shutdown_active_single_instance_server();
                     power_wake::unregister_system_power_listener();
@@ -767,6 +777,7 @@ pub fn run_desktop_host() {
             }
         }
         RunEvent::Exit => {
+            global_hotkey::shutdown_global_hotkey();
             toast_activation::shutdown_toast_activator();
             shutdown_active_single_instance_server();
             power_wake::unregister_system_power_listener();
