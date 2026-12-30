@@ -113,7 +113,6 @@ vi.mock('react', async (importOriginal) => {
 
 import { OsmatRemoteHeader } from '../src/components/OsmatRemoteHeader';
 import { SessionActionsMenu } from '../src/components/SessionActionsMenu';
-import { Sidechat } from '../src/components/Sidechat';
 import type { ConnectionRuntimeMode, OsmatProductStore } from '../src/types/product';
 
 const HeaderInner = (OsmatRemoteHeader as unknown as { type: (p: Record<string, unknown>) => ReactNode }).type;
@@ -171,15 +170,15 @@ function makeStore(connectionMode: ConnectionRuntimeMode): OsmatProductStore {
   } as unknown as OsmatProductStore;
 }
 
-function renderHeader(harness: HookHarness, connectionMode: ConnectionRuntimeMode, isMobile = false): ReactNode {
+function renderHeader(harness: HookHarness, store: OsmatProductStore): ReactNode {
   harness.cursor = 0;
   return HeaderInner({
-    store: makeStore(connectionMode),
+    store,
     primaryStage: 'local',
     onSwitchStage: vi.fn(),
     onOpenRemoteSession: vi.fn(),
     onManageRemote: vi.fn(),
-    isMobile,
+    isMobile: false,
     inTauriHost: false,
     themeMode: 'light',
     showInAppBanner: false,
@@ -197,11 +196,12 @@ describe('Sidechat connectionMode gating', () => {
   });
 
   it.each<ConnectionRuntimeMode>(['server-hub', 'android-standalone'])(
-    'shows desktop Sidechat button, mobile menu callback, and Sidechat dialog in %s mode',
+    'opens the Sidechat sidebar from desktop and mobile in %s mode',
     (mode) => {
       const headerHarness = createHookHarness();
       harnessRef.current = headerHarness;
-      const tree = renderHeader(headerHarness, mode, false);
+      const store = makeStore(mode);
+      const tree = renderHeader(headerHarness, store);
 
       const sidechatButtons = collectElements(
         tree,
@@ -209,14 +209,16 @@ describe('Sidechat connectionMode gating', () => {
       );
       expect(sidechatButtons).toHaveLength(1);
 
-      const sidechatDialogs = collectElements(tree, (el) => el.type === Sidechat);
-      expect(sidechatDialogs).toHaveLength(1);
-      expect(sidechatDialogs[0]!.props.open).toBe(false);
+      expect(sidechatButtons[0]!.props['aria-expanded']).toBe(false);
+      (sidechatButtons[0]!.props.onClick as () => void)();
+      expect(store.openContextSidebar).toHaveBeenCalledWith('sidechat');
 
       const menuEls = collectElements(tree, (el) => el.type === SessionActionsMenu);
       expect(menuEls).toHaveLength(1);
       const onSidechat = menuEls[0]!.props.onSidechat as (() => void) | undefined;
       expect(typeof onSidechat).toBe('function');
+      onSidechat!();
+      expect(store.openContextSidebar).toHaveBeenCalledTimes(2);
 
       // Verify mobile SessionActionsMenu renders Sidechat menuitem when onSidechat is passed
       const menuHarness = createHookHarness();
@@ -245,20 +247,17 @@ describe('Sidechat connectionMode gating', () => {
   );
 
   it.each<ConnectionRuntimeMode>(['platform-gateway', 'browser-local'])(
-    'hides desktop Sidechat button, mobile menu item, and Sidechat dialog in %s mode',
+    'hides desktop Sidechat button and mobile menu item in %s mode',
     (mode) => {
       const headerHarness = createHookHarness();
       harnessRef.current = headerHarness;
-      const tree = renderHeader(headerHarness, mode, false);
+      const tree = renderHeader(headerHarness, makeStore(mode));
 
       const sidechatButtons = collectElements(
         tree,
         (el) => el.type === 'button' && el.props.className === 'header-action-pill' && hasText(el, '侧聊'),
       );
       expect(sidechatButtons).toHaveLength(0);
-
-      const sidechatDialogs = collectElements(tree, (el) => el.type === Sidechat);
-      expect(sidechatDialogs).toHaveLength(0);
 
       const menuEls = collectElements(tree, (el) => el.type === SessionActionsMenu);
       expect(menuEls).toHaveLength(1);
@@ -291,37 +290,24 @@ describe('Sidechat connectionMode gating', () => {
   );
 
   it.each<ConnectionRuntimeMode>(['platform-gateway', 'browser-local'])(
-    'unmounts Sidechat and resets open state when switching from server-hub to %s and back',
+    'closes only the Sidechat sidebar when switching from server-hub to %s',
     (unsupportedMode) => {
       const harness = createHookHarness();
       harnessRef.current = harness;
 
-      // 1. Open Sidechat in server-hub mode
-      let tree = renderHeader(harness, 'server-hub', false);
+      const store = makeStore('server-hub');
+      const open = { ...store, rightSidebarOpen: true, rightSidebarTab: 'sidechat' as const };
+      const tree = renderHeader(harness, open);
       flushEffects(harness);
-      const sidechatBtn = collectElements(
-        tree,
-        (el) => el.type === 'button' && el.props.className === 'header-action-pill' && hasText(el, '侧聊'),
-      )[0]!;
-      (sidechatBtn.props.onClick as () => void)();
-
-      tree = renderHeader(harness, 'server-hub', false);
+      const button = collectElements(tree, element => element.type === 'button' && hasText(element, '侧聊'))[0]!;
+      expect(button.props['aria-expanded']).toBe(true);
+      expect(store.setRightSidebarOpen).not.toHaveBeenCalled();
+      renderHeader(harness, { ...open, connectionMode: unsupportedMode });
       flushEffects(harness);
-      const openDialogs = collectElements(tree, (el) => el.type === Sidechat);
-      expect(openDialogs).toHaveLength(1);
-      expect(openDialogs[0]!.props.open).toBe(true);
-
-      // 2. Switch to unsupported mode: dialog unmounts and effect clears sidechatKey
-      tree = renderHeader(harness, unsupportedMode, false);
+      expect(store.setRightSidebarOpen).toHaveBeenCalledWith(false);
+      renderHeader(harness, { ...store, connectionMode: unsupportedMode, rightSidebarOpen: true });
       flushEffects(harness);
-      expect(collectElements(tree, (el) => el.type === Sidechat)).toHaveLength(0);
-
-      // 3. Switch back to server-hub: dialog stays closed (no stale open state)
-      tree = renderHeader(harness, 'server-hub', false);
-      flushEffects(harness);
-      const restoredDialogs = collectElements(tree, (el) => el.type === Sidechat);
-      expect(restoredDialogs).toHaveLength(1);
-      expect(restoredDialogs[0]!.props.open).toBe(false);
+      expect(store.setRightSidebarOpen).toHaveBeenCalledTimes(1);
     },
   );
 });
