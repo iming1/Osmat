@@ -153,7 +153,13 @@ export function useOsmatChatViewportStage({
       notifyStreamingFrame();
     });
     observer?.observe(host);
-    if (dock) observer?.observe(dock, { box: 'border-box' });
+    if (dock) {
+      observer?.observe(dock, { box: 'border-box' });
+      const card = typeof dock.querySelector === 'function'
+        ? dock.querySelector<HTMLElement>('.remote-composer-card')
+        : null;
+      if (card) observer?.observe(card, { box: 'border-box' });
+    }
     const timeline = host.querySelector('.ah-stage-inner, .remote-timeline, .dovet-stream-body');
     if (timeline) observer?.observe(timeline);
     const interrupt = (event?: Event) => {

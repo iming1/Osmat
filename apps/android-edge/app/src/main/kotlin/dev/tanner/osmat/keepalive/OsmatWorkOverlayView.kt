@@ -67,7 +67,8 @@ internal class OsmatWorkOverlayView(
         val windowY: Int,
     )
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+    private fun currentDisplayMetrics() = context.applicationContext.resources.displayMetrics
+    private fun dp(value: Int) = (value * currentDisplayMetrics().density).roundToInt()
     private val displayBounds = Rect()
     private val safeBounds = Rect()
     private val panel = Rect()
@@ -82,18 +83,29 @@ internal class OsmatWorkOverlayView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val displayManager = context.applicationContext.getSystemService(DisplayManager::class.java)
     private var displayCallbacksRegistered = false
+    private val metricsSyncRunnable = Runnable {
+        if (!isAttachedToWindow) return@Runnable
+        val (nextDisplay, nextSafe) = readCurrentBounds()
+        if (nextDisplay != displayBounds || nextSafe != safeBounds) {
+            resize(savedHeightFraction)
+        }
+    }
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
-        override fun onDisplayChanged(displayId: Int) = scheduleMetricsSync()
+        override fun onDisplayChanged(displayId: Int) {
+            val currentDisplayId = display?.displayId
+            if (currentDisplayId != null && displayId != currentDisplayId) return
+            scheduleMetricsSync()
+        }
     }
     private val appComponentCallbacks = object : ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: Configuration) = scheduleMetricsSync()
         @Deprecated("Deprecated in Java")
         override fun onLowMemory() = Unit
     }
-    private val handleWidth get() = resolveHandleDimensions(safeBounds.width(), safeBounds.height(), resources.displayMetrics.density).first
-    private val handleHeight get() = resolveHandleDimensions(safeBounds.width(), safeBounds.height(), resources.displayMetrics.density).second
+    private val handleWidth get() = resolveHandleDimensions(safeBounds.width(), safeBounds.height(), currentDisplayMetrics().density).first
+    private val handleHeight get() = resolveHandleDimensions(safeBounds.width(), safeBounds.height(), currentDisplayMetrics().density).second
     private lateinit var controls: WorkOverlayControls
     val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -139,17 +151,12 @@ internal class OsmatWorkOverlayView(
     }
 
     private fun scheduleMetricsSync() {
-        post {
-            if (!isAttachedToWindow) return@post
-            val (nextDisplay, nextSafe) = readCurrentBounds()
-            if (nextDisplay != displayBounds || nextSafe != safeBounds) {
-                resize(savedHeightFraction)
-            }
-        }
+        removeCallbacks(metricsSyncRunnable)
+        post(metricsSyncRunnable)
     }
 
     private fun readCurrentBounds(): Pair<Rect, Rect> {
-        val metrics = resources.displayMetrics
+        val metrics = currentDisplayMetrics()
         val nextDisplay = Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
         val nextSafe = Rect(nextDisplay)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -192,7 +199,7 @@ internal class OsmatWorkOverlayView(
         val (width, height) = resolvePanelDimensions(
             safeBounds.width(),
             safeBounds.height(),
-            resources.displayMetrics.density,
+            currentDisplayMetrics().density,
         )
         val nextSpan = (safeBounds.width() - width).coerceAtLeast(0)
         val x = when {
@@ -406,6 +413,7 @@ internal class OsmatWorkOverlayView(
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(metricsSyncRunnable)
         if (displayCallbacksRegistered) {
             displayCallbacksRegistered = false
             displayManager?.unregisterDisplayListener(displayListener)
@@ -568,7 +576,7 @@ internal class OsmatWorkOverlayView(
             val width = dpPx(28)
             val landscape = safeWidthPx > safeHeightPx && safeHeightPx > 0
             val height = if (landscape) {
-                minOf(dpPx(44), (safeHeightPx * 0.24f).roundToInt().coerceAtLeast(dpPx(32)))
+                minOf(dpPx(48), (safeHeightPx * 0.24f).roundToInt().coerceAtLeast(dpPx(36)))
             } else {
                 dpPx(48)
             }

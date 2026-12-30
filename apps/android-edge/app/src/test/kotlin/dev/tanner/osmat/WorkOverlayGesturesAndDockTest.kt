@@ -612,9 +612,9 @@ class WorkOverlayGesturesAndDockTest {
 
         val (landHandleW, landHandleH) = OsmatWorkOverlayView.resolveHandleDimensions(2184, 960, density)
         assertEquals(84, landHandleW) // 28dp * 3
-        assertEquals(132, landHandleH) // min(44dp*3=132, 24%*960=230)
+        assertEquals(144, landHandleH) // min(48dp*3=144, 24%*960=230)
         val (_, tinyHandleH) = OsmatWorkOverlayView.resolveHandleDimensions(1200, 400, density)
-        assertEquals(96, tinyHandleH) // clamped at 32dp * 3
+        assertEquals(108, tinyHandleH) // clamped at 36dp * 3
 
         val leftTuckedLandscape = OsmatWorkOverlayView.computeWindowFrame(
             displayLeft = 0,

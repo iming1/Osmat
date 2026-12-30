@@ -14,6 +14,7 @@ import dev.tanner.osmat.keepalive.WorkOverlayControls
 import dev.tanner.osmat.security.SecureConfigStore
 import dev.tanner.osmat.security.SessionStoreSupport
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Test
@@ -80,7 +81,7 @@ class WorkOverlayAndRecoveryTest {
         val (reset, _) = requireNotNull(SessionStoreSupport.patchMetadataInList(all, "one", "base", effort = "", groupId = ""))
         assertEquals("", reset.effort)
         assertEquals("", reset.groupId)
-        assertFalse(reset.toJson(includeEntries = false).containsKey("groupId"))
+        assertEquals(JsonNull, reset.toJson(includeEntries = false)["groupId"])
     }
 
     @Test

@@ -438,7 +438,7 @@ internal object SessionStoreSupport {
     ): JsonObject = buildJsonObject {
         put("id", record.id); put("sessionId", record.id); put("title", record.title); put("modelId", record.modelId)
         put("createdAt", record.createdAt); put("updatedAt", record.updatedAt); put("pinned", record.pinned); put("archived", record.archived)
-        if (record.groupId.isNotBlank()) put("groupId", record.groupId)
+        put("groupId", if (record.groupId.isNotBlank()) JsonPrimitive(record.groupId) else JsonNull)
         put("harnessMode", record.harnessMode); put("executionPlane", record.executionPlane); put("strengthProfile", record.strengthProfile)
         put("effort", record.effort)
         put("messageCount", record.messages.size)

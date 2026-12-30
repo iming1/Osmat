@@ -379,10 +379,20 @@ impl CandidateSet {
             .push(BinaryCandidate::new(path, None, origin));
     }
 
-    /// Adds `<dir>/<stem>.exe` and the extension-less `<dir>/<stem>` variants
-    /// that npm shims use on Unix.
+    /// Adds `<dir>/<stem>.exe`, `<dir>/<stem>.cmd`, and the extension-less
+    /// `<dir>/<stem>` variants that npm shims use on Unix.
     pub fn push_suffixed(&mut self, dir: &Path, stem: &str, origin: CandidateOrigin) {
-        for suffix in ["exe", "cmd", ""] {
+        self.push_with_suffixes(dir, stem, &["exe", "cmd", ""], origin);
+    }
+
+    fn push_with_suffixes(
+        &mut self,
+        dir: &Path,
+        stem: &str,
+        suffixes: &[&str],
+        origin: CandidateOrigin,
+    ) {
+        for suffix in suffixes {
             let name = if suffix.is_empty() {
                 stem.to_owned()
             } else {
@@ -554,14 +564,22 @@ fn user_claude_binaries_in(
         }
     }
     if let Some(local) = local {
-        set.push_suffixed(
+        set.push_with_suffixes(
             &local.join("Programs").join("claude-code"),
             "claude",
+            &["exe", "cmd"],
             CandidateOrigin::UserInstall,
         );
     }
     if let Some(roaming) = roaming {
-        set.push_suffixed(&roaming.join("npm"), "claude", CandidateOrigin::UserInstall);
+        // On Windows npm writes both `claude.cmd` and an extensionless POSIX shell
+        // shim (`claude`) for Git Bash; skip the unspawnable POSIX text file.
+        set.push_with_suffixes(
+            &roaming.join("npm"),
+            "claude",
+            &["exe", "cmd"],
+            CandidateOrigin::UserInstall,
+        );
     }
     set.candidates
 }

@@ -57,11 +57,14 @@ export function chatComposerDock(host: HTMLElement): HTMLElement | null {
   return dock?.classList.contains('remote-composer-dock') ? (dock as HTMLElement) : null;
 }
 
+const COMPOSER_STACK_BANNER_SELECTOR =
+  '.ah-interventions, .composer-approval-bar, .composer-quote-tray, .composer-queue-bar, .ah-queued-banner';
+
 /**
  * Computes how far `.remote-scroll-area` may safely extend behind `.remote-composer-dock`:
  * covers any top dock padding / workspace rail and the top rounded corners of `.remote-composer-card`,
  * while terminating strictly above the card's bottom rounded corners and bottom safe-area strip
- * so transcript lines can never peek beneath the composer card.
+ * so transcript lines can never peek beneath the composer card or between stacked banners.
  */
 export function measureComposerOverlap(dock: HTMLElement | null, zoom = 1): number {
   if (!dock) return 0;
@@ -70,6 +73,18 @@ export function measureComposerOverlap(dock: HTMLElement | null, zoom = 1): numb
     ? dock.querySelector<HTMLElement>('.remote-composer-card')
     : null;
   if (!card) return 0;
+  const padTop = typeof getComputedStyle === 'function'
+    ? parseFloat(getComputedStyle(dock).paddingTop) || 0
+    : 0;
+  const hasStackedBanner = typeof dock.querySelectorAll === 'function' && Array.from(
+    dock.querySelectorAll<HTMLElement>(COMPOSER_STACK_BANNER_SELECTOR),
+  ).some((el) => {
+    const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    return (rect && rect.height > 0) || (el.offsetHeight ?? 0) > 0;
+  });
+  if (hasStackedBanner) {
+    return Math.max(0, Math.round(padTop));
+  }
   const dockRect = dock.getBoundingClientRect();
   const cardRect = card.getBoundingClientRect();
   if (dockRect.height > 0 && cardRect.height > 0) {
@@ -82,11 +97,9 @@ export function measureComposerOverlap(dock: HTMLElement | null, zoom = 1): numb
   const dockHeight = dock.offsetHeight || 0;
   const cardHeight = card.offsetHeight || 0;
   if (dockHeight <= 0 || cardHeight <= 0) return 0;
-  const padBottom = typeof getComputedStyle === 'function'
-    ? parseFloat(getComputedStyle(dock).paddingBottom) || 0
-    : 0;
-  const bottomMask = Math.max(0, cardHeight - Math.min(24, Math.floor(cardHeight / 2)));
-  return Math.max(0, Math.round(dockHeight - padBottom - bottomMask));
+  const cornerInset = Math.min(18, Math.floor(cardHeight / 3));
+  const maxSafe = Math.max(0, cardHeight - Math.min(24, Math.ceil(cardHeight / 2)));
+  return Math.max(0, Math.round(padTop + Math.min(cornerInset, maxSafe)));
 }
 
 export function chatComposerOverlap(host: HTMLElement, zoom = 1): number {

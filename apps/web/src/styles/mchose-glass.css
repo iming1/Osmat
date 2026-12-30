@@ -291,7 +291,7 @@
 :root[data-glass-active="true"] :is(
   .ah-session-card, .ah-history-card, .ah-tool-card:not(.is-compact),
   .ah-hub-approval-row, .dovet-msg-card, .mp-ledger-row, .mp-mcp-row,
-  .sidebar-ws-runner-row, .sidebar-ws-error, .sidebar-ws-history-item, .ctx-host-card
+  .sidebar-ws-runner-row, .sidebar-ws-error, .sidebar-ws-history-item, .ctx-host-section:not(.is-drawer) .ctx-host-card
 ) {
   background: var(--mg-card); border-color: var(--mg-border-soft);
   box-shadow: var(--mg-shadow);

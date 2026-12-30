@@ -572,6 +572,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
+  box-shadow: none;
   gap: 14px;
 }
 .ctx-host-section.is-drawer .ctx-host-name {

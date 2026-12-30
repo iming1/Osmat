@@ -762,7 +762,7 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
 }
 :root[data-osmat-floating] .composer-workspace-bar { flex-shrink: 0; }
 :root[data-osmat-floating] .composer-workspace-pill { height: 28px; padding-inline: 8px; font-size: 0.75rem; }
-:root[data-osmat-floating] .remote-composer-card {
+:root[data-osmat-floating] .remote-composer-card:not(.is-floating-compact) {
   --extra-lines: 3lh; padding: 6px 5px; border-radius: 18px; min-height: 0; max-height: 100%; overflow: hidden;
 }
 :root[data-osmat-floating] .composer-attachment-row { flex-shrink: 0; gap: 4px; }
@@ -772,8 +772,8 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
 :root[data-osmat-floating] .composer-image-remove { width: 34px; height: 34px; padding: 3px; }
 :root[data-osmat-floating] .composer-image-remove > span { width: 22px; height: 22px; }
 :root[data-osmat-floating] .ah-composer-attachments { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
-:root[data-osmat-floating] .remote-composer-input-wrapper { flex: 0 1 auto; min-height: var(--composer-control); overflow: hidden; }
-:root[data-osmat-floating] .remote-composer-card:has(.composer-attachment-row) { --extra-lines: 2lh; }
+:root[data-osmat-floating] .remote-composer-card:not(.is-floating-compact) .remote-composer-input-wrapper { flex: 0 1 auto; min-height: var(--composer-control); overflow: hidden; }
+:root[data-osmat-floating] .remote-composer-card:not(.is-floating-compact):has(.composer-attachment-row) { --extra-lines: 2lh; }
 :root[data-osmat-floating] .remote-composer-toolbar { flex-shrink: 0; }
 :root[data-osmat-floating] :is(.remote-composer-left, .ah-composer-tools-left) { --option-gap: 2px; }
 

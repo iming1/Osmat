@@ -21,10 +21,12 @@ import '../styles/sidechat.css';
 type SubmenuKey = 'remote' | 'formats';
 
 export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExport, onTheme, onSidechat,
-  store, agentHub, isMobile, onOpenDesktop, onManageRemote }: {
+  store, agentHub, activeRemoteSession, isMobile, onOpenDesktop, onManageRemote }: {
   hasActiveChat: boolean; dark: boolean; onNew: () => void; onTheme: () => void;
   onFind: () => void; onExport: (format: SessionExportAction) => void; onSidechat?: () => void;
-  store: OsmatProductStore; agentHub?: AgentHubGlobalStore; isMobile: boolean;
+  store: OsmatProductStore; agentHub?: AgentHubGlobalStore;
+  activeRemoteSession?: AgentHubGlobalStore['activeSession'];
+  isMobile: boolean;
   onOpenDesktop?: RemoteDesktopStore['openRemoteDesktop']; onManageRemote: () => void;
 }) {
   const { locale, t } = useI18n();
@@ -36,7 +38,8 @@ export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExpor
   const remoteLabel = isEn ? 'Remote control' : '远控';
   const gateway = store.connectionMode === 'platform-gateway';
   const mobileHost = open && isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
-  const localTools = store.connectionMode === 'server-hub' && !agentHub?.activeSession;
+  const activeRemote = activeRemoteSession !== undefined ? activeRemoteSession : (agentHub?.activeSession ?? null);
+  const localTools = store.connectionMode === 'server-hub' && !activeRemote;
   const wrap = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -114,7 +117,6 @@ export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExpor
   const run = store.streamingRun?.sessionId === store.activeSession?.sessionId ? store.streamingRun : null;
   const hasSteps = run?.todos?.length || store.activeSession?.todos?.length;
   const bridgedControl = useActiveRemoteControl();
-  const activeRemote = agentHub?.activeSession ?? null;
   const activeRemoteKey = activeRemote ? `${activeRemote.runnerId}::${activeRemote.hubSessionId}` : '';
   const remoteControl = activeRemote && bridgedControl?.sessionKey === activeRemoteKey ? bridgedControl : null;
   const fallbackRemoteWs = activeRemote ? (() => {
@@ -194,12 +196,12 @@ export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExpor
           {item(IconSearch, isEn ? 'Find in chat' : '在会话中查找', onFind)}
           {item(IconDownload, t.exportShort, () => setPage('formats'), { submenuKey: 'formats' })}
         </>}
-        {agentHub?.activeSession && item(IconSwarm, isEn ? 'Subagents' : '子代理', () => store.openContextSidebar('subagents'))}
-        {(isMobile || agentHub?.activeSession) && <hr />}
-        {(!gateway || agentHub?.activeSession) && item(IconFileText, t.tabFiles, () => store.openContextSidebar('files'))}
+        {activeRemote && item(IconSwarm, isEn ? 'Subagents' : '子代理', () => store.openContextSidebar('subagents'))}
+        {(isMobile || activeRemote) && <hr />}
+        {(!gateway || activeRemote) && item(IconFileText, t.tabFiles, () => store.openContextSidebar('files'))}
         {item(IconLayers, t.tabReview, () => store.openContextSidebar('review'))}
         {!gateway && item(IconSpark, t.tabPrompts, () => store.openContextSidebar('prompts'))}
-        {!agentHub?.activeSession && !!hasSteps && item(IconCheckSquare, t.currentSteps, () => store.openContextSidebar('steps'))}
+        {!activeRemote && !!hasSteps && item(IconCheckSquare, t.currentSteps, () => store.openContextSidebar('steps'))}
         {localTools && <>
           <hr />
           {item(IconTopology, t.tabCollab, () => store.openContextSidebar('collab'))}

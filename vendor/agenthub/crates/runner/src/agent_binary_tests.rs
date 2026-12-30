@@ -124,6 +124,7 @@ fn user_claude_discovers_native_versions_and_windows_npm_shim() {
     let roaming = home.path().join("AppData/Roaming");
     let local = home.path().join("AppData/Local");
     let npm_shim = roaming.join("npm/claude.cmd");
+    let npm_posix_shim = roaming.join("npm/claude");
     let local_prog = local.join("Programs/claude-code/claude.exe");
     for file in [
         &local_bin,
@@ -131,6 +132,7 @@ fn user_claude_discovers_native_versions_and_windows_npm_shim() {
         &native_nested,
         &non_version_file,
         &npm_shim,
+        &npm_posix_shim,
         &local_prog,
     ] {
         fs::create_dir_all(file.parent().unwrap()).unwrap();

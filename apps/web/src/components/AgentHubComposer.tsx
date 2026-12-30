@@ -534,15 +534,16 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     });
   };
 
+  const plusOpen = attachMenuOpen || (compactFloating && permMenuOpen);
   const plusControl = (
     <button
       ref={plusBtnRef}
       type="button"
-      className={`composer-tool-btn is-icon-only is-add-plus${attachMenuOpen ? ' active' : ''}`}
-      aria-expanded={attachMenuOpen}
+      className={`composer-tool-btn is-icon-only is-add-plus${plusOpen ? ' active' : ''}`}
+      aria-expanded={plusOpen}
       aria-label={copy.attachFile}
       title={copy.attachFileHint}
-      onClick={() => setOpenPopover((prev) => (prev === 'attach' ? null : 'attach'))}
+      onClick={() => setOpenPopover((prev) => (prev === 'attach' || (compactFloating && prev === 'perm') ? null : 'attach'))}
     >
       <IconPlus size={compactFloating ? 18 : 20} />
     </button>

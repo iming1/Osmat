@@ -469,15 +469,16 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       ) : null}
     </div>
   );
+  const addOpen = openMenu === 'add' || (compactFloating && openMenu === 'permission');
   const addMenuControl = (
     <div ref={addWrapRef} className="remote-attach-menu-wrap">
       <button
         type="button"
-        className={`composer-tool-btn is-icon-only is-add-plus${openMenu === 'add' ? ' active' : ''}`}
-        aria-expanded={openMenu === 'add'}
+        className={`composer-tool-btn is-icon-only is-add-plus${addOpen ? ' active' : ''}`}
+        aria-expanded={addOpen}
         aria-label={t.addContext}
         title={t.addContextHint}
-        onClick={() => setOpenMenu((prev) => (prev === 'add' ? null : 'add'))}
+        onClick={() => setOpenMenu((prev) => (prev === 'add' || (compactFloating && prev === 'permission') ? null : 'add'))}
       >
         <IconPlus size={compactFloating ? 18 : 20} />
       </button>
@@ -489,9 +490,12 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
           onTriggerPhotoUpload={() => photoInputRef.current?.click()}
           onStop={isCurrentSessionRunning && canSendIdle ? stopRun : undefined}
           onOpenWorkspacePicker={() => setOpenMenu('workspace')}
+          onOpenPermission={compactFloating && !activeRemoteLaunch ? () => setOpenMenu('permission') : undefined}
           isMobile={isMobile} anchorRef={addWrapRef} composerCardRef={formRef}
           onClose={() => setOpenMenu(null)}
         />
+      ) : compactFloating && !activeRemoteLaunch && openMenu === 'permission' ? (
+        <ComposerPermissionPopover store={store} isMobile={isMobile} anchorRef={addWrapRef} composerCardRef={formRef} onClose={() => setOpenMenu(null)} />
       ) : null}
     </div>
   );

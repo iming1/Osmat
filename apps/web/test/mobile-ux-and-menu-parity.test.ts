@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n/messages';
 import { measureComposerOverlap } from '../src/utils/chatViewportAnchors';
+import { mapAndroidRecordToSession } from '../src/state/productAndroidBridge';
 import { setActiveRemoteControl, clearActiveRemoteControl } from '../src/state/activeRemoteControlBridge';
 import { SessionActionsMenu } from '../src/components/SessionActionsMenu';
 import { ComposerRemoteAgentPopover } from '../src/components/ComposerRemoteTargetPicker';
@@ -23,14 +24,25 @@ import type { OsmatProductStore } from '../src/types/product';
 const REPO_ROOT = resolve(__dirname, '../../..');
 const readRepo = (rel: string) => readFileSync(resolve(REPO_ROOT, rel), 'utf8');
 
-function fakeDock(dockTop: number, dockHeight: number, cardTop: number, cardHeight: number): HTMLElement {
+function fakeDock(
+  dockTop: number,
+  dockHeight: number,
+  cardTop: number,
+  cardHeight: number,
+  banners: Array<{ height: number }> = [],
+): HTMLElement {
   const card = {
     offsetHeight: cardHeight,
     getBoundingClientRect: () => ({ top: cardTop, bottom: cardTop + cardHeight, height: cardHeight }),
   } as unknown as HTMLElement;
+  const bannerEls = banners.map((b) => ({
+    offsetHeight: b.height,
+    getBoundingClientRect: () => ({ top: dockTop, bottom: dockTop + b.height, height: b.height }),
+  })) as unknown as HTMLElement[];
   return {
     offsetHeight: dockHeight,
     querySelector: (sel: string) => (sel === '.remote-composer-card' ? card : null),
+    querySelectorAll: () => bannerEls,
     getBoundingClientRect: () => ({ top: dockTop, bottom: dockTop + dockHeight, height: dockHeight }),
   } as unknown as HTMLElement;
 }
@@ -50,6 +62,20 @@ describe('composer overlap mask never leaks transcript below composer card (#2)'
     // Zoomed desktop (1.25x): visual rects scaled by 1.25 map back to exact CSS pixel overlap
     const zoomedOverlap = measureComposerOverlap(fakeDock(700 * 1.25, 144 * 1.25, 706 * 1.25, 104 * 1.25), 1.25);
     expect(zoomedOverlap).toBe(24);
+
+    // Stacked intervention/approval banner above composer must NOT pull scroll area 200px behind gaps
+    const stackedOverlap = measureComposerOverlap(fakeDock(500, 344, 706, 104, [{ height: 180 }]), 1);
+    expect(stackedOverlap).toBe(0);
+  });
+});
+
+describe('Android standalone groupId clear never resurrects stale overlay (#7)', () => {
+  it('clears groupId when Android loopback JSON explicitly emits groupId: null', () => {
+    const staleOverlay = { sess_1: { groupId: 'grp_old' } };
+    const cleared = mapAndroidRecordToSession({ id: 'sess_1', title: 'S1', groupId: null }, staleOverlay);
+    expect(cleared.groupId).toBeUndefined();
+    const assigned = mapAndroidRecordToSession({ id: 'sess_1', title: 'S1', groupId: 'grp_new' }, staleOverlay);
+    expect(assigned.groupId).toBe('grp_new');
   });
 });
 
@@ -62,11 +88,15 @@ describe('typography, transparent menu button, and touch code scroll CSS invaria
     expect(markdownCss).toMatch(/@media\s*\(min-width:\s*701px\)\s+and\s+\(pointer:\s*fine\)\s*\{\s*\.md-code-card pre\s*\{[^}]*max-height:\s*14lh;[^}]*overflow-y:\s*auto;/s);
   });
 
-  it('keeps top-left .mobile-menu-btn transparent without glass or solid pill background (#5)', () => {
+  it('keeps top-left .mobile-menu-btn transparent without pill background while preserving dark-scrim contrast (#5)', () => {
     const mchose = readRepo('apps/web/src/styles/mchose-glass.css');
     expect(mchose).not.toContain('.mobile-menu-btn');
+    expect(mchose).toContain('.ctx-host-section:not(.is-drawer) .ctx-host-card');
     const acrylic = readRepo('apps/web/src/styles/acrylic-and-backdrop.css');
-    expect(acrylic).not.toContain('.mobile-menu-btn');
+    expect(acrylic).not.toMatch(/\[data-surface="solid"\][^}]*\.mobile-menu-btn/s);
+    expect(acrylic).toMatch(/\[data-backdrop-kind="default"\]:not\(\[data-theme="dark"\]\)[^{]*\.mobile-menu-btn[^{]*\{\s*color:\s*#f6faf8;/s);
+    const timelineCss = readRepo('apps/web/src/styles/remote-timeline-composer.css');
+    expect(timelineCss).toContain(':root[data-osmat-floating] .remote-composer-card:not(.is-floating-compact)');
   });
 
   it('disables scroll-folding in App.tsx and AgentHubMainStage.tsx (#3)', () => {

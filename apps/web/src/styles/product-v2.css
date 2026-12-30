@@ -343,16 +343,22 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
 .todo-progress-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 13px; border: 1px solid var(--remote-line); background: var(--remote-surface); box-shadow: var(--cds-shadow-sm); }
 
 /* Composer: Floating Compact Real Capsule, Inline Approval, Quote Tray, Queue Bar & Steer/Queue */
+:root[data-osmat-floating] .remote-composer-card.is-floating-compact,
 .remote-composer-card.is-floating-compact {
   background: var(--remote-surface);
   border-radius: 24px;
   padding: 4px 5px 4px 12px;
   gap: 4px;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
 }
 .remote-composer-card.is-floating-compact .remote-composer-input-wrapper {
+  flex: 0 1 auto;
   align-items: flex-end;
   min-height: 36px;
   gap: 4px;
+  overflow: hidden;
 }
 .remote-composer-card.is-floating-compact textarea {
   min-height: 36px;
@@ -370,6 +376,7 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
   height: 36px;
 }
 .remote-composer-card.is-floating-compact .composer-tool-btn.is-add-plus,
+.remote-composer-card.is-floating-compact .composer-tool-btn.composer-mic,
 .remote-composer-card.is-floating-compact .remote-send-btn,
 .remote-composer-card.is-floating-compact .remote-interrupt-btn {
   width: 34px;

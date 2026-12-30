@@ -407,7 +407,7 @@ export function ComposerFloatingActions({
           aria-label={stopLabel} title={stopLabel}>
           <IconStop size={13} fill="currentColor" />
         </button>
-      ) : null}
+      ) : voice.controls}
     </div>
   );
 }

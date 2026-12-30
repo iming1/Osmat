@@ -73,8 +73,8 @@ internal class WorkOverlayControls(
     }
 
     fun setLandscapeCompact(compact: Boolean) {
-        val buttonSize = dp(if (compact) 34 else 40)
-        val iconPad = dp(if (compact) 9 else 12)
+        val buttonSize = dp(if (compact) 36 else 40)
+        val iconPad = dp(if (compact) 10 else 12)
         for (button in listOf(back, fullscreen, collapse, close)) {
             val lp = button.layoutParams
             if (lp.width != buttonSize || lp.height != buttonSize) {

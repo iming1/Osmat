@@ -1,7 +1,7 @@
 /**
  * Osmat — Shared Mobile Composer Fold & Remote Parity Tests (`remote-mobile-composer-fold.test.ts`).
- * Verifies useMobileComposerFold hysteresis/resets/focus guards, AgentHubComposer collapsed guards,
- * .ah-interventions visibility, intervention focus handoff to .remote-composer-folded, and
+ * Verifies useMobileComposerFold hysteresis/resets/focus guards, AgentHubComposer compact-floating guards,
+ * .ah-interventions visibility, intervention focus handoff, and
  * reading anchor stability across dock height changes.
  * Author: Tanner
  */
@@ -364,7 +364,7 @@ describe('AgentHubComposer floating compact real composer and non-floating full 
     }
   });
 
-  it('keeps .ah-interventions visible above folded ComposerFoldedPill inside .ah-composer-dock', () => {
+  it('keeps .ah-interventions visible above compact floating composer inside .ah-composer-dock', () => {
     const session = makeRemoteTestSession({ executionState: 'awaiting_approval' });
     const approval: RemoteApproval = {
       id: 'req-1',
@@ -421,7 +421,7 @@ describe('AgentHubComposer floating compact real composer and non-floating full 
     } as unknown as AgentHubGlobalStore;
 
     // Render AgentHubMainStage to confirm .ah-interventions is sibling above AgentHubComposerDock,
-    // and render AgentHubComposerDock with folded=true to confirm ComposerFoldedPill renders cleanly.
+    // and render AgentHubComposerDock with folded=true to confirm compact floating textarea renders cleanly.
     const stageHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
