@@ -258,6 +258,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     draftScopeKey,
     desktopOccupied,
     releasing,
+    controlPending: control.pending,
     canDeliverNow,
     retryBlocked,
   });
@@ -267,14 +268,21 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     draftScopeKey,
     desktopOccupied,
     releasing,
+    controlPending: control.pending,
     canDeliverNow,
     retryBlocked,
   };
 
   const dispatchPayload = useCallback(
     async (payload: AgentHubComposerSubmitPayload, steer = false): Promise<RemoteDispatchOutcome> => {
-      const { agentHub: hub, currentTurnId, desktopOccupied: occupied, releasing: isReleasing } = latestActionRef.current;
-      if (occupied || isReleasing) return false;
+      const {
+        agentHub: hub,
+        currentTurnId,
+        desktopOccupied: occupied,
+        releasing: isReleasing,
+        controlPending: isControlPending,
+      } = latestActionRef.current;
+      if (occupied || isReleasing || isControlPending) return false;
       setSubmission(count => count + 1);
       let optimisticFailed = false;
       let failedOptimisticId: string | undefined;
@@ -325,9 +333,14 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   const handleDispatchFollowup = useCallback((prompt: string) => {
     if (latestActionRef.current.canDeliverNow) void dispatchPayload({ prompt });
   }, [dispatchPayload]);
+  const continuingStepRef = useRef(false);
   const handleContinueStep = useCallback(() => {
+    if (!latestActionRef.current.canDeliverNow || continuingStepRef.current) return;
+    continuingStepRef.current = true;
     void dispatchPayload({
       prompt: isEn ? 'Continue from the last interrupted step.' : '继续上一步未完成的工作。',
+    }).catch(() => undefined).finally(() => {
+      continuingStepRef.current = false;
     });
   }, [dispatchPayload, isEn]);
 
