@@ -16,6 +16,7 @@ import { createTimerBag } from '../src/state/ephemeralStores';
 import { clearAllQuestionDrafts, getQuestionDraft, setQuestionDraft } from '../src/state/questionDraftStore';
 
 interface HookHarness {
+  effects: Array<() => void>;
   states: unknown[];
   refs: Array<{ current: unknown }>;
   callbacks: Array<{ fn: unknown; deps: unknown[] }>;
@@ -35,6 +36,11 @@ vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   return {
     ...actual,
+    useEffect(effect: () => void, deps?: unknown[]) {
+      const harness = harnessBox.current;
+      if (!harness) return actual.useEffect(effect, deps);
+      harness.effects.push(effect);
+    },
     useState(init: unknown) {
       const h = harnessBox.current;
       if (!h) return actual.useState(init);
@@ -81,7 +87,7 @@ import { questionAttemptKey } from '../src/state/agentHubFsm';
 import { useAgentHubActions } from '../src/state/useAgentHubActions';
 
 function createHookHarness(): HookHarness {
-  return { states: [], refs: [], callbacks: [], stateIdx: 0, refIdx: 0, cbIdx: 0 };
+  return { effects: [], states: [], refs: [], callbacks: [], stateIdx: 0, refIdx: 0, cbIdx: 0 };
 }
 
 function renderHook<T>(h: HookHarness, fn: () => T): T {
@@ -90,7 +96,9 @@ function renderHook<T>(h: HookHarness, fn: () => T): T {
   h.cbIdx = 0;
   harnessBox.current = h;
   try {
-    return fn();
+    const result = fn();
+    for (const effect of h.effects.splice(0)) effect();
+    return result;
   } finally {
     harnessBox.current = null;
   }
