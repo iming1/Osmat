@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 全新安装 Magpie 直接从默认值生成配置，不再先删除旧文件。默认配置写入失败时不挂接新存储，仍可显式迁移原配置。
 - 修复 `MagpiePluginLifecycleHost.install()` 从 `not_installed` 全新安装时静默吸收未迁移 `<dataDir>/magpie-plugin.json` 的问题：首次安装前清理未迁移的旧版配置文件并以干净默认配置落盘，省略 `enabled` 时默认进入 `installed_disabled` 且保持 `migratedFromLegacy: false`；已安装时的幂等 `install` 与显式 `migrateLegacy()` 迁移路径保持不变。
 - 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。

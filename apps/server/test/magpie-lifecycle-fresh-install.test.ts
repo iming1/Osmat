@@ -9,8 +9,11 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
+import { MagpiePluginLifecycleHost } from '../src/magpie-plugin-lifecycle.js';
+import { ProductStore } from '../src/product-store.js';
+import * as storeIo from '../src/product-store-io.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -45,6 +48,28 @@ describe('@osmat/server Magpie fresh-install default isolation', () => {
     tempDirs.push(dir);
     return dir;
   }
+
+  it('leaves the legacy config available for migration when saving fresh defaults fails', () => {
+    const dataDir = makeDir('osmat-mp-write-failure-');
+    const productStore = new ProductStore({ dataDir });
+    const lifecycle = new MagpiePluginLifecycleHost({ dataDir, productStore });
+    seedLegacyMagpieConfig(dataDir);
+    const file = join(dataDir, 'magpie-plugin.json');
+    const original = readFileSync(file);
+    const write = vi.spyOn(storeIo, 'writeAtomicUtf8Sync').mockImplementationOnce(() => {
+      throw new Error('cannot persist defaults');
+    });
+    try {
+      expect(() => lifecycle.install()).toThrow('cannot persist defaults');
+      expect(lifecycle.isInstalled()).toBe(false);
+      expect(readFileSync(file)).toEqual(original);
+      expect(lifecycle.migrateLegacy().lifecycle.migratedFromLegacy).toBe(true);
+      expect(lifecycle.getStoreIfInstalled()?.getRawConfig().baseUrl).toBe('https://legacy-magpie.example.com');
+    } finally {
+      write.mockRestore();
+      productStore.close();
+    }
+  });
 
   it('fresh install({}) ignores seeded legacy magpie-plugin.json, defaults to installed_disabled, makes 0 outbound calls, and stays clean across restart', async () => {
     const dataDir = makeDir('osmat-mp-fresh1-data-');
