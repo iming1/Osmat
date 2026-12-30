@@ -9,6 +9,7 @@
 - 修复 Web Push 通知点击或远端会话深链在当前工作区不可用时静默丢弃的问题：为 `useWebPushDeepLink` 增加可选 `onToast` 回调并接入 `App.tsx` 的 `store.pushToast`，在快照刷新仍无法解析目标会话时弹出单次中英文提示（`toastRemoteDeepLinkUnavailable`），保持冷开 URL 参数清理、防重复刷新与主动切工作区静默行为不变。
 - 修复活跃会话提示词预览（`resolvePreviewPrompt` / `/v1/prompt/compile`）在 `invalidate: true` 下绕过冻结记忆与运行时能力快照的问题：`previewSessionPrompt` 新增可选 `forceRecompile` 参数以保留会话代次内的 `frozenMemorySnapshot` 与 `frozenRuntimeSnapshot`，仅在显式传入 `unfreezeSnapshots: true` 时只读编译未冻结的下一代次快照；同步将设置页工具范围标签切换改为只读刷新 `refreshCompiledPrompt(false)`，并将记忆标签的工作区根路径优先级对齐为 `selectedWorkspacePath` 优先，切换工作区后立即重载对应项目记忆。
 - 全局命令面板从移动端"操作"模式拉宽到桌面端时立即退出仅操作模式并恢复会话与跨会话消息搜索，切回移动端或重新打开时也从默认模式开始；搜索框非空（含预填和纯空白）时显示清空按钮，点击后清空搜索词、中止在途检索并归还输入焦点，不改写侧栏筛选词。
+- 优化远端快照对账守卫（`agentHubSnapshotGuard.ts`）在大历史会话下的时间复杂度：抽离无跨调用缓存的每调用临时索引子模块 `apps/web/src/state/agentHubSnapshotIndex.ts`，在 `agentHubEventCompare.ts` 导出纯函数 `getToolArgsSignature` 与 `getToolNameTokens` 并按次记忆化，将 `analyzeConfirmedEvents`、`snapshotConfirmsStreamingTail` 与 `collectEventMarkers` / `shouldRejectRegressiveBackgroundSnapshot` 中的嵌套线性扫描替换为基于 `Map`/`Set` 的按需索引查询，保持全部既有导出签名与 1-to-1 工具认领及轮次隔离语义不变，并补充回归与 2,000 条线性扩展测试。
 - 工作区 MCP 配置变更后，原有授权不再有效。跨主目录回归覆盖旧进程回收、单独重新授权及未授权目录重载不干扰已授权进程。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
