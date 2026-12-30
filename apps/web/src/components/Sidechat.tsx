@@ -13,6 +13,10 @@ import '../styles/sidechat.css';
 
 type Message = { role: 'user' | 'assistant'; content: string };
 
+export function supportsSidechat(mode: OsmatProductStore['connectionMode']) {
+  return mode === 'server-hub' || mode === 'android-standalone';
+}
+
 function recentText(store: OsmatProductStore, remote?: AgentHubGlobalStore) {
   const entries = remote?.activeSession
     ? remote.activeItems
