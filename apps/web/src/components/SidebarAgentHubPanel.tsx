@@ -59,7 +59,7 @@ import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
 import { SidebarGroupDialog } from './SidebarGroupDialog';
 import { SidebarGroupHeaderRow, SidebarTabActionBar } from './SidebarGroupSection';
-import { SidebarSearchHits } from './SidebarSearchHits';
+import { collectWorkspaceSearchOptions, SidebarSearchHits } from './SidebarSearchHits';
 import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
 import { SidebarStatusBanner } from './SidebarStatusBanner';
 import { SidebarVirtualList } from './SidebarVirtualList';
@@ -759,15 +759,12 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             ) : null}
             {showCrossSessionSearch ? (
               <SidebarSearchHits
-                query={searchQuery}
-                connectionMode={product.connectionMode}
-                activeSessionId={product.activeSessionId}
-                activeJumpEntryId={product.searchJumpEntryId}
-                hasMetadataMatches={visibleItems.length > 0}
-                allowedSessionIds={searchScope.allowedSessionIds ?? undefined}
-                scopeHint={searchScopeHint}
-                isEn={isEn}
-                onSelectHit={handleSelectSearchHit}
+                query={searchQuery} connectionMode={product.connectionMode}
+                activeSessionId={product.activeSessionId} activeJumpEntryId={product.searchJumpEntryId}
+                hasMetadataMatches={visibleItems.length > 0} allowedSessionIds={searchScope.allowedSessionIds ?? undefined}
+                includeArchived={showArchived} workspaces={collectWorkspaceSearchOptions(product.sessions)}
+                groups={sessionGroups.length > 0 ? sessionGroups.map((g) => ({ value: g.id, label: g.name })) : undefined}
+                scopeHint={searchScopeHint} isEn={isEn} onSelectHit={handleSelectSearchHit}
               />
             ) : null}
           </div>

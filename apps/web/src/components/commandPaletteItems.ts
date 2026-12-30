@@ -39,6 +39,11 @@ export interface PaletteEntry {
   updated?: number;
   label: string;
   snippet?: string;
+  roleTag?: string;
+  matchCount?: number;
+  expandKey?: string;
+  expanded?: boolean;
+  isSubHit?: boolean;
   badge?: string;
   keywords: string;
   run: () => void;
