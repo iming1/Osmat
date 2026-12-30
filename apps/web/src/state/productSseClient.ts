@@ -558,7 +558,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
     const tierLabel = promptObj.tierArchitecture === 'omo-weak' ? '弱模型 OMO 护栏分层' : '强模型 Pi 极简分层';
     const note = `当前处于离线预览模式，尚未连接到本机服务或手机本地引擎。\n\n已按 **${tierLabel}** 完成提示词与工具装配（共启用 \`${promptObj.activeToolNames.length}\` 项工具，缓存指纹 \`${promptObj.stablePrefixHash}\`）。启动本机服务或在设置中填写模型地址后即可开始完整执行。`;
     params.onEvent({ type: 'text_delta', runId: params.runId, sessionId: params.sessionId, turn: 1, delta: note });
-    params.onEvent({ type: 'run_done', runId: params.runId, sessionId: params.sessionId, turnsExecuted: 0, resolvedModel: params.modelId, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, finalText: note });
+    params.onEvent({ type: 'run_done', runId: params.runId, sessionId: params.sessionId, turnsExecuted: 0, resolvedModel: params.modelId, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reported: false }, finalText: note });
     return;
   }
 
