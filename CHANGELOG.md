@@ -15,6 +15,7 @@
 - 修复本机与远端队列"追加到草稿编辑"绕过附件字节预算及关闭菜单丢焦点的问题：在移除排队项前预校验本机图片（单张 5 MiB / 合计 20 MiB）、本机 PDF（单份 10 MiB / 合计 20 MiB）与远端消息信封（单文件 6 MiB / 合计 10 MiB），超限时保留排队项与当前草稿并弹出本地化提示；补齐本机发送与运行中引导的 PDF 总量前置校验；接受编辑后在桌面端将键盘焦点移至输入框末尾，超限拒绝时恢复焦点到队列菜单按钮。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
+- 修复多模型并行对比（`POST /v1/runs/compare`）在运行中触发守卫提醒或自动压缩时截断会话历史的问题：`remapAndPersistEntries` 改为仅剥离本轮初始合成 `user` 与前置合成 `system_delta`，保留运行中插入的 `user` 守卫提醒与 `system_delta`，并按完整 `droppedId -> replacementId` 映射重绑 `parentId`、`compaction.firstKeptEntryId` 与 `context_edit.targetEntryId`，确保持久化节点无悬空引用。
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
 - 修复本机 MCP 配置发现（`local-mcp-discovery.ts`）漏掉同源不同命名别名或不同 `timeoutMs` 变体及漏检顶层映射格式 `mcp.json` 冲突的问题：将 `timeoutMs` 纳入 stdio/http 指纹、将指纹去重收敛为仅跨来源生效以保留单配置内的不同命名服务，并让 `readExistingServerNames` 回退识别无 `mcpServers` 包裹的顶层服务映射（同时忽略非对象元数据键）。
 - Web 与 Server Hub FCM 推送通道新增 `question` 与 `cancel_question` 类型并透传 `questionId` / `turnId`（输出 `question_id`、`questionId`、`turn_id` 与确定性 `event_id`），使远端提问提醒与 Android 轮询准确去重，并在提问于桌面端或其他设备处理后静默撤回（绕过活跃电脑免打扰）。
