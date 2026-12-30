@@ -5,26 +5,7 @@
  * wipe new drafts, resurrect indeterminate prompts, or glue sent prompts onto edits.
  * Author: Tanner
  */
-import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
 import { registerPlatformTenantCacheResetHook } from './platformCacheReset';
-
-function isSameAttachment(a: OptimisticRemoteAttachment, b: OptimisticRemoteAttachment): boolean {
-  return a === b || (a.name === b.name && a.media_type === b.media_type && a.encoding === b.encoding && a.data === b.data);
-}
-
-export function removeMatchingAttachments(
-  staged: OptimisticRemoteAttachment[],
-  retried: readonly OptimisticRemoteAttachment[],
-): OptimisticRemoteAttachment[] {
-  const remaining = [...retried];
-  const next = staged.filter((file) => {
-    const idx = remaining.findIndex((target) => isSameAttachment(file, target));
-    if (idx < 0) return true;
-    remaining.splice(idx, 1);
-    return false;
-  });
-  return next.length === staged.length ? staged : next;
-}
 
 export type ComposerDraftIsolationPhase = 'in_flight' | 'suppressed_indeterminate';
 
