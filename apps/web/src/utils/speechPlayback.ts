@@ -75,12 +75,10 @@ export function isSpeechPlaybackSupported(): boolean {
 export function normalizeReadableText(markdown: string): string {
   if (!markdown) return '';
   let fence: { marker: string; depth: number } | undefined;
-  let depth = 0;
+  let paragraphDepth = 0;
   const lines = markdown.split(/\r\n?|\n/).map((line) => {
     const prefix = /^(?: {0,3}>[ \t]?)*/.exec(line)![0];
-    const nextDepth = prefix.split('>').length - 1;
-    const boundary = nextDepth !== depth;
-    depth = nextDepth;
+    const depth = prefix.split('>').length - 1;
     const body = line.slice(prefix.length);
     const match = /^[ \t]*(`{3,}|~{3,})(.*)$/s.exec(body);
     if (fence && depth < fence.depth) fence = undefined;
@@ -90,12 +88,25 @@ export function normalizeReadableText(markdown: string): string {
     }
     if (match && (match[1]![0] === '~' || !match[2]!.includes('`'))) {
       fence = { marker: match[1]!, depth };
+      paragraphDepth = 0;
       return '';
     }
-    return boundary ? '\n' + body : body;
+    if (/^[ \t]*$/.test(body)) {
+      paragraphDepth = 0;
+      return '';
+    }
+    if (/^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*)$)/.test(body)) {
+      paragraphDepth = 0;
+      return `\n${body}\n`;
+    }
+    if (depth > paragraphDepth || /^ {0,3}(?:[-+*]|0{0,8}1[.)])[ \t]+[^ \t]/.test(body)) {
+      paragraphDepth = depth;
+      return '\n' + body;
+    }
+    return body;
   });
   let text = lines.join('\n')
-    .split(/\n(?=[ \t]*\n| {0,3}(?:#{1,6}(?:[ \t]|\n|$)|(?:[-+*]|0{0,8}1[.)])[ \t]+[^ \t\n]))/)
+    .split(/\n(?=\n)/)
     .map(block => block.replace(/(?<!`)(`{3,})(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' '))
     .join('\n');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');

@@ -244,12 +244,14 @@ describe('speechPlayback utility', () => {
   });
 
   it.each(['\r', '\n', '\r\n'])('keeps code spans within the same quoted paragraph with %j line endings', newline => {
-    for (const prefix of ['> ', '> > ']) {
+    for (const prefix of ['> ', '>> ', '> > ', '  >\t']) {
       const start = `${prefix}Intro \`\`\`foo`;
       const end = `${prefix}bar\`\`\` prose`;
       expect(normalizeReadableText([start, end].join(newline))).toBe('Intro prose');
+      expect(normalizeReadableText([start, 'bar``` prose'].join(newline))).toBe('Intro prose');
+      expect(normalizeReadableText([start, 'middle', end].join(newline))).toBe('Intro prose');
       expect(normalizeReadableText([prefix + '```', prefix + 'hidden', 'Outside'].join(newline))).toBe('Outside');
-      for (const boundary of ['', prefix, `${prefix}# Heading`, `${prefix}- Item`, `${prefix}> Nested`]) {
+      for (const boundary of ['', prefix, '# Heading', '- Item', '1. Item', '---', `${prefix}# Heading`, `${prefix}- Item`, `${prefix}> Nested`]) {
         const readable = normalizeReadableText([start, boundary, end].join(newline));
         expect(readable).toContain('foo');
         expect(readable).toContain('bar');
