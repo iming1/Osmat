@@ -100,30 +100,3 @@ export function runRemoteEnqueueWithOutcome<
     onRejected,
   );
 }
-
-export function resolveRemoteRetryBlockedReasons(params: {
-  selectedIndex: number;
-  writeBlockedReason: string;
-  retryBlockedReason: string;
-  browserOnline: boolean;
-  sessionOnline: boolean;
-  isRemoteRunning: boolean;
-  isEn: boolean;
-}): { headRetryBlockedReason: string; fifoRetryBlockedReason: string } {
-  const { selectedIndex, writeBlockedReason, retryBlockedReason, browserOnline, sessionOnline, isRemoteRunning, isEn } = params;
-  const headRetryBlockedReason = writeBlockedReason
-    || retryBlockedReason
-    || (!browserOnline
-      ? (isEn ? 'Browser is offline. Reconnect before retrying.' : '当前浏览器已离线，请恢复网络后再重试')
-      : !sessionOnline
-        ? (isEn ? 'Workstation is offline. Retry once reconnected.' : '工作站当前离线，请恢复连接后再重试')
-        : isRemoteRunning
-          ? (isEn ? 'Wait for the current turn to finish before retrying so queued order is preserved.' : '请等待当前轮次结束后再重试，以保持队列发送顺序')
-          : (isEn ? 'Wait for the session to be ready before retrying so queued order is preserved.' : '请等待会话就绪后再重试，以保持队列发送顺序'));
-  const fifoRetryBlockedReason = selectedIndex > 0
-    ? (isEn
-      ? 'Retry or clear earlier queued messages first so queued order is preserved.'
-      : '请先处理前面的排队消息再重试，以保持队列发送顺序')
-    : headRetryBlockedReason;
-  return { headRetryBlockedReason, fifoRetryBlockedReason };
-}
