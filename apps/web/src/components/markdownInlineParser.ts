@@ -18,6 +18,7 @@ import {
   extractInlineMathBody,
   INLINE_MATH_SPAN_SOURCE,
   INLINE_MATH_TOKEN_SOURCE,
+  isCurrencyStealingSubsequentMath,
 } from './MarkdownMath';
 
 const BARE_URL_CJK_STOP =
@@ -227,10 +228,19 @@ export function scanInlineMarkdown(
   let match: RegExpExecArray | null;
 
   while ((match = regex.exec(text)) !== null) {
+    const raw = match[0];
+    if (
+      raw.startsWith('$') &&
+      raw.endsWith('$') &&
+      raw.length >= 3 &&
+      isCurrencyStealingSubsequentMath(text, regex.lastIndex, raw)
+    ) {
+      regex.lastIndex = match.index + 1;
+      continue;
+    }
     if (match.index > lastIndex) {
       emit('plain', text.slice(lastIndex, match.index));
     }
-    const raw = match[0];
     if (match[1] && match[2] !== undefined) {
       let inner = match[2];
       if (inner.length >= 2 && inner.startsWith(' ') && inner.endsWith(' ') && /[^\s]/.test(inner)) {

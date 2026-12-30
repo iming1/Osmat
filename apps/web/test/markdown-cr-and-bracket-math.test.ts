@@ -512,8 +512,12 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
       ['plain', ').'],
     ]);
 
-    // Hyphenated, ampersand, abbreviated, and Unicode product names after prices must not swallow later formulas
-    for (const item of ['T-shirt', 'e-bike', 'X-ray', 'U-lock', 'açaí', 'açaí'.normalize('NFD'), 'B&B', 'U.S. stamp', "O'Reilly"]) {
+    // Hyphenated (ASCII + U+2010/U+2011), technical, abbreviated, and unwhitelisted prose after prices must not swallow later formulas
+    for (const item of [
+      'T-shirt', 'T\u2010shirt', 'T\u2011shirt', 'e-bike', 'e\u2011bike', 'X-ray', 'X\u2011ray',
+      'U-lock', 'U\u2011lock', 'açaí', 'açaí'.normalize('NFD'), 'B&B', 'U.S. stamp', "O'Reilly",
+      'C++ book', 'C# course', 'A+ rating', 'I, personally, paid', 'B2B plan', 'Q/A session', '3D model', 'S/M hoodie',
+    ]) {
       const sample = `A $5 ${item}; formula ($x$).`;
       const segs = splitInlineMathSegments(sample);
       expect(segs).toEqual([
@@ -531,6 +535,19 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
         ['plain', ').'],
       ]);
     }
+
+    // Valid digit-starting math immediately adjacent to punctuation and another formula must remain intact
+    expect(splitInlineMathSegments('$2 x + 1$,$3 a = 6$')).toEqual([
+      { type: 'math', value: '2 x + 1' },
+      { type: 'text', value: ',' },
+      { type: 'math', value: '3 a = 6' },
+    ]);
+    expect(splitInlineMathSegments('$2 x + 1$($y$)')).toEqual([
+      { type: 'math', value: '2 x + 1' },
+      { type: 'text', value: '(' },
+      { type: 'math', value: 'y' },
+      { type: 'text', value: ')' },
+    ]);
 
     const spanProbe = new RegExp(`(?:${INLINE_MATH_SPAN_SOURCE})|()`);
     expect(spanProbe.exec('')?.length).toBe(2);
@@ -580,6 +597,7 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
       '*' + '$5* '.repeat(500),
       '*$5* '.repeat(500),
       '*$5*USD; formula ($x$) '.repeat(500),
+      '$5 B2B ($x$) '.repeat(500),
       '*' + '$f^*(x) '.repeat(500),
       '_' + '$x_{i+1} '.repeat(500),
     ];

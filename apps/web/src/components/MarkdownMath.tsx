@@ -92,10 +92,10 @@ export function extractInlineMathBody(raw: string): string | null {
 const LATIN_LETTER = 'a-zA-Z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u024f\\u1e00-\\u1eff';
 const LATIN_CHAR = `[${LATIN_LETTER}][\\u0300-\\u036f]*`;
 const INLINE_MATH_PROSE_WORD =
-  `(?:(?:${LATIN_CHAR}){2}|${LATIN_CHAR}(?:[-–—](?:${LATIN_CHAR}){2}|&${LATIN_CHAR}|['’](?:${LATIN_CHAR}){2}|\\.${LATIN_CHAR}\\.))`;
+  `(?:(?:${LATIN_CHAR}){2}|${LATIN_CHAR}(?:[-\\u2010-\\u2014](?:${LATIN_CHAR}){2}|&${LATIN_CHAR}|['’](?:${LATIN_CHAR}){2}|\\.${LATIN_CHAR}\\.|\\+\\+|#|[+-]\\s+(?:${LATIN_CHAR}){2}))`;
 
 const INLINE_MATH_CURRENCY_GUARD =
-  `(?!\\d[\\d,.]*(?:(?:\\s*[-–—~～/]\\s*\\$)|(?:[-–~～]\\d[\\d,.]*)?(?:\\/[\\u3400-\\u9fff]|(?:[kKmMbB]|USD|usd|\\/[a-zA-Z]{2,})?[,.;:!?)}\\]]?(?:\\s*[\\u3000-\\u303f\\u3400-\\u9fff\\uff00-\\uffef\\u2013\\u2014\\u2018\\u2019\\u201c\\u201d\\u2026]|\\s+(?:${INLINE_MATH_PROSE_WORD}|[aAiI]\\s+${INLINE_MATH_PROSE_WORD}|[iI]['’][mMdD]\\b)|\\s*$))))`;
+  `(?!\\d[\\d,.]*(?:(?:\\s*[-\\u2010-\\u2014~～/]\\s*\\$)|(?:[-\\u2010-\\u2014~～]\\d[\\d,.]*)?(?:\\/[\\u3400-\\u9fff]|(?:[kKmMbB]|USD|usd|\\/[a-zA-Z]{2,})?[,.;:!?)}\\]]?(?:\\s*[\\u3000-\\u303f\\u3400-\\u9fff\\uff00-\\uffef\\u2013\\u2014\\u2018\\u2019\\u201c\\u201d\\u2026]|\\s+(?:${INLINE_MATH_PROSE_WORD}|[aAiI](?:,\\s+|\\s+)${INLINE_MATH_PROSE_WORD}|[iI]['’][mMdD]\\b)|\\s*$))))`;
 
 /**
  * Builds a capturing-group-free inline math span matcher (`$$...$$` or `$...$`) reused by both
@@ -113,6 +113,88 @@ export function buildInlineMathSpanSource(forbiddenBoundary?: string): string {
 }
 
 export const INLINE_MATH_SPAN_SOURCE = buildInlineMathSpanSource();
+const INLINE_MATH_SPAN_STICKY_RE = new RegExp(INLINE_MATH_SPAN_SOURCE, 'y');
+const DIGIT_SPACE_MATH_PREFIX_RE =
+  /^\$\d[\d,.]*(?:[-\u2010-\u2014~～]\d[\d,.]*)?(?:[kKmMbB]|USD|usd)?[,.;:!?)}\]]?\s+/;
+
+function advanceMathCursor(
+  text: string,
+  from: number,
+  lineEnd: number,
+): { pos: number; unmatched: number } {
+  let pos = from;
+  while (pos < lineEnd) {
+    const ch = text[pos];
+    if (ch === '\\') {
+      pos += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const closeTick = text.indexOf('`', pos + 1);
+      if (closeTick !== -1 && closeTick < lineEnd) {
+        pos = closeTick + 1;
+        continue;
+      }
+      pos += 1;
+      continue;
+    }
+    if (ch === '$') {
+      INLINE_MATH_SPAN_STICKY_RE.lastIndex = pos;
+      const m = INLINE_MATH_SPAN_STICKY_RE.exec(text);
+      if (m && INLINE_MATH_SPAN_STICKY_RE.lastIndex <= lineEnd && extractInlineMathBody(m[0])) {
+        return { pos: INLINE_MATH_SPAN_STICKY_RE.lastIndex, unmatched: 0 };
+      }
+      return { pos: pos + 1, unmatched: 1 };
+    }
+    pos += 1;
+  }
+  return { pos: lineEnd, unmatched: 0 };
+}
+
+/**
+ * Returns true when a digit-space single-dollar match (`$5 ... $`) would steal the opening `$`
+ * of a subsequent paired inline math span (e.g. `A $5 B2B plan; formula ($x$).`), while
+ * preserving real digit-starting formulas (e.g. `$2 x + 1$`, `$2 x-1$`, `$2 x + 1$,$3 a = 6$`).
+ */
+export function isCurrencyStealingSubsequentMath(
+  text: string,
+  matchEnd: number,
+  raw: string,
+): boolean {
+  if (raw.startsWith('$$') || !DIGIT_SPACE_MATH_PREFIX_RE.test(raw)) {
+    return false;
+  }
+  const closeDollarIdx = matchEnd - 1;
+  const nlIdx = text.indexOf('\n', closeDollarIdx);
+  const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+
+  INLINE_MATH_SPAN_STICKY_RE.lastIndex = closeDollarIdx;
+  const stolenMatch = INLINE_MATH_SPAN_STICKY_RE.exec(text);
+  if (
+    !stolenMatch ||
+    INLINE_MATH_SPAN_STICKY_RE.lastIndex > lineEnd ||
+    !extractInlineMathBody(stolenMatch[0])
+  ) {
+    return false;
+  }
+
+  let p1 = INLINE_MATH_SPAN_STICKY_RE.lastIndex;
+  let p2 = closeDollarIdx + 1;
+  let u1 = 0;
+  let u2 = 0;
+  for (let step = 0; step < 32 && p1 !== p2 && (p1 < lineEnd || p2 < lineEnd); step += 1) {
+    if (p1 < p2) {
+      const next = advanceMathCursor(text, p1, lineEnd);
+      p1 = next.pos;
+      u1 += next.unmatched;
+    } else {
+      const next = advanceMathCursor(text, p2, lineEnd);
+      p2 = next.pos;
+      u2 += next.unmatched;
+    }
+  }
+  return u1 < u2;
+}
 
 /**
  * Inline `$$...$$` / `$...$` matcher rejecting currency literals like `$10`, `$50.00`,
@@ -139,6 +221,10 @@ export function splitInlineMathSegments(
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_MATH_RE.exec(text)) !== null) {
+    if (isCurrencyStealingSubsequentMath(text, INLINE_MATH_RE.lastIndex, match[0])) {
+      INLINE_MATH_RE.lastIndex = match.index + 1;
+      continue;
+    }
     const body = extractInlineMathBody(match[0]);
     // Reject obvious currency / empty spans like "$10 and $20" or "$$100$$"
     if (!body) continue;
