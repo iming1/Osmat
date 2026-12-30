@@ -383,12 +383,8 @@ export function App() {
 
   useDesktopNotificationDeepLink({
     enabled: inTauriHost,
-    bootstrapped: store.bootstrapped === true,
-    localNavigationSeq: store.localNavigationSeq ?? 0,
-    activeRemoteTarget: agentHub.activeTarget,
-    agentHubConfigured: agentHub.configured,
-    agentHubFromCache: agentHub.fromCache,
-    agentHubLastSyncedAt: agentHub.lastSyncedAt,
+    store,
+    agentHub,
     onOpenRemoteSession: openRemoteSessionWithTransition,
     onOpenLocalSession: openLocalSessionWithTransition,
   });
@@ -490,8 +486,8 @@ export function App() {
     agentHubConfigured: agentHub.configured, agentHubFcmEnabled: Boolean(prefs.notifications.agentHubFcmEnabled),
     agentHubSessions: agentHub.sessions, agentHubHydrated: agentHub.lastSyncedAt !== null && !agentHub.loading && !agentHub.fromCache,
     onOpenRemoteSession: openRemoteSessionWithTransition, onOpenAgentHubLobby: openAgentHubSidebar,
-    onOpenLocalSession: openLocalSessionWithTransition,
-    onCloseSettings: closeSettingsAndOverlays,
+    onOpenLocalSession: openLocalSessionWithTransition, onCloseSettings: closeSettingsAndOverlays,
+    onRefreshSnapshot: agentHub.refreshSnapshot,
   });
   useWebPushDeepLink({
     connectionMode: store.connectionMode,
@@ -505,8 +501,8 @@ export function App() {
     onOpenRemoteSession: openRemoteSessionWithTransition,
     onClearRemoteTarget: agentHub.clearRemoteTarget,
     onCloseSettings: closeSettingsAndOverlays,
+    onToast: store.pushToast,
   });
-
   const agentHubRef = useRef(agentHub);
   agentHubRef.current = agentHub;
   useEffect(() => {

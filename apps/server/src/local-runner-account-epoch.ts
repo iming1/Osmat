@@ -15,6 +15,7 @@ import type {
   LocalRunnerIdentity,
   LocalRunnerLightSnapshot,
   LocalRunnerLiveSnapshot,
+  LocalRunnerSessionSnapshot,
 } from './local-runner-snapshot-helpers.js';
 
 export interface LocalRunnerStatusCacheState {
@@ -30,6 +31,8 @@ export class LocalRunnerAccountEpoch {
   public readonly runnerStatusCache: LocalRunnerStatusCacheState = { forceRefresh: false };
   public cachedLiveSnap: CachedSnapshotEntry<LocalRunnerLiveSnapshot> | null = null;
   public inFlightLiveSnap: InFlightSnapshotEntry<LocalRunnerLiveSnapshot> | null = null;
+  public cachedSessionSnap: CachedSnapshotEntry<LocalRunnerSessionSnapshot> | null = null;
+  public inFlightSessionSnap: InFlightSnapshotEntry<LocalRunnerSessionSnapshot> | null = null;
   public cachedLightSnap: CachedSnapshotEntry<LocalRunnerLightSnapshot> | null = null;
   public inFlightLightSnap: InFlightSnapshotEntry<LocalRunnerLightSnapshot> | null = null;
   public lastKnownCursor: { identity: LocalRunnerIdentity; cursor: number } | null = null;
@@ -41,13 +44,17 @@ export class LocalRunnerAccountEpoch {
   public invalidateSnapshots(): void {
     this.snapGeneration += 1;
     this.cachedLightSnap = null;
+    this.cachedSessionSnap = null;
     this.cachedLiveSnap = null;
     this.inFlightLiveSnap = null;
+    this.inFlightSessionSnap = null;
     this.inFlightLightSnap = null;
   }
 
   public invalidateLiveSnapshot(): void {
     this.snapGeneration += 1;
+    this.cachedSessionSnap = null;
+    this.inFlightSessionSnap = null;
     this.cachedLiveSnap = null;
     this.inFlightLiveSnap = null;
   }

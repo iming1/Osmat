@@ -20,6 +20,7 @@ import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
 import type { OsmatProductStore } from '../types/product';
 import { formatLocalizedConnectionLabel } from '../utils/copyLabels';
+import { restoreFocusWithFallback } from '../utils/restoreFocusTarget';
 import { handleDesktopDragMouseDown, isMobilePlatformContext, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { DesktopWindowControls } from './DesktopWindowControls';
 import { DetailTitleSlot } from './DetailTitle';
@@ -208,14 +209,10 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setHeaderScrolled(false);
       const restoreTarget = prevFocusRef.current;
       prevFocusRef.current = null;
-      if (restoreTarget) {
-        const raf = window.requestAnimationFrame(() => {
-          if (restoreTarget.isConnected) {
-            restoreTarget.focus({ preventScroll: true });
-          }
-        });
-        return () => window.cancelAnimationFrame(raf);
-      }
+      const raf = window.requestAnimationFrame(() => {
+        restoreFocusWithFallback(restoreTarget, { isMobile, container: pageRef.current });
+      });
+      return () => window.cancelAnimationFrame(raf);
     }
     return undefined;
   }, [isOpen]);
@@ -509,6 +506,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           return (
             <PlatformAccountPanel
               store={store}
+              settingsOpen={isOpen}
               onWorkspaceSwitched={() => {
                 remoteDesktop?.dismissAllOverlays();
                 agentHub?.clearRemoteTarget();
@@ -517,12 +515,12 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           );
         case 'remote':
         case 'plugins':
-          return <PlatformDevicesPanel store={store} agentHub={agentHub} remoteDesktop={remoteDesktop} />;
+          return <PlatformDevicesPanel store={store} agentHub={agentHub} remoteDesktop={remoteDesktop} settingsOpen={isOpen} />;
         case 'usage':
           return (
             <div className="settings-pane-stack">
               <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
-                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={agentHub?.runners ?? []} onToast={store.pushToast} />
+                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={agentHub?.runners ?? []} verifiedLocalRunnerId={agentHub?.verifiedLocalRunnerId} onToast={store.pushToast} />
               </Suspense>
             </div>
           );
@@ -555,7 +553,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             />
           );
         case 'system':
-          return <PlatformSystemAuditPanel store={store} resetAppearance={resetAppearance} />;
+          return <PlatformSystemAuditPanel store={store} resetAppearance={resetAppearance} settingsOpen={isOpen} />;
       }
     }
     switch (activeCategory) {

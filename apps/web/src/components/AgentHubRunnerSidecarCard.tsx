@@ -40,6 +40,7 @@ import {
   RUNNER_ACTION_TIMEOUT_MS,
   RUNNER_STATUS_TIMEOUT_MS,
   sanitizeRunnerBinaryName,
+  subscribeWakeRefresh,
 } from './runnerSidecarHelpers';
 
 export {
@@ -174,13 +175,19 @@ export function AgentHubRunnerSidecarCard({
   useEffect(() => {
     mountedRef.current = true;
     void loadStatus();
+    const unsubscribeWake = isAndroidStandalone
+      ? undefined
+      : subscribeWakeRefresh(() => {
+          void loadStatus();
+        });
     return () => {
       mountedRef.current = false;
+      unsubscribeWake?.();
       loadAbortRef.current?.abort();
       for (const ctrl of actionAbortsRef.current) ctrl.abort();
       actionAbortsRef.current.clear();
     };
-  }, [loadStatus, agentHubAuthFingerprint, agentHubBaseUrl]);
+  }, [loadStatus, agentHubAuthFingerprint, agentHubBaseUrl, isAndroidStandalone]);
 
   const invalidatePendingLoad = () => {
     loadAbortRef.current?.abort();
