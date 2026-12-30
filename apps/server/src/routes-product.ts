@@ -24,11 +24,7 @@ import { handleAutomationRoute, type AutomationServices } from './routes-automat
 import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
-import {
-  isFallbackMagpieAllowed,
-  resolveFallbackMagpieUrl,
-  resolveGatewayAdapter,
-} from './gateway-adapter-resolver.js';
+import { isFallbackMagpieAllowed, resolveFallbackMagpieUrl, resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
@@ -46,6 +42,7 @@ import { handleTranslateRoute } from './routes-translate.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
 import { handleProductCommandsRoute } from './routes-commands.js';
 import { handleProductRulesRoute } from './routes-rules.js';
+import { handleProductHooksRoute } from './routes-hooks.js';
 import {
   openOsmatHomeInExplorer,
   resolveDefaultOsmatHomeDir,
@@ -794,6 +791,7 @@ export async function handleOsmatProductRoute(
   if (await handleProductSkillsRoute(req, res, reqUrl, options)) return true;
   if (await handleProductCommandsRoute(req, res, reqUrl, options)) return true;
   if (await handleProductRulesRoute(req, res, reqUrl, options)) return true;
+  if (await handleProductHooksRoute(req, res, reqUrl, options)) return true;
 
   return handleProductRuntimeRoute(req, res, pathname, method, store, options);
 }
