@@ -300,7 +300,7 @@ dialog.v2-dialog:where(.shortcuts-dialog) { width: min(620px, calc(100vw / var(-
 @media (prefers-reduced-motion: no-preference) {
   .timeline-find-bar { animation: cds-menu-drop var(--dur-base) var(--ease-out) both; }
 }
-.composer-ws-search:has(input:focus-visible) {
+.composer-ws-popover .composer-ws-search:has(input:focus-visible) {
   outline: 2px solid var(--cds-clay-ink);
   outline-offset: -2px;
 }

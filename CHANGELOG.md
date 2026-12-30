@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+- 桌面端悬停会话 240 毫秒后预览摘要、工作区、设备、分支和最近提交。运行时用动态眼睛显示当前步骤和可确认的耗时，开启减少动态效果时保持静止。
+- 侧栏运行圈不再随子代理数量偏移，移除红色待处理数字和红边，保留审批状态。模型和思考强度分别展开，选完模型直接收起，模型搜索聚焦改用细下划线。
+
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。
 - 优化移动端对话体验、横屏悬浮窗适配、统一分组操作与本机 Claude Code CLI 探测：
   - **Android 横屏悬浮窗适配**（`OsmatWorkOverlayView.kt`、`WorkOverlayControls.kt`、`FloatingSessionWindow.kt`、`remote-timeline-composer.css`）：横屏展开窗口改为宽屏比例与紧贴安全区高度，顶栏按钮自动紧凑化；贴边收起把手在横屏按安全区缩放并避开左右挖孔与导航栏；监听 `DisplayManager.DisplayListener` 与 `ComponentCallbacks`，后台横竖屏切换时实时重算尺寸并同步 WebView 安全区。
