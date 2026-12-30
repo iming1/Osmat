@@ -5,7 +5,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PersistentChatSession, SessionTreeEntry } from '@osmat/protocol';
 import { ProductStore } from '../src/product-store.js';
 import { ProductSqliteEngine, tryLoadNodeSqlite } from '../src/product-sqlite.js';
@@ -146,7 +146,49 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
         expect(getHotSessionIds(store)).toEqual([]);
         const expected = buildSessionPageFromFull(refFull, opts);
         expect(coldPage).toEqual(expected);
+        store.getSession(sessionId);
+        expect(store.getSessionPage(sessionId, opts)).toEqual(expected);
       }
+    }
+  });
+
+  it('drops idle SQLite history independently without losing active or memory-only sessions', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await makeTempDir('osmat-idle-sessions-');
+    const store = new ProductStore({ dataDir });
+    const memory = new ProductStore();
+    vi.useFakeTimers();
+    try {
+      for (const sessionId of ['idle', 'active', 'recent']) {
+        store.createSession({ sessionId });
+        store.appendSessionEntriesFast(sessionId, makeLinearEntries(10));
+      }
+      const page = store.getSessionPage('idle', { limit: 2, tail: true });
+      memory.createSession({ sessionId: 'memory', entries: makeLinearEntries(10) });
+      store.registerRun('run', 'active');
+      await store.flush();
+      vi.advanceTimersByTime(40_000);
+      store.getSession('recent');
+      vi.advanceTimersByTime(20_001);
+      expect(getHotSessionIds(store)).toEqual(['active', 'recent']);
+      expect(store.getSessionPage('idle', { limit: 2, tail: true })).toEqual(page);
+      store.finishRun('run');
+      vi.advanceTimersByTime(60_000);
+      expect(getHotSessionIds(store)).toEqual([]);
+      expect(store.appendSessionEntriesFast('idle', [mkEntry('e-9', 'e-8', 'assistant', 'edited')])).toBe(true);
+      expect(store.getSession('idle')?.entries).toHaveLength(10);
+      expect(store.getSession('idle')?.entries.at(-1)?.content).toBe('edited');
+      expect(memory.getSession('memory')?.entries).toHaveLength(10);
+      vi.advanceTimersByTime(59_999);
+      store.updateSessionTodosFast('idle', []);
+      vi.advanceTimersByTime(1);
+      expect(getHotSessionIds(store)).toEqual(['idle']);
+      vi.advanceTimersByTime(60_000);
+      expect(getHotSessionIds(store)).toEqual([]);
+    } finally {
+      store.close();
+      memory.close();
+      vi.useRealTimers();
     }
   });
 
@@ -294,6 +336,7 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
       title: 'Malformed JSON',
       entries: makeLinearEntries(5),
     });
+    expect(seed.getSessionPage('s_malformed', { tail: true, limit: 1 })?.contextSummary?.entryCount).toBe(5);
     await seed.flush();
     seed.close();
 

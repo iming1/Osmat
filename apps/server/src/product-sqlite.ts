@@ -10,7 +10,7 @@
  */
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { deriveBranchPreview, type FileCheckpointRecord, type PersistentChatSession, type SessionTreeEntry, type TodoChecklistItem } from '@osmat/protocol';
+import { deriveBranchPreview, type FileCheckpointRecord, type PersistentChatSession, type SessionContextSummary, type SessionTreeEntry, type TodoChecklistItem } from '@osmat/protocol';
 import { encodeGenerationParamsJson } from './generation-params-helpers.js';
 import {
   isPoisonPillSqliteError,
@@ -117,6 +117,7 @@ export class ProductSqliteEngine {
   private stPruneCheckpoints!: SqliteStatementLike;
   private stGetKv!: SqliteStatementLike;
   private stSetKv!: SqliteStatementLike;
+  private stDropPageSummary!: SqliteStatementLike;
 
   // Coalesced async batcher for write-behind durability
   private readonly pendingOps: PendingSqliteOp[] = [];
@@ -260,6 +261,7 @@ export class ProductSqliteEngine {
     `);
     this.stGetKv = this.db.prepare(`SELECT v FROM kv_store WHERE k = ?`);
     this.stSetKv = this.db.prepare(`INSERT OR REPLACE INTO kv_store (k, v) VALUES (?, ?)`);
+    this.stDropPageSummary = this.db.prepare(`DELETE FROM kv_store WHERE k = 'page_context_v1:' || ?`);
   }
 
   private migrateLegacyJsonIfNeeded(maxCheckpoints: number, skipLegacyMigration = false): void {
@@ -350,6 +352,8 @@ export class ProductSqliteEngine {
     this.pendingOps.push({ label, run });
     this.armFlushTimer(this.debounceMs);
   }
+
+  get hasPendingWrites(): boolean { return this.pendingOps.length > 0; }
 
   flushSync(): void {
     this.clearFlushTimer();
@@ -463,6 +467,7 @@ export class ProductSqliteEngine {
     const preview = deriveBranchPreview(entries, s.activeLeafId);
     if (this.ftsMode !== 'none') this.clearSessionFtsByRowIds(s.sessionId);
     const title = this.runUpsertSession({ ...s, hasBranches: hasSessionBranches(entries) }, todos, entries.length, preview);
+    this.stDropPageSummary.run(s.sessionId);
     this.stDeleteSessionEntries.run(s.sessionId);
     if (this.ftsMode !== 'none') this.upsertSessionTitleFts(s.sessionId, title);
     for (let i = 0; i < entries.length; i += 1) {
@@ -555,9 +560,22 @@ export class ProductSqliteEngine {
     return parseSessionEntryRows(sessionId, rows);
   }
 
-  getBranchPage(meta: SessionSummaryRow, opts: SessionPageOptions) {
+  loadPageSummary(meta: SessionSummaryRow): SessionContextSummary | undefined {
+    const cached = this.getKvJson<{
+      updatedAt: string; entryCount: number; activeLeafId?: string | null; summary: SessionContextSummary;
+    }>(`page_context_v1:${meta.sessionId}`);
+    if (cached?.updatedAt === meta.updatedAt && cached.entryCount === meta.entryCount && cached.activeLeafId === meta.activeLeafId) {
+      return cached.summary;
+    }
+  }
+
+  savePageSummary({ sessionId, updatedAt, entryCount, activeLeafId }: SessionSummaryRow, summary: SessionContextSummary): void {
+    this.setKvJson(`page_context_v1:${sessionId}`, { updatedAt, entryCount, activeLeafId, summary });
+  }
+
+  getBranchPage(meta: SessionSummaryRow, opts: SessionPageOptions, summary?: SessionContextSummary) {
     this.flushBeforeRead();
-    if (!this.closed) return readColdBranchPage(this.db, meta, opts);
+    if (!this.closed) return readColdBranchPage(this.db, meta, opts, summary);
   }
 
   getLatestSessionEntryId(sessionId: string): string | undefined {
@@ -616,6 +634,7 @@ export class ProductSqliteEngine {
     const encodedActiveLeafId = encodeActiveLeafId(stats.activeLeafId);
     const hasBranchesFlag = stats.hasBranches === false ? 0 : 1;
     this.enqueue('appendEntries', () => {
+      this.stDropPageSummary.run(sessionId);
       for (let i = 0; i < rows.length; i += 1) {
         const r = rows[i]!;
         const existingRow = this.ftsMode !== 'none' ? this.stSelectEntryRowId.get(sessionId, r.id) : undefined;
@@ -649,6 +668,7 @@ export class ProductSqliteEngine {
 
   scheduleDeleteSession(sessionId: string): void {
     this.enqueue('deleteSession', () => {
+      this.stDropPageSummary.run(sessionId);
       this.clearSessionFtsByRowIds(sessionId);
       this.stDeleteCheckpointsBySession.run(sessionId);
       this.stDeleteSession.run(sessionId);

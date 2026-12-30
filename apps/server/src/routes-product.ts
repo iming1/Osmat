@@ -486,7 +486,7 @@ export async function handleOsmatProductRoute(
         : typeof body.id === 'string' && body.id.trim()
           ? body.id.trim()
           : undefined;
-    if (sessionId && productStore.getSession(sessionId)) {
+    if (sessionId && productStore.getSessionEntryCount(sessionId) !== undefined) {
       sendJson(res, 409, {
         ok: false,
         code: 'SESSION_ALREADY_EXISTS',
@@ -714,7 +714,7 @@ export async function handleOsmatProductRoute(
       return true;
     }
     const cpWsRoot = cpRec.workspacePath
-      ?? (cpRec.sessionId ? productStore.getSession(cpRec.sessionId)?.workspacePath : undefined);
+      ?? (cpRec.sessionId ? productStore.getSessionWorkspacePath(cpRec.sessionId) : undefined);
     let resolvedRollbackRoot = workspace.rootDir;
     if (cpWsRoot?.trim()) {
       const regRoot = resolveStrictRegisteredWorkspace(cpWsRoot, options);
