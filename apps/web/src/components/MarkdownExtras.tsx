@@ -381,6 +381,8 @@ export function splitMarkdownBlocksWithSettleOffset(
     const marker = BLOCK_LIST_START_RE.exec(trimmed)?.[0];
     const isList = Boolean(marker);
     const indent = listWidth(line.slice(0, line.length - trimmed.length));
+    const afterListBlank = bufKind === 'list' && !buf.at(-1)?.trim();
+    const looseSibling = afterListBlank && isList && indent <= 3 && indent < listContentIndent;
     const isIndented = line.startsWith('  ') || line.startsWith('\t');
     const nextLine = lines[i + 1];
     const startsTable = nextLine !== undefined && isGfmTableHeader(line, nextLine);
@@ -389,12 +391,10 @@ export function splitMarkdownBlocksWithSettleOffset(
       flush();
     } else if (bufKind === 'quote' && !isQuote) {
       flush();
-    } else if (bufKind === 'list') {
-      if (!buf.at(-1)?.trim()) {
-        if (indent < listContentIndent && !(isList && indent === listIndent)) flush();
-      } else if (!isList && !isIndented && (isQuote || startsTable)) {
-        flush();
-      }
+    } else if (afterListBlank) {
+      if (indent < listContentIndent && !looseSibling) flush();
+    } else if (bufKind === 'list' && !isList && !isIndented && (isQuote || startsTable)) {
+      flush();
     } else if (bufKind === 'para' && (isQuote || isList || startsTable)) {
       flush();
     }
@@ -406,7 +406,7 @@ export function splitMarkdownBlocksWithSettleOffset(
       else bufKind = 'para';
     }
 
-    if (bufKind === 'list' && marker && (!buf.length || indent <= listIndent)) {
+    if (bufKind === 'list' && marker && (!buf.length || indent <= listIndent || looseSibling)) {
       listIndent = indent;
       listContentIndent = indent + listWidth(marker);
     }

@@ -188,6 +188,26 @@ describe('NestedMarkdownBody streaming cache & parity', () => {
     expect(buildListTree([...rows, '       - C'])[0]?.children[0]?.children[0]?.text).toBe('C');
   });
 
+  it.each(['', '> [!NOTE]\n'])('keeps loose ordered siblings together as indentation changes, prefix=%s', (prefix) => {
+    const render = (rows: string[]) => {
+      const content = prefix + rows.map(line => prefix ? `> ${line}` : line).join('\n');
+      return renderToStaticMarkup(createElement(MarkdownView, { content }));
+    };
+    for (const marker of ['1.', '1)', '10.', '100)']) {
+      for (let first = 0; first <= 3; first++) {
+        for (let next = 0; next <= 3; next++) {
+          const rows = [`${' '.repeat(first)}${marker} A`, '', `${' '.repeat(next)}${marker} B`];
+          const html = render(rows);
+          const nested = next >= first + marker.length + 1;
+          expect(html.match(/<ol\b/g), rows.join('\n')).toHaveLength(nested ? 2 : 1);
+          expect(html.includes('md-list-nested')).toBe(nested);
+        }
+      }
+    }
+    expect(render(['1. A', '', '  1. B', '', '   1. C'])).not.toContain('md-list-nested');
+    expect(render(['1. A', '', '  1. B', '', '   outside'])).toContain('md-paragraph');
+  });
+
   it.each(['', '> [!TIP]\n'])('starts new sibling lists when markers change, prefix=%s', (prefix) => {
     const rows = ['1. Alpha', '', '7) Beta', '   - First', '', '   + Second', '8) Gamma', '', '* Last', '', '- Done'];
     const content = prefix + rows.map(line => prefix ? `> ${line}` : line).join('\n');
