@@ -14,7 +14,7 @@ import {
   buildFtsMatchQuery,
   buildSessionSearchPlan,
   hasJsonEscapedChars,
-  hasNonAsciiCasedChars,
+  requiresUnicodeLower,
   tokenizeForFts,
 } from '../src/product-sqlite-search.js';
 
@@ -75,12 +75,19 @@ describe('SQLite v14 contentless bigram FTS5 & fast LIKE filtering', () => {
     expect(buildFtsLikePrefilterQuery('会话/库')).toBe('"会话" "库"*');
     expect(buildFtsLikePrefilterQuery('会话/恢复')).toBe('"会话" "恢复"');
 
-    expect(hasNonAsciiCasedChars('会话/恢复')).toBe(false);
-    expect(hasNonAsciiCasedChars('product-sqlite.ts')).toBe(false);
-    expect(hasNonAsciiCasedChars('🚀🔥')).toBe(false);
-    expect(hasNonAsciiCasedChars('ÜBER')).toBe(true);
-    expect(hasNonAsciiCasedChars('CAFÉ_MENU')).toBe(true);
-    expect(hasNonAsciiCasedChars('Привет')).toBe(true);
+    expect(requiresUnicodeLower('会话/恢复')).toBe(false);
+    expect(requiresUnicodeLower('foo"bar')).toBe(false);
+    expect(requiresUnicodeLower('🚀🔥')).toBe(false);
+    expect(requiresUnicodeLower('k/')).toBe(true);
+    expect(requiresUnicodeLower('K:')).toBe(true);
+    expect(requiresUnicodeLower('/i')).toBe(true);
+    expect(requiresUnicodeLower('product-sqlite.ts')).toBe(true);
+    expect(requiresUnicodeLower('a\u0307/')).toBe(true);
+    expect(requiresUnicodeLower('ÜBER')).toBe(true);
+    expect(requiresUnicodeLower('CAFÉ_MENU')).toBe(true);
+    expect(requiresUnicodeLower('Привет')).toBe(true);
+    expect(requiresUnicodeLower('K/')).toBe(true);
+    expect(requiresUnicodeLower('İ/')).toBe(true);
 
     expect(hasJsonEscapedChars('会话/恢复')).toBe(false);
     expect(hasJsonEscapedChars('foo"bar')).toBe(true);
@@ -344,6 +351,52 @@ describe('SQLite v14 contentless bigram FTS5 & fast LIKE filtering', () => {
       's_ai_reversed',
       's_ai_exact_title',
       's_ai_exact_entry',
+    ]);
+  });
+
+  it('preserves Unicode case-folding LIKE semantics for U+212A (Kelvin) and U+0130 (İ) with ASCII symbol queries', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-v14-unicode-fold-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const engine = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    cleanups.push(async () => { engine.close(); });
+
+    const symbols = ['/', ':', '-', '_', '.', '=', '+', '@', '#', '%', '?', '!'];
+    engine.scheduleCreateSession(makeSession('s_kelvin_entry', 'Sensor Metrics', '2026-12-28T00:00:01Z', [
+      {
+        id: 'e_kelvin',
+        content: symbols.map((sym) => `\u212A${sym}temperature`).join(' '),
+      },
+    ]));
+    engine.scheduleCreateSession(makeSession('s_kelvin_title', '\u212A/header', '2026-12-28T00:00:02Z', [
+      { id: 'e_kelvin_title', content: 'plain body' },
+    ]));
+    engine.scheduleCreateSession(makeSession('s_dotted_i', 'Locale Notes', '2026-12-28T00:00:03Z', [
+      { id: 'e_dotted_i', content: 'prefix /\u0130stanbul and \u0130/route' },
+    ]));
+    engine.flushSync();
+
+    // All 24 combinations of k/K + 12 symbols match U+212A (\u212A) content via LIKE
+    for (const sym of symbols) {
+      expect(engine.searchSessions(`k${sym}`, 10).map((h) => h.sessionId)).toContain('s_kelvin_entry');
+      expect(engine.searchSessions(`K${sym}`, 10).map((h) => h.sessionId)).toContain('s_kelvin_entry');
+    }
+    expect(engine.searchSessions('k/', 10).map((h) => h.sessionId)).toEqual(['s_kelvin_title', 's_kelvin_entry']);
+    expect(engine.searchSessions('K/', 10).map((h) => h.sessionId)).toEqual(['s_kelvin_title', 's_kelvin_entry']);
+    // fts-like path with safe anchor ("temperature") + U+212A also preserves Unicode case folding
+    expect(engine.searchSessions('k/temperature', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
+      ['s_kelvin_entry', 'e_kelvin'],
+    ]);
+    // U+0130 ('İ' -> 'i\u0307') matches ASCII '/i', '/I', and 'i\u0307/'
+    expect(engine.searchSessions('/i', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
+      ['s_dotted_i', 'e_dotted_i'],
+    ]);
+    expect(engine.searchSessions('/I', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
+      ['s_dotted_i', 'e_dotted_i'],
+    ]);
+    expect(engine.searchSessions('i\u0307/', 10).map((h) => [h.sessionId, h.entryId])).toEqual([
+      ['s_dotted_i', 'e_dotted_i'],
     ]);
   });
 });

@@ -137,7 +137,13 @@ const CONTIGUOUS_MIXED_CJK_RE =
   /[\u3400-\u9fff\uf900-\ufaff](?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])|(?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])[\u3400-\u9fff\uf900-\ufaff]/u;
 const JSON_ESCAPED_CHAR_RE = /["\\\x00-\x1f]/;
 
-export function hasNonAsciiCasedChars(raw: string): boolean {
+// In Unicode default case conversion (JS String.prototype.toLowerCase()), only U+0130 ('İ' -> 'i\u0307')
+// and U+212A ('K' -> 'k') map non-ASCII code points onto ASCII or caseless characters. Excluding those
+// targets plus any non-ASCII cased character guarantees SQLite native ASCII lower() matches identically.
+const UNICODE_LOWER_SENSITIVE_CHAR_RE = /[ikIK\u0307]/;
+
+export function requiresUnicodeLower(raw: string): boolean {
+  if (UNICODE_LOWER_SENSITIVE_CHAR_RE.test(raw)) return true;
   for (const ch of raw) {
     if (ch.charCodeAt(0) < 0x80) continue;
     if (ch.toLowerCase() !== ch.toUpperCase()) return true;

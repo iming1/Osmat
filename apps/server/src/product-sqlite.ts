@@ -41,7 +41,7 @@ import {
   buildSessionSearchPlan,
   createSessionFtsIndexWriter,
   hasJsonEscapedChars,
-  hasNonAsciiCasedChars,
+  requiresUnicodeLower,
   rowToFtsSearchHit,
   rowToLikeSearchHit,
   SQL_SEARCH_SESSIONS_FTS,
@@ -675,7 +675,7 @@ export class ProductSqliteEngine {
     const safeOffset = Math.max(0, Math.trunc(Number.isFinite(offset) ? offset : 0));
 
     const plan = buildSessionSearchPlan(clean, this.ftsMode !== 'none');
-    const needsUnicodeLower = this.hasUnicodeLower && hasNonAsciiCasedChars(clean);
+    const needsUnicodeLower = this.hasUnicodeLower && requiresUnicodeLower(clean);
 
     if (plan.mode === 'fts') {
       try {
