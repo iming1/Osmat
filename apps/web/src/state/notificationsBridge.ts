@@ -251,6 +251,7 @@ export async function dispatchOsmatNotification(
         body,
         {
           sessionId: meta?.sessionId,
+          approvalId: meta?.approvalId,
           runnerId: meta?.runnerId,
           hubSessionId: meta?.hubSessionId,
           questionId: meta?.questionId,
