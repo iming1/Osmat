@@ -163,9 +163,12 @@ export async function consumeSseStream(
         reader.read(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
+            reject(new DOMException(`SSE stream idle timeout after ${idleTimeoutMs}ms`, 'TimeoutError'));
             void reader.cancel().catch(() => undefined);
-            reject(new Error(`SSE stream idle timeout after ${idleTimeoutMs}ms`));
           }, idleTimeoutMs);
+          if (timer && typeof timer === 'object' && 'unref' in timer) {
+            (timer as { unref?: () => void }).unref?.();
+          }
         }),
       ]);
     } finally {
@@ -728,9 +731,11 @@ export async function parseOpenAiCompletionsSse(
     const fr = nonEmptyStr(choice?.finish_reason);
     if (fr) {
       sawFinishOrDone = true;
-      if (fr === 'content_filter') {
+      if (fr === 'content_filter' || fr === 'error') {
         if (!col.state.streamError) {
-          col.state.streamError = 'Chat Completions stream blocked by content_filter';
+          col.state.streamError = fr === 'content_filter'
+            ? 'Chat Completions stream blocked by content_filter'
+            : 'Chat Completions stream terminated with finish_reason "error"';
         }
         col.setStop('error');
       } else {
