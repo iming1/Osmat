@@ -84,6 +84,23 @@ function extractFirstGeminiToolParams(tool: WireToolSchema): Record<string, unkn
 }
 
 describe('Gemini MCP tool schema sanitization', () => {
+  it('preserves prototype-named properties and local definitions as ordinary JSON fields', () => {
+    const params = extractFirstGeminiToolParams({
+      name: 'field_names',
+      description: 'Keep schema field names unchanged',
+      inputSchema: {
+        type: 'object',
+        $defs: { ['__proto__']: { type: 'integer' } },
+        properties: { ['__proto__']: { $ref: '#/$defs/__proto__' }, constructor: { type: 'string' } },
+        required: ['__proto__'],
+      },
+    });
+    expect(JSON.parse(JSON.stringify(params)).properties).toEqual({
+      ['__proto__']: { type: 'integer' },
+      constructor: { type: 'string' },
+    });
+  });
+
   it('inlines local $defs and definitions $ref pointers, handles sibling reuse, and breaks cycles', () => {
     const params = extractFirstGeminiToolParams({
       name: 'mcp_query',

@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Gemini 工具参数转换只沿 JSON 自有字段解析本地引用，保留 `__proto__`、`constructor` 等合法参数名，避免必填字段在序列化请求时消失。
 - 修复 `@osmat/plugins` 原生 Gemini 与 Codex Mini 请求契约：`sanitizeSchemaForGemini` 递归内联本地 `$defs`/`definitions` 的 `$ref`（带循环检测）、规范化可空联合 `type` 与 `const`/非字符串 `enum` 并剥离不支持的 JSON Schema 关键字与非 `enum`/`date-time` 格式；`resolveGeminiGenerationConfig` 将 `gemini-2.5-flash`（含 Flash-Lite）思考预算上限约束为 `24576`（保留 Pro 的 `32768`）；`isOpenAiReasoningModel` 纳入 `codex-mini` 以锁定采样参数并在 Completions 路径改用 `max_completion_tokens`。
 - 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。

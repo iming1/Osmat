@@ -76,7 +76,7 @@ function resolveLocalJsonPointer(
   let current: unknown = root;
   for (const token of tokens) {
     const rec = asRecord(current);
-    if (!rec || !(token in rec)) return undefined;
+    if (!rec || !Object.hasOwn(rec, token)) return undefined;
     current = rec[token];
   }
   return asRecord(current);
@@ -104,7 +104,7 @@ function sanitizeSchemaNode(
     }
     const target = resolveLocalJsonPointer(root, ref);
     if (target) {
-      const merged: Record<string, unknown> = { ...target };
+      const merged: Record<string, unknown> = Object.assign(Object.create(null), target);
       for (const [k, v] of Object.entries(src)) {
         if (k !== '$ref') merged[k] = v;
       }
@@ -114,7 +114,7 @@ function sanitizeSchemaNode(
     }
   }
 
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = Object.create(null);
   let rawFormat: string | undefined;
 
   for (const [k, v] of Object.entries(src)) {
@@ -156,7 +156,7 @@ function sanitizeSchemaNode(
       continue;
     }
     if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
-      const propsOut: Record<string, unknown> = {};
+      const propsOut: Record<string, unknown> = Object.create(null);
       for (const [propName, propSchema] of Object.entries(v as Record<string, unknown>)) {
         propsOut[propName] = sanitizeSchemaNode(propSchema, root, visited);
       }
