@@ -60,6 +60,15 @@ describe('Server-side prompt @ mention parser and resolver', () => {
     ]);
   });
 
+  it('ignores example mentions until a matching fence closes, including unterminated blocks', () => {
+    const prompt = [
+      '  ~~~md', '@file:example.md', '```', '@git', '  ~~~~  ',
+      '@file:actual.md', '````text', '```', '@terminal', '````',
+      '@dir:src', '```', '@file:unfinished.md',
+    ].join('\r\n');
+    expect(parsePromptMentions(prompt).map(m => m.target)).toEqual(['actual.md', 'src']);
+  });
+
   it('resolves explicit @file:Makefile and @file:"My File" for root extensionless files while ignoring bare @alice prose', () => {
     expect(parsePromptMentions('Explain @file:Makefile')).toEqual([
       { raw: '@file:Makefile', kind: 'file', target: 'Makefile' },

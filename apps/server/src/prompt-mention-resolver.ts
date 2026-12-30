@@ -66,11 +66,18 @@ export interface ResolvePromptMentionsParams {
 }
 
 function stripCodeBlocksAndSpans(input: string): string {
-  // Replace fenced code blocks and inline code spans with spaces of equal length
-  // so code examples / decorators are never mistaken for user context mentions.
-  return input
-    .replace(/```[\s\S]*?```/g, (m) => ' '.repeat(m.length))
-    .replace(/`[^`\r\n]*`/g, (m) => ' '.repeat(m.length));
+  let fence = '';
+  return input.replace(/[^\r\n]+/g, (line) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = '';
+    } else if (marker && (marker[1]![0] === '~' || !marker[2]!.includes('`'))) {
+      fence = marker[1]!;
+    } else {
+      return line.replace(/`[^`]*`/g, (m) => ' '.repeat(m.length));
+    }
+    return ' '.repeat(line.length);
+  });
 }
 
 function trimTrailingPunctuation(token: string): string {
