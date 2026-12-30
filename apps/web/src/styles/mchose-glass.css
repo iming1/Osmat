@@ -365,7 +365,7 @@
 }
 
 :root[data-glass-active="true"] :is(
-  .btn:not(.btn-primary):not(.btn-danger), .sidebar-settings-btn, .ah-facet-chip:not(.active),
+  .btn:not(.btn-primary):not(.btn-danger):not(.ah-strip-action-btn), .sidebar-settings-btn, .ah-facet-chip:not(.active),
   .ah-runner-ws-chip, .timeline-followup-chip, .ctx-agent-pill:not(.active),
   .dovet-act-btn:not(.is-danger), .composer-quote-chip, .remote-account-btn,
   .remote-insights-entry-btn, .sidebar-ws-new-btn
@@ -374,7 +374,7 @@
   color: var(--remote-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42);
 }
 :root[data-glass-active="true"][data-theme="dark"] :is(
-  .btn:not(.btn-primary):not(.btn-danger), .sidebar-settings-btn, .ah-facet-chip:not(.active),
+  .btn:not(.btn-primary):not(.btn-danger):not(.ah-strip-action-btn), .sidebar-settings-btn, .ah-facet-chip:not(.active),
   .ah-runner-ws-chip, .timeline-followup-chip, .ctx-agent-pill:not(.active),
   .dovet-act-btn:not(.is-danger), .composer-quote-chip, .remote-account-btn,
   .remote-insights-entry-btn, .sidebar-ws-new-btn
@@ -382,7 +382,7 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 :root[data-glass-active="true"] :is(
-  .btn:not(.btn-primary):not(.btn-danger):hover:not(:disabled), .sidebar-settings-btn:hover,
+  .btn:not(.btn-primary):not(.btn-danger):not(.ah-strip-action-btn):hover:not(:disabled), .sidebar-settings-btn:hover,
   .ah-facet-chip:not(.active):hover, .ah-runner-ws-chip:hover, .timeline-followup-chip:hover,
   .ctx-agent-pill:not(.active):hover, .dovet-act-btn:not(.is-danger):hover:not(:disabled)
 ) {
