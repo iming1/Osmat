@@ -9,7 +9,7 @@ import { firstPromptTitle } from '../lib/codexTranscript';
 import { formatQuotedPrompt, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
 import { readPromptSuggestionText, type NativePromptSuggestion } from '../lib/promptSuggestion';
 import { resolveModelPriceFromCatalog } from '../lib/usageCost';
-import { expandSlashCommandPrompt } from '@osmat/harness';
+import { expandSlashCommandPrompt } from '@osmat/harness/slash-commands';
 import type {
   PersistentChatSession, ResolvedHarnessMode, SessionTreeEntry, WireDocumentAttachment, WireImageAttachment,
 } from '@osmat/protocol';
