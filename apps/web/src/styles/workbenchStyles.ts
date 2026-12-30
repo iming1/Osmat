@@ -9,6 +9,7 @@ import './remote-timeline-composer.css';
 import './remote-modals.css';
 import './legacy-bridge.css';
 import './product-v2.css';
+import './search-filters.css';
 import './markdown.css';
 import './product-motion.css';
 import './icon-motion.css';

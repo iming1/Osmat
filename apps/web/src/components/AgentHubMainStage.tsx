@@ -54,6 +54,7 @@ export interface AgentHubMainStageProps {
   onFindInChatOpenChange?: (open: boolean) => void;
   onFindInChatQueryChange?: (query: string) => void;
   onOpenDesktop?: RemoteDesktopStore['openRemoteDesktop'];
+  onOpenLibrary?: () => void;
   onScroll?: (event: UIEvent<HTMLDivElement>) => void;
 }
 
@@ -74,6 +75,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   onFindInChatOpenChange,
   onFindInChatQueryChange,
   onOpenDesktop,
+  onOpenLibrary,
   onScroll,
 }: AgentHubMainStageProps) {
   const { locale, t } = useI18n();
@@ -658,6 +660,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           codexGoal={codexGoal}
           canSendGoalNow={canSendGoalNow}
           nativeCommands={agentHub.activeNativeCommands}
+          onOpenLibrary={onOpenLibrary}
           isMobile={isMobile}
           isEn={isEn}
           isRemoteRunning={isRemoteRunning}
