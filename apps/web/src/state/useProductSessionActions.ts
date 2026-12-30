@@ -151,8 +151,8 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
       if (imagesByScopeRef.current[WELCOME_ATTACHMENT_SCOPE]?.length) {
         setImagesByScope((prev) => migrateScopedItemsInRecord(prev, WELCOME_ATTACHMENT_SCOPE, created.sessionId));
       }
-      if (documentsByScopeRef?.current[WELCOME_ATTACHMENT_SCOPE]?.length && setDocumentsByScope) {
-        setDocumentsByScope((prev) => migrateScopedItemsInRecord(prev, WELCOME_ATTACHMENT_SCOPE, created.sessionId));
+      if (documentsByScopeRef?.current[WELCOME_ATTACHMENT_SCOPE]?.length) {
+        setDocumentsByScope?.((prev) => migrateScopedItemsInRecord(prev, WELCOME_ATTACHMENT_SCOPE, created.sessionId));
       }
       setDraftGenerationParams?.(undefined);
     }

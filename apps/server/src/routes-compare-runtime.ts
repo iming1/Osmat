@@ -23,6 +23,7 @@ import type {
 } from '@osmat/protocol';
 import {
   READONLY_SUBAGENT_TOOLS,
+  SessionPromptCache,
   analyzeTaskPrompt,
   formatShanghaiDate,
   routeTaskAndModel,
@@ -384,7 +385,7 @@ export async function handleCompareRuntimeRoute(
 
   const [hostCapabilities, scopedSkills, mentionRes] = await Promise.all([
     probeHostCapabilities(options, effectiveWsRoot),
-    resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot),
+    resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot, { invalidatePromptCache: false }),
     resolvePromptMentions({
       prompt: effectivePrompt,
       workspaceRoot: effectiveWsRoot,
@@ -524,7 +525,7 @@ export async function handleCompareRuntimeRoute(
           priorEntries: priorEntriesSnapshot,
           initialTodos: sessionInitialTodos,
           conversationDate: conversationDate(sessionCreatedAt),
-          promptCache: productStore.promptCache,
+          promptCache: new SessionPromptCache(),
           memoryStore: own.memoryStore,
           skillsRegistry: scopedSkills.registry,
           startInstruction: own.startInstruction,

@@ -99,6 +99,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   }, []);
   const initialLocalSessionId = options?.initialLocalSessionId?.trim() || null;
   const [activeSessionId, setActiveSessionIdState] = useState<string>('');
+  const [localNavigationSeq, setLocalNavigationSeq] = useState<number>(0);
   const [pendingRestoreSessionId, setPendingRestoreSessionIdState] = useState<string | null>(initialLocalSessionId);
   const [sessionFilter, setSessionFilter] = useState<SessionFilterKind>('all');
   const [sessionSearchQuery, setSessionSearchQuery] = useState<string>('');
@@ -176,10 +177,11 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     pendingRestoreSessionIdRef.current = next;
     setPendingRestoreSessionIdState(next);
   }, []);
-  const setActiveSessionId = useCallback((id: string) => {
+  const setActiveSessionId = useCallback((id: string, opts?: { automatic?: boolean }) => {
     const changed = activeSessionIdRef.current !== id;
     activeSessionIdRef.current = id;
     setActiveSessionIdState(id);
+    if (!opts?.automatic) setLocalNavigationSeq((n) => n + 1);
     if (changed) resetCompiledPromptRef.current();
     if (pendingRestoreSessionIdRef.current !== null) setPendingRestoreSessionId(null);
   }, [setPendingRestoreSessionId]);
@@ -376,7 +378,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
           sessionsUnavailable: boot.sessionsUnavailable,
         });
         if (resolved.session) {
-          setActiveSessionId(resolved.session.sessionId);
+          setActiveSessionId(resolved.session.sessionId, { automatic: true });
           applyRestoredSessionConfig(resolved.session);
           if (resolved.session.entries.length === 0) void loadHistory(resolved.session.sessionId);
         } else {
@@ -400,7 +402,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
               } else {
                 applyRestoredSessionConfig(liveSession);
               }
-              setActiveSessionId(live.sessionId);
+              setActiveSessionId(live.sessionId, { automatic: true });
               if (!liveSession?.entries.length) void loadHistory(live.sessionId);
             });
           }
@@ -449,7 +451,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     deferInitialPreview: activeSessionPagination?.hasMoreOlder,
     isActiveSessionRunning: Boolean(activeSessionId && streamingRun?.sessionId === activeSessionId),
     sessionsRef,
-    selectedModelId, strengthProfile, selectedWorkspacePath, harnessMode, executionPlane,
+    selectedModelId, strengthProfile, selectedWorkspacePath, harnessMode, permissionPolicy, executionPlane,
     startInstruction: settings.startInstruction, memory, skills, hostCapabilities, models,
     refreshCompiledPromptRef,
   });
@@ -534,29 +536,24 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     const { modelId, harnessMode, strengthProfile } = next;
     syncActiveSessionConfig({ agentId: next.agentId, modelId, effort: next.effort, harnessMode, strengthProfile });
   }, [agents, models, workspaces, hostCapabilities, settings, selectedWorkspacePath, restoreComposer, syncActiveSessionConfig]);
-  const setStrengthProfile = useCallback((profile: ModelStrengthProfile) => {
-    setStrengthProfileState(profile);
-    const nextMode: HarnessMode = profile === 'strong-pi' ? 'pi-sovereign' : profile === 'weak-omo' ? 'omo-guarded' : 'auto';
-    rememberLocalMode(selectedAgentId, selectedWorkspacePath, nextMode, profile);
-    setHarnessModeState(nextMode);
-    const clearingPlan = permissionPolicy === 'plan';
-    if (clearingPlan) {
-      setPermissionPolicyState(null);
-      if (!activeSessionIdRef.current) rememberLocalPermissionPolicy(selectedAgentId, selectedWorkspacePath, null);
-    }
-    syncActiveSessionConfig({ strengthProfile: profile, harnessMode: nextMode, ...(clearingPlan ? { permissionPolicy: null } : {}) });
-  }, [permissionPolicy, selectedAgentId, selectedWorkspacePath, syncActiveSessionConfig]);
-  const setHarnessMode = useCallback((mode: HarnessMode) => {
+  const applyLocalModeAndClearPlan = useCallback((mode: HarnessMode, profile: ModelStrengthProfile) => {
     setHarnessModeState(mode);
-    setStrengthProfileState('auto');
-    rememberLocalMode(selectedAgentId, selectedWorkspacePath, mode, 'auto');
+    setStrengthProfileState(profile);
+    rememberLocalMode(selectedAgentId, selectedWorkspacePath, mode, profile);
     const clearingPlan = permissionPolicy === 'plan';
     if (clearingPlan) {
       setPermissionPolicyState(null);
       if (!activeSessionIdRef.current) rememberLocalPermissionPolicy(selectedAgentId, selectedWorkspacePath, null);
     }
-    syncActiveSessionConfig({ harnessMode: mode, strengthProfile: 'auto', ...(clearingPlan ? { permissionPolicy: null } : {}) });
+    syncActiveSessionConfig({ harnessMode: mode, strengthProfile: profile, ...(clearingPlan ? { permissionPolicy: null } : {}) });
   }, [permissionPolicy, selectedAgentId, selectedWorkspacePath, syncActiveSessionConfig]);
+  const setStrengthProfile = useCallback((profile: ModelStrengthProfile) => {
+    const nextMode: HarnessMode = profile === 'strong-pi' ? 'pi-sovereign' : profile === 'weak-omo' ? 'omo-guarded' : 'auto';
+    applyLocalModeAndClearPlan(nextMode, profile);
+  }, [applyLocalModeAndClearPlan]);
+  const setHarnessMode = useCallback((mode: HarnessMode) => {
+    applyLocalModeAndClearPlan(mode, 'auto');
+  }, [applyLocalModeAndClearPlan]);
   const setPermissionPolicy = useCallback((policy: PermissionPolicy | null) => {
     setPermissionPolicyState(policy);
     if (activeSessionIdRef.current) syncActiveSessionConfig({ permissionPolicy: policy });
@@ -752,7 +749,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     findInChatQuery, setFindInChatQuery, serverVersion, connectionMode, connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl,
     hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap, agents, selectedAgentId, setSelectedAgentId,
     workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
-    sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
+    sessions, sessionsUnavailable, activeSessionId, localNavigationSeq, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory, activeSessionPagination, loadOlderHistory,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, assignSessionGroup, deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,
@@ -780,7 +777,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl, hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap,
     agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
-    sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history, paginationBySession, loadOlderHistory,
+    sessions, sessionsUnavailable, activeSessionId, localNavigationSeq, persistedLocalSessionId, activeSession, sessionFilter, history, paginationBySession, loadOlderHistory,
     sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession, assignSessionGroup,
     deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
