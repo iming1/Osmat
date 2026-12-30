@@ -9,8 +9,8 @@ import { isCodexGoalCommand } from '../lib/agentSlashCommands';
 import { useSlashCommands } from '../state/productCommandsApi';
 import { usePromptSnippets } from '../state/promptSnippetsStore';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
-import { remotePermissionToComposer } from '../lib/composerPermissions';
 import {
+  canSteerQueuedEntry,
   canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
   formatQuotedPrompt,
@@ -18,6 +18,7 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
 import {
+  buildQueuedRetryPayload,
   evaluateQueuedRetryGuard,
   resolveQueuedRetryBlockedReasons,
 } from '../lib/remoteQueuedRetryGuard';
@@ -305,22 +306,8 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   const selectedIndex = Math.max(0, Math.min(queueIndex, queued.length - 1));
   const bufferedPayload = queued[selectedIndex];
   const queueHeadPaused = queued[0]?.state === 'failed';
+  const bufferedText = bufferedPayload?.command.text ?? '';
   const releasing = session.executionState === 'releasing_control' || controlPhase === 'releasing';
-  const bufferedRetryGuard = evaluateQueuedRetryGuard({
-    prompt: bufferedPayload?.command.text ?? '',
-    isHead: selectedIndex === 0,
-    desktopOccupied,
-    releasing,
-    controlPending,
-    cmdBusy,
-    canSendGoalNow,
-    canSteer,
-    runningSend,
-    canRetryQueueHeadNow,
-    canEnqueuePrompt,
-  });
-  const retryBlockedByFifo = bufferedPayload?.state === 'failed' && !bufferedRetryGuard.canDirectNow && queued.length > 1;
-  const retryWriteBlocked = bufferedPayload?.state === 'failed' && bufferedRetryGuard.blocked;
   const { head: headRetryBlockedReason, fifo: fifoRetryBlockedReason } = resolveQueuedRetryBlockedReasons({
     writeBlockedReason,
     retryBlockedReason,
@@ -330,14 +317,19 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     selectedIndex,
     isEn,
   });
-  const retryGuardRef = useRef({
-    desktopOccupied, releasing, controlPending, cmdBusy, canSendGoalNow, canSteer,
-    runningSend, canRetryQueueHeadNow, canEnqueuePrompt, headRetryBlockedReason, onDispatchPayload,
-  });
-  retryGuardRef.current = {
+  const liveRetryGuard = {
     desktopOccupied, releasing, controlPending, cmdBusy, canSendGoalNow, canSteer,
     runningSend, canRetryQueueHeadNow, canEnqueuePrompt, headRetryBlockedReason, onDispatchPayload,
   };
+  const retryGuardRef = useRef(liveRetryGuard);
+  retryGuardRef.current = liveRetryGuard;
+  const bufferedRetryGuard = evaluateQueuedRetryGuard({
+    ...liveRetryGuard,
+    prompt: bufferedText,
+    isHead: selectedIndex === 0,
+  });
+  const retryBlockedByFifo = bufferedPayload?.state === 'failed' && !bufferedRetryGuard.canDirectNow && queued.length > 1;
+  const retryWriteBlocked = bufferedPayload?.state === 'failed' && bufferedRetryGuard.blocked;
   const editingQueuedRef = useRef(false);
   const retryingQueuedRef = useRef(false);
   const starting = startingTurn || (!cmdBusy && session.executionState !== 'releasing_control' && isLastItemOptimisticSent);
@@ -607,9 +599,20 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       queue.setAttachments(files => [...files, ...attachments], targetSession);
     }
   }, [appendLocalDraft, draftScope, queue, session.hubSessionId, session.runnerId, sessionScopeKey, syncDrafts]);
+  const canFlushQueuedNow = canSteerQueuedEntry({
+    canSteer,
+    prompt: bufferedText,
+    queueIndex: selectedIndex,
+    queueHeadPaused,
+    entryState: bufferedPayload?.state,
+    queueBusy: queue.busy,
+    currentTurnId: session.currentTurnId,
+  });
   const handleFlushQueuedNow = useCallback(() => {
-    if (bufferedPayload && canSteer && session.currentTurnId) void queue.steer(bufferedPayload.id, session.currentTurnId);
-  }, [bufferedPayload, canSteer, queue, session.currentTurnId]);
+    if (canFlushQueuedNow && bufferedPayload && session.currentTurnId) {
+      void queue.steer(bufferedPayload.id, session.currentTurnId);
+    }
+  }, [bufferedPayload, canFlushQueuedNow, queue, session.currentTurnId]);
   const handleEditQueued = useCallback(async () => {
     if (!bufferedPayload || editingQueuedRef.current) return;
     const target = bufferedPayload;
@@ -631,25 +634,16 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       pushToast?.(formatRemoteQueueError(target.error ?? 'indeterminate', isEn));
       return;
     }
-    const payload: AgentHubComposerSubmitPayload = {
-      prompt: target.command.text,
-      attachments: target.command.attachments,
-      ...(target.command.model ? { model: target.command.model } : {}),
-      ...(target.command.effort ? { effort: target.command.effort } : {}),
-      ...(target.command.permission_mode
-        ? { permissionMode: remotePermissionToComposer(target.command.permission_mode) }
-        : {}),
-    };
-    const isHead = selectedIndex === 0;
-    const preGuard = evaluateQueuedRetryGuard({ ...retryGuardRef.current, prompt: payload.prompt, isHead });
-    if (!preGuard.canDirectNow && queued.length > 1) {
+    if (retryBlockedByFifo) {
       pushToast?.(fifoRetryBlockedReason);
       return;
     }
-    if (preGuard.blocked) {
+    if (retryWriteBlocked) {
       if (headRetryBlockedReason) pushToast?.(headRetryBlockedReason);
       return;
     }
+    const payload: AgentHubComposerSubmitPayload = buildQueuedRetryPayload(target.command);
+    const isHead = selectedIndex === 0;
     const capturedScopeKey = sessionScopeKey;
     const capturedTarget = { runnerId: session.runnerId, hubSessionId: session.hubSessionId };
     const capturedDraftScope = draftScope;
@@ -699,11 +693,10 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     } finally {
       retryingQueuedRef.current = false;
     }
-  }, [appendQueuedToDraft, bufferedPayload, draftScope, fifoRetryBlockedReason, headRetryBlockedReason, isEn, pushToast, queue, queued.length, selectedIndex, session.hubSessionId, session.runnerId, sessionScopeKey]);
-  const handleCancelQueued = useCallback(
-    () => { if (bufferedPayload) void queue.remove(bufferedPayload.id); },
-    [bufferedPayload, queue],
-  );
+  }, [appendQueuedToDraft, bufferedPayload, retryBlockedByFifo, retryWriteBlocked, draftScope, fifoRetryBlockedReason, headRetryBlockedReason, isEn, pushToast, queue, selectedIndex, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  const handleCancelQueued = useCallback(() => {
+    if (bufferedPayload) void queue.remove(bufferedPayload.id);
+  }, [bufferedPayload, queue]);
   const handlePromptDraftChange = useCallback((next: string) => {
     setPromptDraft(next);
     const suppressed = inFlightSubmittedDraftByScope.get(sessionScopeKey);
@@ -759,6 +752,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         canEnqueuePrompt={canEnqueuePrompt}
         writeBlockedReason={writeBlockedReason}
         canSteer={canSteer}
+        canFlushQueuedNow={canFlushQueuedNow}
         runningSend={runningSend}
         queueLength={queued.length}
         queueItemId={bufferedPayload?.id}

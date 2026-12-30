@@ -5,9 +5,30 @@
  * Author: Tanner
  */
 import { isCodexGoalCommand } from './agentSlashCommands';
+import { remotePermissionToComposer } from './composerPermissions';
 import { canSteerRemoteDraft } from './composerSubmitPreflight';
 import { runningSendIntent } from './sendIntent';
+import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
 import type { RunningSendMode } from '../state/uiPreferences';
+
+export interface QueuedRetryCommandLike {
+  text: string;
+  attachments?: OptimisticRemoteAttachment[];
+  model?: string;
+  effort?: string;
+  permission_mode?: string;
+}
+
+export function buildQueuedRetryPayload(command: QueuedRetryCommandLike) {
+  const { text, attachments, model, effort, permission_mode } = command;
+  return {
+    prompt: text,
+    attachments,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(permission_mode ? { permissionMode: remotePermissionToComposer(permission_mode) } : {}),
+  };
+}
 
 export interface QueuedRetryGuardInput {
   prompt: string;
