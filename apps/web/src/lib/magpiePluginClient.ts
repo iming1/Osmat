@@ -469,21 +469,7 @@ export async function fetchMagpieDashboard(
           };
         })()
       : null,
-    trace: (() => {
-      const t = normalizeTrace(d.trace ?? d.traceRaw);
-      if (t.length > 0) return t;
-      return normalizeRequestRows(d.recentRequests ?? d.recentRequestsRaw).slice(0, 25).map((r) => ({
-        id: r.id,
-        timestamp: r.timestamp,
-        model: r.model,
-        provider: r.provider,
-        account: r.account,
-        status: r.status,
-        latencyMs: r.latencyMs,
-        ttftMs: r.ttftMs,
-        error: r.error,
-      }));
-    })(),
+    trace: normalizeTrace(d.trace ?? d.traceRaw),
     mcpServers: normalizeMcpServers(d.mcpServers ?? d.mcpRaw),
   };
 }

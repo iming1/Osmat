@@ -48,6 +48,11 @@ export const STORE_TOAST_MESSAGES_ZH = {
   toastGatewayUrlReset: '已恢复默认本机自动连接',
   toastRollbackFailed: '回滚失败',
   toastCheckpointRestored: (filePath: string) => `已恢复文件 ${filePath}`,
+  turnRestoreRequiresServerHub: '连接本机服务后方可执行按轮次恢复。',
+  turnRestoreRequestFailed: '恢复请求失败',
+  toastTurnRestoredConversation: '已恢复对话到所选节点',
+  toastTurnRestoredFiles: (count: number) => `已恢复 ${count} 个文件变更`,
+  toastTurnRestoredBoth: (count: number) => `已恢复对话与 ${count} 个文件变更`,
   toastSettingsSaved: '设置已保存',
   toastSettingsSaveFailed: '保存设置失败，请检查服务连接',
 
