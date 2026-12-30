@@ -472,6 +472,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   };
 
   const promptControl = useComposerPromptControl({
+    isMobile,
     snippets: promptSnippets,
     activeAgentId: session.agent,
     isEn,

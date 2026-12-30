@@ -337,6 +337,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   });
 
   const promptControl = useComposerPromptControl({
+    isMobile,
     snippets: store.settings?.promptSnippets ?? [],
     activeAgentId: activeAutocompleteAgentId,
     isEn,
