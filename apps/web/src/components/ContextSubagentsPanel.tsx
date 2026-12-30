@@ -70,11 +70,23 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   const child = children[index];
   const [preview, setPreview] = useState<{ items?: readonly RemoteTranscriptItem[]; loading: boolean; stale?: boolean }>({ loading: false });
   const request = useRef<AbortController | null>(null);
+  const listRef = useRef<HTMLElement | null>(null);
+  const previewRef = useRef<HTMLElement | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const returnFocusId = useRef<string | null>(null);
   useEffect(() => {
     if (!child) {
       setSelected(undefined);
+      const restoreId = returnFocusId.current;
+      if (restoreId) {
+        returnFocusId.current = null;
+        const row = children.find(item => sameProviderSessionId(item.providerSessionId, restoreId));
+        ((row ? rowRefs.current.get(row.key) : null) ?? listRef.current)?.focus?.({ preventScroll: true });
+      }
       return;
     }
+    returnFocusId.current = child.providerSessionId;
+    previewRef.current?.focus?.({ preventScroll: true });
     const unregister = registerOverlayBackHandler(() => setSelected(undefined));
     return () => {
       unregister();
@@ -96,13 +108,13 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
     setPreview({ items: items ?? cached, loading: false, stale: !items && !!cached });
   };
   if (!child) return (
-    <section className="ctx-subagents">
+    <section ref={listRef} tabIndex={-1} className="ctx-subagents">
       {parent && <strong className="ctx-subagent-parent">{parent.title}</strong>}
       {children.length === 0 && <div className="ctx-subagent-empty">
         <IconSwarm size={24} />{isEn ? 'No subagents in this session' : '此会话暂无子代理'}
       </div>}
       {children.map((item, position) => (
-        <button type="button" key={item.key} className="ah-tree-subrow" onClick={() => void read(item)}>
+        <button type="button" key={item.key} ref={el => { if (el) rowRefs.current.set(item.key, el); else rowRefs.current.delete(item.key); }} className="ah-tree-subrow" onClick={() => void read(item)}>
           <span className={`ah-tree-subdot is-${item.status.dotClass}`} aria-hidden="true" />
           <span className="ah-tree-subcopy">
             <span className="ah-tree-subtitle">{labels[position]}</span>
@@ -120,7 +132,7 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   const entries = transcript?.filter(item => item.kind === 'user' || item.kind === 'assistant')
     .map(item => ({ ...item, text: splitThinkingContent(item.text, true).cleanText.trim() })).filter(item => item.text).slice(-16);
   return (
-    <section className="ctx-subagents">
+    <section ref={previewRef} tabIndex={-1} className="ctx-subagents">
       <div className="ah-preview-footer">
         <span>{statusText(child, isEn)} · {isEn ? 'Read only' : '只读'}</span>
         <button type="button" className="remote-icon-btn" disabled={preview.loading} onClick={() => void read(child)}
