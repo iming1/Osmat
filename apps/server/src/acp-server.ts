@@ -286,6 +286,13 @@ export class OsmatAcpServer {
     const method = parsed.method;
     const params = asObject(parsed.params);
 
+    if (this.disposePromise) {
+      if (hasId) {
+        emit(formatRpcError(reqId, -32000, 'ACP server is disposed.'));
+      }
+      return out;
+    }
+
     try {
       if (method === 'initialized' || method === 'notifications/initialized') return out;
 
@@ -443,6 +450,10 @@ export class OsmatAcpServer {
     expectedCancelGen: number,
   ): Promise<string[]> {
     const sid = readStringParam(params, 'sessionId', 'session_id');
+    if (this.disposePromise) {
+      emit(formatRpcResult(reqId, { stopReason: 'cancelled', sessionId: normalizeAcpSessionId(sid) }));
+      return out;
+    }
     const session = this.resolveOrLoadSession(sid)?.session;
     if (!session) {
       emit(formatRpcError(reqId, -32004, `ACP session not found: ${sid}`));
@@ -702,7 +713,7 @@ export class OsmatAcpServer {
         resolvedMode: decision.resolvedMode,
         fallbackModelId: loopRes.resolvedModel || model.id,
         wasCancelled,
-        partial: wasCancelled ? streamGuard.partial() : undefined,
+        partial: wasCancelled || !loopRes.ok ? streamGuard.partial() : undefined,
         settledAt: nowIso(),
       });
       if (!wasCancelled && !loopRes.ok) {
