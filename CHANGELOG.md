@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Android 凭据批量写入保留现有来源校验和失效密钥恢复流程，移除未使用的逐键更新辅助函数。冷启动测试同步批量存储接口，继续验证只淘汰损坏项。
 - 同步会话角色、权限策略和检索索引迁移。已标记为 v14 的数据库也会检查角色、指令、权限三列和全文映射表，保留已保存的设置；预览切换角色时不再沿用旧角色的指令。普通会话、对比运行和 Android 回环同时传递角色与生成参数。
 
 - 侧栏可按工作区筛选本机和远端会话，Agent 计数和正文搜索随筛选更新。有未分配会话时，即使只有一个命名工作区也显示筛选。切换列表保留选项和零计数，切换设备或网关时重置。`Ctrl+K` 可按目录名、路径或分支切换工作区。
@@ -158,6 +159,8 @@
 - 修复声明式插件设置表单（`DeclarativePluginSettingsForm`）与 `SettingsFieldRow` 的读屏辅助功能语义：为 `SettingsFieldRow` 新增可选 `descriptionId`/`error`/`errorId` 槽位（以 `.visually-hidden` 暴露说明文本、`role="alert"` 暴露校验错误），将 `aria-describedby` 按错误优先于说明接入 `select`/`secret`/`text`/`url`/`number` 控件（均无时省略属性），并为密钥显隐与清除/撤销清除动态动作按钮补充含字段名的中英文 `aria-label`（遵循 W3C APG Button Pattern，动态动作文案不叠加 `aria-pressed`），补充行为单元测试。
 - 技能持久化前对比已启用技能元数据摘要，未变化（如新建或编辑已禁用的草稿技能）时跳过提示词缓存失效；运行中通过 `skill_manage` 修改技能不再清空其他会话与同级分支的提示词缓存，保留活跃压缩周期的冻结 `MEMORY.md` 快照，新会话与压缩后新周期按最新技能目录编译。
 - 修复未验证本机身份的 `localDirect` 执行器劫持远端会话选择的问题：在 `agentHubNativeHandoff.ts` 新增 `resolveVerifiedLocalRunnerId` 并在 `applyExplicitRemoteSelection` 与 `useAgentHubStore` 预加载过滤中强制校验 `verifiedLocalRunnerId`，使未验证或已降级为仅网关的执行器点击时稳定打开远端会话且不被预加载跳过，同时保留已验证本机直连会话的原生移交与缓存保护。
+- Android 凭据批次写入失败后修复进程内仍读到新配置的问题：按键恢复上次保存的密文，保留无关项；若恢复提交也失败，向调用方报告磁盘状态未确认。
+- 修复 Android 端多键凭据保存（`saveAgentHubConfig`、`saveMagpiePluginConfig`、`saveGatewayConfig` 及旧默认配置清理）逐键异步 `apply()` 与先删后写可能导致的凭据清空或半写入问题：`AndroidMasterKeySupport.SecretStorage` 新增内存暂存批量提交（`commitBatch`），所有加密与删除均在内存中完成并通过单次同步 `SharedPreferences.Editor.commit()` 原子落盘，`commit()` 返回 `false` 时抛出 `IOException` 且不污染内存缓存，Keystore 中途失败时保留既有凭据不变，并补充回归单元测试。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 修复远程桌面 JPEG 轮询首帧门控（`RemoteDesktopStage.tsx`、`remoteDesktopInput.ts`）：仅在首帧成功解码绘制到画布或经解码校验后缓冲至 `pendingFirstFrameRef` 时才切换连接态并隐藏状态卡；首帧返回 `unchanged: true`、空载荷或损坏 JPEG 时清空 `lastHash`、按首帧失败阈值（`maxErrs = 2`）退避重试，二次成功即平滑恢复，连续失败则停止轮询并在 `.rd-status-card` 展示本地化错误，保留已连接后的 `unchanged` 空闲退避与 H.264 推流路径，并补充回归单测。
 - 侧聊迁入右栏后，桌面沿用父容器高度，移动抽屉和会话菜单的视口宽度及备用高度按 `--osmat-css-zoom` 折算，避免放大后底部输入栏或菜单项被裁切。已有 `--vvh` 时直接使用，不重复折算。
