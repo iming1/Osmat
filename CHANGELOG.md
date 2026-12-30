@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
+
 - 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
 - 修复 `@osmat/plugins` 端点归一化与路由拼接忽略非 `/v1` 版本前缀（如火山引擎 Ark `/api/v3`、智谱 BigModel `/api/paas/v4`、百度千帆 `/v2`）的问题：在 `wire-protocol-helpers.ts` 抽离 `hasVersionedEndpointBase` 并泛化 `normalizeWireEndpointBase`、`resolveModelListUrl` 与 `wire-client.ts` 中的 `resolveWireEndpointUrl`，保留路径级 `/v<N>` 前缀并剥离其后完整端点后缀，同时保持主机名（如 `https://v2`）、`/v1`、原生 Gemini `/v1beta` 与 `/openai` 行为不变，补充回归单元测试。
 - 创建工作树时，显式或默认的本地基线分支如与标签同名，预检直接提示改用完整提交号，不再等到创建工作树才报错。分离 HEAD 仍使用当前提交。
@@ -99,6 +101,7 @@
 - 修复按轮次恢复弹窗（`TurnRestoreDialog`）预览失败后缺少行内重试入口的问题，并将 `turnRestoreApi.ts` 错误与成功提示接入中英双语消息目录：当预览返回失败或请求异常时解除加载态并展示行内"重新预览"按钮（保持 `AbortController` 过期响应隔离与提交期禁用），同时在 `storeToastMessagesZh.ts` / `storeToastMessagesEn.ts` 补齐按轮次恢复的双语错误与摘要文案（含英文单复数与非空 HTTP `statusText` 保留）。
 - 修复 Windows 桌面端异步本机恢复误取消已排队远端通知深链的问题（`useProductStore.ts`、`product.ts`、`useDesktopNotificationDeepLink.ts`、`App.tsx`）：在 `useProductStore` 新增单调计数 `localNavigationSeq` 并为 `setActiveSessionId` 增加 `{ automatic?: boolean }` 参数，仅在 `resolveBootstrapLocalSession` 与 `fetchActiveProductRuns` 两处自动恢复调用传入 `{ automatic: true }`，所有用户主动切换会话、新建对话与网关切换重置继续递增计数；`useDesktopNotificationDeepLink` 改为按 `baselineLocalNavigationSeq` 判定显式本机导航，使冷启动或托盘唤醒后的延迟自动恢复不再丢弃待打开的远端 Toast 目标，同时保留用户手动切换时的取消语义并补充回归测试。
 - 统一 `apps/web/src/utils/tauriHostBridge.ts` 标题栏拖拽抑制浮层选择器，将 `.ws-sheet-backdrop` 与 `.osmat-lazy-modal-backdrop` 纳入共享常量并复用于 `CAPTION_SUPPRESS_OVERLAY_SELECTOR`、`OVERLAY_SELECTOR` 与 `hasOverlayNode`，避免 Windows WebView2 `WM_NCHITTEST` 在顶部 52px 拦截全屏遮罩点击，同时保留原有顶栏、设置页头栏与非阻断浮层行为并补充 Vitest 回归测试。
+- 远端单行队列的"立即引导"按钮和点击操作共用队首校验。只允许对当前回合中等待发送、未暂停且队列空闲的首条消息操作，斜杠指令和 Codex `/goal` 除外。其他排队消息仍可查看、移除或追加到草稿。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
