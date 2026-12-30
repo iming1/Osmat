@@ -384,7 +384,7 @@ describe('ComposerModelList pinning, capability chips, and isolated pin toggle',
     const h = createHookHarness();
     harnesses.push(h);
     const store = makeStore();
-    const onBack = vi.fn();
+    const onClose = vi.fn();
     let pinnedModelIds = ['deepseek/deepseek-r1'];
     const onTogglePinModel = vi.fn((id: string) => {
       pinnedModelIds = togglePinnedModelId(pinnedModelIds, id);
@@ -400,8 +400,7 @@ describe('ComposerModelList pinning, capability chips, and isolated pin toggle',
           onAdvOpenChange: vi.fn(),
           strengthItems: [{ value: 'auto', label: 'Auto', desc: 'Auto' }],
           onSelectAgent: vi.fn(),
-          onBack,
-          onClose: vi.fn(),
+          onClose,
         }),
       );
 
@@ -433,7 +432,7 @@ describe('ComposerModelList pinning, capability chips, and isolated pin toggle',
     expect(stopPropagation).toHaveBeenCalledTimes(1);
     expect(onTogglePinModel).toHaveBeenCalledWith('openai/gpt-4.1');
     expect(store.setSelectedModelId).not.toHaveBeenCalled();
-    expect(onBack).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
 
     // Activate PDF chip + non-matching search query -> empty state with reset button
     const pdfChip = chips.find((c) => extractText(c) === 'PDF')!;

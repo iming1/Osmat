@@ -741,11 +741,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
                   <ComposerModelControl value={localEffort} supported={currentModel?.supportedEfforts} onSelect={store.setEffortLevel}
                     modelLabel={triggerLabel} isEn={isEn} isMobile={isMobile} composerCardRef={formRef}
                     open={openMenu === 'model'} onToggle={() => setOpenMenu(prev => prev === 'model' ? null : 'model')}>
-                    {back => (
+                    {onClose => (
                       <ComposerModelList
                         store={store} magpiePlugin={magpiePlugin} pinnedModelIds={pinnedModelIds} onTogglePinModel={onTogglePinModel}
-                        onBack={back} advOpen={advOpen} onAdvOpenChange={setAdvOpen}
-                        strengthItems={strengthItems} onSelectAgent={handleAgentSelect} onClose={() => setOpenMenu(null)}
+                        advOpen={advOpen} onAdvOpenChange={setAdvOpen}
+                        strengthItems={strengthItems} onSelectAgent={handleAgentSelect} onClose={onClose}
                       />
                     )}
                   </ComposerModelControl>

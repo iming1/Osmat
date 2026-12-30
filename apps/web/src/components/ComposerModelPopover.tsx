@@ -38,7 +38,6 @@ interface ComposerModelListProps {
   onAdvOpenChange: (next: boolean) => void;
   strengthItems: ReadonlyArray<{ value: ModelStrengthProfile; label: string; desc: string }>;
   onSelectAgent: (agentId: string) => void;
-  onBack: (adjustable: boolean) => void;
   onClose: () => void;
 }
 
@@ -456,7 +455,6 @@ export function ComposerModelList({
   onAdvOpenChange,
   strengthItems,
   onSelectAgent,
-  onBack,
   onClose,
 }: ComposerModelListProps) {
   const { locale, t } = useI18n();
@@ -517,7 +515,7 @@ export function ComposerModelList({
       disabled: isSwitchingProfile,
       onSelect: () => {
         store.setSelectedModelId(m.id);
-        onBack(Boolean(m.supportedEfforts?.length));
+        onClose();
       },
       onTogglePin: onTogglePinModel,
     });
@@ -564,7 +562,7 @@ export function ComposerModelList({
 
       {store.models.length > 0 ? (
         <>
-          <div className="composer-ws-search" style={{ margin: '0 2px 6px' }}>
+          <div className="composer-ws-search">
             <IconSearch size={13} className="composer-ws-search-icon" />
             <input
               type="search"
@@ -585,7 +583,7 @@ export function ComposerModelList({
                   if (firstMatch) {
                     e.preventDefault();
                     store.setSelectedModelId(firstMatch.id);
-                    onBack(Boolean(firstMatch.supportedEfforts?.length));
+                    onClose();
                   }
                 }
               }}
