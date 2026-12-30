@@ -335,7 +335,7 @@ function splitExportThinking(text: string) {
     }
     if (depth !== quoteDepth) flush();
     depth = quoteDepth;
-    const opening = /^( {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})? {0,3}(`{3,}|~{3,})(.*)$/.exec(body);
+    const opening = /^( {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})? {0,3}(`{3,}|~{3,})(.*)$/s.exec(body);
     if (opening && (opening[2]![0] === '~' || !opening[3]!.includes('`'))) {
       flush();
       fence = { marker: opening[2]!, depth, indent: opening[1]?.length ?? 0 };

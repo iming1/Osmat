@@ -381,6 +381,20 @@ describe('sessionExport formatting & sanitization', () => {
     }
   });
 
+  it.each(['\u2028', '\u2029'])('keeps %j inside a list fence info string', separator => {
+    for (const prefix of ['', '> ']) {
+      for (const marker of ['```', '~~~~']) {
+        const code = [`- ${marker}xml${separator}`, '  <thinking>Literal</thinking>', `  ${marker}`]
+          .map(line => prefix + line).join('\n');
+        const out = formatRemoteSessionExport({
+          session: makeRemoteSession(),
+          items: [{ id: 'reply', kind: 'assistant', text: `${code}\n<thought>Check</thought>Answer` }],
+        });
+        expect(out.document.transcript[0]).toMatchObject({ content: `${code}\nAnswer`, thinking: 'Check' });
+      }
+    }
+  });
+
   it('keeps an indented paragraph continuation distinct from an indented code block', () => {
     const out = formatRemoteSessionExport({
       session: makeRemoteSession(),
