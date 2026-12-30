@@ -7,6 +7,7 @@
 - 独立模式的提示词预览、工具目录和运行开始事件共享模式判定。弱模型显式选择 DAG 时不再误报为普通守卫模式，规划预览仍只读。
 - Android 独立模式保存记忆期间切换账号或重载记忆时，旧请求的成功和失败回执均不再替换当前内容，也不会清除新账号的缓存。
 - 修复 Web Push 通知点击或远端会话深链在当前工作区不可用时静默丢弃的问题：为 `useWebPushDeepLink` 增加可选 `onToast` 回调并接入 `App.tsx` 的 `store.pushToast`，在快照刷新仍无法解析目标会话时弹出单次中英文提示（`toastRemoteDeepLinkUnavailable`），保持冷开 URL 参数清理、防重复刷新与主动切工作区静默行为不变。
+- 修复活跃会话提示词预览（`resolvePreviewPrompt` / `/v1/prompt/compile`）在 `invalidate: true` 下绕过冻结记忆与运行时能力快照的问题：`previewSessionPrompt` 新增可选 `forceRecompile` 参数以保留会话代次内的 `frozenMemorySnapshot` 与 `frozenRuntimeSnapshot`，仅在显式传入 `unfreezeSnapshots: true` 时只读编译未冻结的下一代次快照；同步将设置页工具范围标签切换改为只读刷新 `refreshCompiledPrompt(false)`，并将记忆标签的工作区根路径优先级对齐为 `selectedWorkspacePath` 优先，切换工作区后立即重载对应项目记忆。
 - 远程队列重试与按钮状态共用队首、运行模式和写入许可判断，避免按钮允许的动作与实际发送路径不一致。
 
 - 修复 `applyBindingUpdatesToSessions` 在收到无控制权、同标识且状态为 `unknown` 的 `RemoteBinding` 更新（历史轮询、预加载或 SSE 帧）时无条件清空 `desktopActive` 导致 Codex 桌面端占用锁失效并提前解锁 Web 发送入口的问题；仅在获得 Web 控制权、出现活跃回合、`releasing_control` 结算、收到明确静默/终态或会话标识变更时清除 `desktopActive`，无变化更新保持原数组引用，并补充回归单测。

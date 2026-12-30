@@ -159,7 +159,8 @@ export async function handleProductRuntimeRoute(
     };
     const branchKey = deriveBranchPromptKey(existingSession?.entries ?? [], effectiveActiveLeafId);
     const { prompt: basePrompt, fromCache } = resolvePreviewPrompt({
-      liveCache: productStore.promptCache, sessionId, branchKey, compileParams, invalidate: body.invalidate === true,
+      liveCache: productStore.promptCache, sessionId, branchKey, compileParams,
+      invalidate: body.invalidate === true, unfreezeSnapshots: body.unfreezeSnapshots === true,
     });
     const prompt = { ...basePrompt, deferredToolNames, registeredTools, rulesSummary: resolvedRules.summary };
     sendJson(res, 200, { ok: true, ...(sessionId ? { sessionId } : {}), fromCache, prompt, ...prompt });
