@@ -42,6 +42,7 @@
 - 修复侧栏会话列表切换设备、Agent、状态标签、连接作用域或搜索词时保留旧滚动偏移的问题：在 `SidebarAgentHubPanel` 的 `resetListSelection` 及外部 `sessionSearchQuery` 变更时重置列表容器 `scrollTop = 0`，同时在后台状态刷新、展开更多与折叠切换时保持当前阅读位置，并补充行为回归测试。
 - 修复差异行内评论浮层（`DiffLineCommentPopover`）键盘 `Escape` 漏关与返回键穿透问题：将 `Escape` 关闭与 `isImeComposingEvent` 输入法守卫上移至 `role="dialog"` 容器（保持 `Enter` / `Ctrl+Enter` / `Meta+Enter` 仅作用于文本框，不影响关闭/取消/添加引用按钮原生回车行为），并通过稳定 `onCloseRef` 注册 `registerOverlayBackHandler` 纳入浮层返回栈，确保单栏与双栏视图下按 `Escape` 或返回键均关闭浮层并将焦点还原至触发按钮。
 - 修复 `SessionActionsMenu` 子菜单无障碍语义与键盘导航：为共享 `useMenuPopoverKeyboard` 增加可选 `onStepBack` 与 `onOpenSubmenu` 回调（支持 `ArrowRight` 进入子菜单、`ArrowLeft` 与 `Escape` 逐级返回及 IME 组合输入守卫，既有单层菜单保持不变）；为 `SessionActionsMenu` 主页面 `remote` / `formats` 入口补齐 `aria-haspopup="menu"`、`aria-expanded={false}` 与 `data-submenu-trigger`，为子页返回按钮补充中英文 `aria-label`（`返回会话操作` / `Back to Chat actions`）并保留紧凑视觉文案，返回主页时将焦点恢复至来源子菜单触发项（触发项不可用时回退至首个可用 `menuitem`），同步补充双语回归测试。
+- 设备页隐藏 Android 屏幕区时递增屏幕与媒体请求序号并清空忙态、错误与媒体回执，防止隐藏前的迟到响应在重新展开后回写；导航录制或回放点击发生回执漂移时，先刷新返回的新界面再停止录制/回放并提示漂移。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 升级前含常驻助手来源的工作区摘要不再展示、注入普通对话或传给下一轮归纳。助手更换会话或删除前先清理关联摘要，保留工作区的自动归纳和召回偏好。
 - 将常驻助手（Bot）会话从共享工作区梦境（`WorkspaceDreams`）中隔离：运行时对助手会话关闭 `useDreams`（不注入共享梦境、用户轮次写入 `memoryWorkspace: null` 且不调度梦境归纳），在 `WorkspaceDreams` 中接入基于 `BotService.forSession` 的会话排除谓词以跳过自动与手动归纳中的旧轮次，并在删除助手（`DELETE /v1/bots/:id`）时调用 `purgeSession` 中止在途归纳并原子清除含该会话来源的 `workspace-summaries.json` 摘要，补充隔离与删除清理回归测试。
