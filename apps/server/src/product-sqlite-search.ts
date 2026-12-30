@@ -4,13 +4,8 @@
  * Author: Tanner
  */
 
-import type { SqliteDatabaseLike, SqliteStatementLike } from './product-sqlite-schema.js';
-import {
-  hasActiveSearchFilters,
-  normalizeHitsPerSession,
-  type SessionSearchOptions,
-  type SessionSearchRole,
-} from './product-search-params.js';
+import type { SqliteDatabaseLike } from './product-sqlite-schema.js';
+import type { SessionSearchOptions, SessionSearchRole } from './product-search-params.js';
 
 export type { SessionSearchOptions, SessionSearchRole };
 
@@ -37,14 +32,18 @@ export interface SessionSearchPlan {
   likePattern: string;
 }
 
-export const SQL_SEARCH_SESSIONS_FTS = `
+export const SAFE_ENTRY_CONTENT_SQL = `CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json, '$.content') END`;
+
+function searchFtsSql(phraseFilter: string): string {
+  return `
   WITH matched AS (
     SELECT
-      f.session_id,
+      fm.session_id,
       MAX(f.rowid) AS best_rowid
     FROM session_fts f
-    WHERE session_fts MATCH ?
-    GROUP BY f.session_id
+    JOIN session_fts_map fm ON fm.fts_rowid = f.rowid
+    WHERE session_fts MATCH ?${phraseFilter}
+    GROUP BY fm.session_id
   ),
   paged AS (
     SELECT
@@ -68,10 +67,26 @@ export const SQL_SEARCH_SESSIONS_FTS = `
   LEFT JOIN session_entries e ON p.best_rowid > 0 AND e.row_id = p.best_rowid
   ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC
 `;
+}
 
-const SAFE_ENTRY_CONTENT_SQL = `CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json, '$.content') END`;
+export const SQL_SEARCH_SESSIONS_FTS = searchFtsSql('');
+export const SQL_SEARCH_SESSIONS_FTS_PHRASES = searchFtsSql(`
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(?) AS phrase
+        WHERE instr(CASE WHEN f.rowid > 0
+          THEN (SELECT ${SAFE_ENTRY_CONTENT_SQL} FROM session_entries e WHERE e.row_id = f.rowid)
+          ELSE (SELECT s.title FROM sessions s WHERE s.session_id = fm.session_id)
+        END, phrase.value) = 0
+      )`);
 
-export function buildSearchSessionsFtsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 'unicode_lower'): string {
+export function buildSearchSessionsFtsLikeSql(
+  lowerFn: 'unicode_lower' | 'lower' = 'unicode_lower',
+  options?: { rawJsonPrefilter?: boolean },
+): string {
+  const rawPrefilterSql =
+    lowerFn === 'lower' && options?.rawJsonPrefilter !== false
+      ? `\n      AND (e.payload_json LIKE ?2 ESCAPE '\\' OR instr(e.payload_json, '\\u') > 0)`
+      : '';
   return `
   WITH matched AS (
     SELECT
@@ -79,8 +94,8 @@ export function buildSearchSessionsFtsLikeSql(lowerFn: 'unicode_lower' | 'lower'
       MAX(e.row_id) AS best_rowid
     FROM session_fts f
     JOIN session_entries e ON f.rowid > 0 AND e.row_id = f.rowid
-    WHERE session_fts MATCH ?
-      AND ${lowerFn}(coalesce(${SAFE_ENTRY_CONTENT_SQL}, '')) LIKE ? ESCAPE '\\'
+    WHERE session_fts MATCH ?1${rawPrefilterSql}
+      AND ${lowerFn}(coalesce(${SAFE_ENTRY_CONTENT_SQL}, '')) LIKE ?2 ESCAPE '\\'
     GROUP BY e.session_id
   ),
   paged AS (
@@ -93,11 +108,11 @@ export function buildSearchSessionsFtsLikeSql(lowerFn: 'unicode_lower' | 'lower'
       m.best_rowid
     FROM sessions s
     LEFT JOIN matched m ON m.session_id = s.session_id
-    WHERE ${lowerFn}(s.title) LIKE ? ESCAPE '\\'
-       OR ${lowerFn}(s.last_preview) LIKE ? ESCAPE '\\'
+    WHERE ${lowerFn}(s.title) LIKE ?3 ESCAPE '\\'
+       OR ${lowerFn}(s.last_preview) LIKE ?4 ESCAPE '\\'
        OR m.session_id IS NOT NULL
     ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
-    LIMIT ? OFFSET ?
+    LIMIT ?5 OFFSET ?6
   )
   SELECT
     p.session_id,
@@ -139,24 +154,76 @@ export function buildSearchSessionsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 
 `;
 }
 
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+const CJK_RUN_RE = /[\u3400-\u9fff\uf900-\ufaff]+/g;
+
+export function getFtsPhrases(raw: string): string[] {
+  return (raw.match(CJK_RUN_RE) ?? []).filter(run => run.length > 2);
+}
+const FTS_QUERY_TOKEN_RE = /([\u3400-\u9fff\uf900-\ufaff]+)|((?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])+)/gu;
+const CONTIGUOUS_MIXED_CJK_RE =
+  /[\u3400-\u9fff\uf900-\ufaff](?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])|(?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])[\u3400-\u9fff\uf900-\ufaff]/u;
+const JSON_ESCAPED_CHAR_RE = /["\\\x00-\x1f]/;
+
+// In Unicode default case conversion (JS String.prototype.toLowerCase()), only U+0130 ('İ' -> 'i\u0307')
+// and U+212A ('K' -> 'k') map non-ASCII code points onto ASCII or caseless characters. Excluding those
+// targets plus any non-ASCII cased character guarantees SQLite native ASCII lower() matches identically.
+const UNICODE_LOWER_SENSITIVE_CHAR_RE = /[ikIK\u0307]/;
+
+export function requiresUnicodeLower(raw: string): boolean {
+  if (UNICODE_LOWER_SENSITIVE_CHAR_RE.test(raw)) return true;
+  for (const ch of raw) {
+    if (ch.charCodeAt(0) < 0x80) continue;
+    if (ch.toLowerCase() !== ch.toUpperCase()) return true;
+  }
+  return false;
+}
+
+export function hasJsonEscapedChars(raw: string): boolean {
+  return JSON_ESCAPED_CHAR_RE.test(raw);
+}
+
 export function tokenizeForFts(raw: string): string {
-  // Insert spaces around CJK unified ideographs so SQLite unicode61 indexes CJK fast without heavy trigram write amplification
-  return /[\u3400-\u9fff\uf900-\ufaff]/.test(raw)
-    ? raw.replace(/([\u3400-\u9fff\uf900-\ufaff])/g, ' $1 ')
-    : raw;
+  // Emit overlapping CJK bigrams + trailing unigram so detail=none contentless FTS5 answers CJK queries without phrase intersections
+  if (!CJK_CHAR_RE.test(raw)) return raw;
+  return raw.replace(CJK_RUN_RE, (run) => {
+    if (run.length === 1) return ` ${run} `;
+    const tokens: string[] = [];
+    for (let i = 0; i < run.length - 1; i += 1) {
+      tokens.push(run.slice(i, i + 2));
+    }
+    tokens.push(run[run.length - 1]!);
+    return ` ${tokens.join(' ')} `;
+  });
 }
 
 export function buildFtsMatchQuery(raw: string): string {
-  const segments = raw.trim().split(/\s+/).filter(Boolean);
-  if (segments.length === 0) return '';
-  const phrases: string[] = [];
-  for (const segment of segments) {
-    if (!/[\p{L}\p{N}]/u.test(segment)) continue;
-    const tokenized = tokenizeForFts(segment).replace(/\s+/g, ' ').trim();
-    if (!tokenized) continue;
-    phrases.push(`"${tokenized.replace(/"/g, '""')}"`);
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  const addTerm = (term: string): void => {
+    if (seen.has(term)) return;
+    seen.add(term);
+    terms.push(term);
+  };
+
+  for (const match of raw.matchAll(FTS_QUERY_TOKEN_RE)) {
+    const cjkRun = match[1];
+    if (cjkRun) {
+      if (cjkRun.length === 1) {
+        addTerm(`"${cjkRun}"*`);
+      } else {
+        for (let i = 0; i < cjkRun.length - 1; i += 1) {
+          addTerm(`"${cjkRun.slice(i, i + 2)}"`);
+        }
+      }
+      continue;
+    }
+    const nonCjk = match[2];
+    if (nonCjk && /[\p{L}\p{N}]/u.test(nonCjk)) {
+      addTerm(`"${nonCjk}"`);
+    }
   }
-  return phrases.join(' ');
+  return terms.join(' ');
 }
 
 export function escapeLikePattern(raw: string): string {
@@ -165,7 +232,9 @@ export function escapeLikePattern(raw: string): string {
 
 export function requiresLikeFallback(raw: string): boolean {
   if (!/[\p{L}\p{N}]/u.test(raw)) return true;
-  return /[^\p{L}\p{N}\p{M}\s]/u.test(raw);
+  if (/[^\p{L}\p{N}\p{M}\s]/u.test(raw)) return true;
+  // detail=none FTS5 cannot express cross-script phrase adjacency; route contiguous mixed-script words (e.g. AI助手, UI设计) through fts-like exact verification
+  return CONTIGUOUS_MIXED_CJK_RE.test(raw);
 }
 
 const GUARANTEED_FTS_BOUNDARY_RE = /^[\x01-\x2f\x3a-\x40\x5b-\x60\x7b-\x7f\u3400-\u9fff\uf900-\ufaff]$/;
@@ -206,7 +275,14 @@ export function buildFtsLikePrefilterQuery(raw: string): string {
   }
 
   for (const match of raw.matchAll(CJK_ANCHOR_RE)) {
-    addAnchor(`"${match[0].split('').join(' ')}"`);
+    const run = match[0];
+    if (run.length === 1) {
+      addAnchor(`"${run}"*`);
+    } else {
+      for (let i = 0; i < run.length - 1; i += 1) {
+        addAnchor(`"${run.slice(i, i + 2)}"`);
+      }
+    }
   }
 
   return anchors.join(' ');
@@ -315,6 +391,112 @@ export function rowToFtsSearchHit(row: Record<string, unknown>, cleanQuery: stri
   };
 }
 
+export interface SessionFtsIndexWriter {
+  clearSession: (sessionId: string, entryRowIds: Array<Record<string, unknown>>) => void;
+  upsertTitle: (sessionId: string, title: string) => void;
+  upsertEntry: (sessionId: string, existingRowId: number | undefined, insertedRowId: number | bigint | undefined, content: string) => void;
+}
+
+export function createSessionFtsIndexWriter(db: SqliteDatabaseLike): SessionFtsIndexWriter {
+  const stDeleteFtsByRowId = db.prepare(`DELETE FROM session_fts WHERE rowid = ?`);
+  const stDeleteFtsMapByRowId = db.prepare(`DELETE FROM session_fts_map WHERE fts_rowid = ?`);
+  const stInsertFtsWithRowId = db.prepare(`INSERT INTO session_fts (rowid, body) VALUES (?, ?)`);
+  const stInsertFtsMap = db.prepare(`INSERT OR REPLACE INTO session_fts_map (fts_rowid, session_id) VALUES (?, ?)`);
+  const stInsertFtsTitle = db.prepare(`INSERT OR REPLACE INTO session_title_fts_map (session_id, fts_rowid) VALUES (?, ?)`);
+  const stSelectFtsTitle = db.prepare(`SELECT fts_rowid FROM session_title_fts_map WHERE session_id = ?`);
+  const stSelectFtsTitleByRowId = db.prepare(`SELECT 1 FROM session_title_fts_map WHERE fts_rowid = ?`);
+  const stDeleteFtsTitleMap = db.prepare(`DELETE FROM session_title_fts_map WHERE session_id = ?`);
+  const stAllocFtsTitleSeq = db.prepare(`INSERT INTO session_title_fts_seq DEFAULT VALUES`);
+
+  const deleteRow = (rowId: unknown): void => {
+    stDeleteFtsByRowId.run(rowId);
+    stDeleteFtsMapByRowId.run(rowId);
+  };
+  const insertRow = (rowId: number, sessionId: string, text: string): void => {
+    const tokenized = tokenizeForFts(text);
+    if (!tokenized.trim()) return;
+    stInsertFtsWithRowId.run(rowId, tokenized);
+    stInsertFtsMap.run(rowId, sessionId);
+  };
+
+  return {
+    clearSession(sessionId, entryRowIds) {
+      const titleRow = stSelectFtsTitle.get(sessionId);
+      if (titleRow && titleRow.fts_rowid !== undefined) {
+        deleteRow(titleRow.fts_rowid);
+      }
+      for (let i = 0; i < entryRowIds.length; i += 1) {
+        deleteRow(entryRowIds[i]!.row_id);
+      }
+    },
+    upsertTitle(sessionId, title) {
+      const prev = stSelectFtsTitle.get(sessionId);
+      if (prev && prev.fts_rowid !== undefined) {
+        const existingRowId = Number(prev.fts_rowid);
+        deleteRow(existingRowId);
+        if (title.trim()) {
+          insertRow(existingRowId, sessionId, title);
+        } else {
+          stDeleteFtsTitleMap.run(sessionId);
+        }
+        return;
+      }
+      if (title.trim()) {
+        // Negative monotonic rowid space reserved for session titles so it never collides with positive entry row_ids or other titles
+        let titleRowId: number;
+        do {
+          const seqRes = stAllocFtsTitleSeq.run();
+          titleRowId = -Number(seqRes.lastInsertRowid);
+        } while (stSelectFtsTitleByRowId.get(titleRowId) !== undefined);
+        insertRow(titleRowId, sessionId, title);
+        stInsertFtsTitle.run(sessionId, titleRowId);
+      }
+    },
+    upsertEntry(sessionId, existingRowId, insertedRowId, content) {
+      if (existingRowId !== undefined) {
+        deleteRow(existingRowId);
+        if (content) insertRow(existingRowId, sessionId, content);
+      } else if (content && insertedRowId !== undefined) {
+        insertRow(Number(insertedRowId), sessionId, content);
+      }
+    },
+  };
+}
+
+export function rebuildSessionFtsIndex(db: SqliteDatabaseLike): void {
+  db.exec('DELETE FROM session_fts;');
+  db.exec('DELETE FROM session_fts_map;');
+  const stAllocTitleSeq = db.prepare('INSERT INTO session_title_fts_seq DEFAULT VALUES');
+  const stInsertFts = db.prepare('INSERT INTO session_fts (rowid, body) VALUES (?, ?)');
+  const stInsertFtsMap = db.prepare('INSERT OR REPLACE INTO session_fts_map (fts_rowid, session_id) VALUES (?, ?)');
+  const stInsertTitleMap = db.prepare('INSERT INTO session_title_fts_map (session_id, fts_rowid) VALUES (?, ?)');
+
+  const sessionRows = db.prepare('SELECT session_id, title FROM sessions').all();
+  for (let i = 0; i < sessionRows.length; i += 1) {
+    const row = sessionRows[i]!;
+    const sessionId = String(row.session_id);
+    const title = typeof row.title === 'string' ? row.title : '';
+    const tokenizedTitle = title ? tokenizeForFts(title) : '';
+    if (!tokenizedTitle.trim()) continue;
+    const seqRes = stAllocTitleSeq.run();
+    const titleRowId = -Number(seqRes.lastInsertRowid);
+    stInsertFts.run(titleRowId, tokenizedTitle);
+    stInsertFtsMap.run(titleRowId, sessionId);
+    stInsertTitleMap.run(sessionId, titleRowId);
+  }
+
+  const entryRows = db.prepare('SELECT row_id, session_id, payload_json FROM session_entries').all();
+  for (let i = 0; i < entryRows.length; i += 1) {
+    const row = entryRows[i]!;
+    const content = extractEntryContent(row.payload_json);
+    const tokenizedContent = content ? tokenizeForFts(content) : '';
+    if (!tokenizedContent.trim()) continue;
+    const rowId = Number(row.row_id);
+    stInsertFts.run(rowId, tokenizedContent);
+    stInsertFtsMap.run(rowId, String(row.session_id));
+  }
+}
+
 export function rowToLikeSearchHit(row: Record<string, unknown>, cleanQuery: string): SessionSearchHit {
   const title = String(row.title ?? '');
   const preview = String(row.last_preview ?? '');
@@ -334,375 +516,4 @@ export function rowToLikeSearchHit(row: Record<string, unknown>, cleanQuery: str
     ...(matchedEntryId ? { entryId: matchedEntryId } : {}),
     snippet: extractRawSnippet(rawText, cleanQuery, 180),
   };
-}
-
-function buildRolePredicateSql(role: SessionSearchRole | undefined, alias = 'e'): string {
-  if (!role) return '';
-  if (role === 'user') return `${alias}.kind = 'user'`;
-  if (role === 'assistant') return `${alias}.kind = 'assistant'`;
-  return `${alias}.kind IN ('tool_call', 'tool_result')`;
-}
-
-function buildSessionFilterClauses(options: SessionSearchOptions): { clauses: string[]; params: unknown[] } {
-  const clauses: string[] = [];
-  const params: unknown[] = [];
-  if (options.includeArchived === false) {
-    clauses.push('s.archived = 0');
-  }
-  if (options.workspacePath) {
-    clauses.push('s.workspace_path = ?');
-    params.push(options.workspacePath);
-  }
-  if (options.groupId) {
-    clauses.push('s.group_id = ?');
-    params.push(options.groupId);
-  }
-  if (options.modelId) {
-    clauses.push('s.model_id = ?');
-    params.push(options.modelId);
-  }
-  if (options.updatedAfter) {
-    clauses.push('s.updated_at >= ?');
-    params.push(options.updatedAfter);
-  }
-  return { clauses, params };
-}
-
-function groupMultiHitRows(
-  rows: readonly Record<string, unknown>[],
-  cleanQuery: string,
-  fromPayloadJson: boolean,
-): SessionSearchHit[] {
-  const grouped = new Map<string, SessionSearchHit>();
-  for (const row of rows) {
-    const sessionId = String(row.session_id);
-    const title = String(row.title ?? '');
-    const updatedAt = String(row.updated_at ?? '');
-    const preview = String(row.last_preview ?? '');
-    const rawCount = Number(row.match_count ?? 1);
-    const matchCount = Number.isFinite(rawCount) && rawCount > 0 ? Math.trunc(rawCount) : 1;
-
-    const rawEntryId = typeof row.entry_id === 'string' && row.entry_id && row.entry_id !== '__title__'
-      ? row.entry_id
-      : undefined;
-    const role = typeof row.kind === 'string' && row.kind ? row.kind : undefined;
-
-    let match: SessionSearchMatch;
-    if (rawEntryId) {
-      const content = fromPayloadJson
-        ? extractEntryContent(row.payload_json) || title
-        : (typeof row.matched_content === 'string' && row.matched_content ? row.matched_content : title);
-      match = {
-        entryId: rawEntryId,
-        ...(role ? { role } : {}),
-        snippet: extractRawSnippet(content, cleanQuery, 180),
-      };
-    } else {
-      const rawText = title.toLowerCase().includes(cleanQuery.toLowerCase()) ? title : preview || title;
-      match = { snippet: extractRawSnippet(rawText, cleanQuery, 180) };
-    }
-
-    const existing = grouped.get(sessionId);
-    if (!existing) {
-      grouped.set(sessionId, {
-        sessionId,
-        title,
-        updatedAt,
-        ...(match.entryId ? { entryId: match.entryId } : {}),
-        ...(match.role ? { role: match.role } : {}),
-        snippet: match.snippet,
-        matchCount,
-        matches: [match],
-      });
-    } else if (match.entryId && !existing.matches!.some((m) => m.entryId === match.entryId)) {
-      existing.matches!.push(match);
-    }
-  }
-  return Array.from(grouped.values());
-}
-
-function runFilteredFtsSearch(
-  db: SqliteDatabaseLike,
-  ftsQuery: string,
-  cleanQuery: string,
-  limit: number,
-  offset: number,
-  options: SessionSearchOptions,
-  hitsPerSession: number,
-): SessionSearchHit[] {
-  const { clauses, params: sessionParams } = buildSessionFilterClauses(options);
-  const sessionWhere = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const roleSql = buildRolePredicateSql(options.role, 'e');
-
-  if (roleSql) {
-    const sql = `
-      WITH entry_hits AS (
-        SELECT
-          e.session_id,
-          e.entry_id,
-          e.kind,
-          e.payload_json,
-          ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.seq DESC, e.row_id DESC) AS rn,
-          COUNT(*) OVER (PARTITION BY e.session_id) AS match_count
-        FROM session_fts f
-        JOIN session_entries e ON f.rowid > 0 AND e.row_id = f.rowid
-        WHERE session_fts MATCH ?
-          AND ${roleSql}
-      ),
-      paged AS (
-        SELECT
-          s.session_id,
-          s.title,
-          s.updated_at,
-          s.pinned,
-          eh.match_count
-        FROM (SELECT DISTINCT session_id, match_count FROM entry_hits) eh
-        JOIN sessions s ON s.session_id = eh.session_id
-        ${sessionWhere}
-        ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
-        LIMIT ? OFFSET ?
-      )
-      SELECT
-        p.session_id,
-        p.title,
-        p.updated_at,
-        p.match_count,
-        eh.entry_id,
-        eh.kind,
-        eh.payload_json
-      FROM paged p
-      JOIN entry_hits eh ON eh.session_id = p.session_id AND eh.rn <= ?
-      ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC, eh.rn ASC
-    `;
-    const rows = db.prepare(sql).all(ftsQuery, ...sessionParams, limit, offset, hitsPerSession);
-    return groupMultiHitRows(rows, cleanQuery, true);
-  }
-
-  const sql = `
-    WITH fts_rows AS (
-      SELECT f.session_id, f.rowid AS fts_rowid
-      FROM session_fts f
-      WHERE session_fts MATCH ?
-    ),
-    session_counts AS (
-      SELECT
-        fr.session_id,
-        MAX(1, SUM(CASE WHEN fr.fts_rowid > 0 THEN 1 ELSE 0 END)) AS match_count
-      FROM fts_rows fr
-      GROUP BY fr.session_id
-    ),
-    paged AS (
-      SELECT
-        s.session_id,
-        s.title,
-        s.updated_at,
-        s.pinned,
-        sc.match_count
-      FROM session_counts sc
-      JOIN sessions s ON s.session_id = sc.session_id
-      ${sessionWhere}
-      ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
-      LIMIT ? OFFSET ?
-    ),
-    ranked_entries AS (
-      SELECT
-        e.session_id,
-        e.entry_id,
-        e.kind,
-        e.payload_json,
-        ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.seq DESC, e.row_id DESC) AS rn
-      FROM paged p
-      JOIN fts_rows fr ON fr.session_id = p.session_id AND fr.fts_rowid > 0
-      JOIN session_entries e ON e.row_id = fr.fts_rowid
-    )
-    SELECT
-      p.session_id,
-      p.title,
-      p.updated_at,
-      p.match_count,
-      re.entry_id,
-      re.kind,
-      re.payload_json
-    FROM paged p
-    LEFT JOIN ranked_entries re ON re.session_id = p.session_id AND re.rn <= ?
-    ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC, coalesce(re.rn, 0) ASC
-  `;
-  const rows = db.prepare(sql).all(ftsQuery, ...sessionParams, limit, offset, hitsPerSession);
-  return groupMultiHitRows(rows, cleanQuery, true);
-}
-
-function runFilteredLikeOrFtsLikeSearch(
-  db: SqliteDatabaseLike,
-  mode: 'fts-like' | 'like',
-  ftsQuery: string,
-  likePattern: string,
-  cleanQuery: string,
-  lowerFn: 'unicode_lower' | 'lower',
-  limit: number,
-  offset: number,
-  options: SessionSearchOptions,
-  hitsPerSession: number,
-): SessionSearchHit[] {
-  const { clauses, params: sessionParams } = buildSessionFilterClauses(options);
-  const roleSql = buildRolePredicateSql(options.role, 'e');
-  const entrySourceSql = mode === 'fts-like'
-    ? `FROM session_fts f JOIN session_entries e ON f.rowid > 0 AND e.row_id = f.rowid WHERE session_fts MATCH ? AND ${lowerFn}(coalesce(${SAFE_ENTRY_CONTENT_SQL}, '')) LIKE ? ESCAPE '\\'`
-    : `FROM session_entries e WHERE ${lowerFn}(coalesce(${SAFE_ENTRY_CONTENT_SQL}, '')) LIKE ? ESCAPE '\\'`;
-  const entryParams = mode === 'fts-like' ? [ftsQuery, likePattern] : [likePattern];
-  const entryRoleClause = roleSql ? ` AND ${roleSql}` : '';
-
-  if (roleSql) {
-    const sessionWhere = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const sql = `
-      WITH entry_hits AS (
-        SELECT
-          e.session_id,
-          e.entry_id,
-          e.kind,
-          ${SAFE_ENTRY_CONTENT_SQL} AS matched_content,
-          ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.seq DESC, e.row_id DESC) AS rn,
-          COUNT(*) OVER (PARTITION BY e.session_id) AS match_count
-        ${entrySourceSql}${entryRoleClause}
-      ),
-      paged AS (
-        SELECT
-          s.session_id,
-          s.title,
-          s.updated_at,
-          s.last_preview,
-          s.pinned,
-          eh.match_count
-        FROM (SELECT DISTINCT session_id, match_count FROM entry_hits) eh
-        JOIN sessions s ON s.session_id = eh.session_id
-        ${sessionWhere}
-        ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
-        LIMIT ? OFFSET ?
-      )
-      SELECT
-        p.session_id,
-        p.title,
-        p.updated_at,
-        p.last_preview,
-        p.match_count,
-        eh.entry_id,
-        eh.kind,
-        eh.matched_content
-      FROM paged p
-      JOIN entry_hits eh ON eh.session_id = p.session_id AND eh.rn <= ?
-      ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC, eh.rn ASC
-    `;
-    const rows = db.prepare(sql).all(...entryParams, ...sessionParams, limit, offset, hitsPerSession);
-    return groupMultiHitRows(rows, cleanQuery, false);
-  }
-
-  const allWhereClauses = [
-    `(${lowerFn}(s.title) LIKE ? ESCAPE '\\' OR ${lowerFn}(s.last_preview) LIKE ? ESCAPE '\\' OR ec.session_id IS NOT NULL)`,
-    ...clauses,
-  ];
-  const sql = `
-    WITH entry_hits AS (
-      SELECT
-        e.session_id,
-        e.entry_id,
-        e.kind,
-        ${SAFE_ENTRY_CONTENT_SQL} AS matched_content,
-        ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.seq DESC, e.row_id DESC) AS rn,
-        COUNT(*) OVER (PARTITION BY e.session_id) AS match_count
-      ${entrySourceSql}
-    ),
-    entry_counts AS (
-      SELECT DISTINCT session_id, match_count FROM entry_hits
-    ),
-    paged AS (
-      SELECT
-        s.session_id,
-        s.title,
-        s.updated_at,
-        s.last_preview,
-        s.pinned,
-        coalesce(ec.match_count, 1) AS match_count
-      FROM sessions s
-      LEFT JOIN entry_counts ec ON ec.session_id = s.session_id
-      WHERE ${allWhereClauses.join(' AND ')}
-      ORDER BY s.pinned DESC, s.updated_at DESC, s.session_id ASC
-      LIMIT ? OFFSET ?
-    )
-    SELECT
-      p.session_id,
-      p.title,
-      p.updated_at,
-      p.last_preview,
-      p.match_count,
-      eh.entry_id,
-      eh.kind,
-      eh.matched_content
-    FROM paged p
-    LEFT JOIN entry_hits eh ON eh.session_id = p.session_id AND eh.rn <= ?
-    ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC, coalesce(eh.rn, 0) ASC
-  `;
-  const rows = db
-    .prepare(sql)
-    .all(...entryParams, likePattern, likePattern, ...sessionParams, limit, offset, hitsPerSession);
-  return groupMultiHitRows(rows, cleanQuery, false);
-}
-
-export interface SqliteSessionSearchDeps {
-  db: SqliteDatabaseLike;
-  ftsEnabled: boolean;
-  lowerFn: 'unicode_lower' | 'lower';
-  stSearchFts?: SqliteStatementLike;
-  stSearchFtsLike?: SqliteStatementLike;
-  stSearchLike: SqliteStatementLike;
-}
-
-export function executeSqliteSessionSearch(
-  deps: SqliteSessionSearchDeps,
-  cleanQuery: string,
-  capped: number,
-  safeOffset: number,
-  options?: SessionSearchOptions,
-): SessionSearchHit[] {
-  const plan = buildSessionSearchPlan(cleanQuery, deps.ftsEnabled);
-  const hitsPerSession = normalizeHitsPerSession(options?.hitsPerSession);
-  const useFilteredPath = hasActiveSearchFilters(options) || hitsPerSession > 1;
-
-  if (!useFilteredPath) {
-    if (plan.mode === 'fts' && deps.stSearchFts) {
-      try {
-        return deps.stSearchFts.all(plan.ftsQuery, capped, safeOffset).map((r) => rowToFtsSearchHit(r, cleanQuery));
-      } catch { /* fallback to LIKE */ }
-    } else if (plan.mode === 'fts-like' && deps.stSearchFtsLike) {
-      try {
-        const rows = deps.stSearchFtsLike.all(
-          plan.ftsQuery,
-          plan.likePattern,
-          plan.likePattern,
-          plan.likePattern,
-          capped,
-          safeOffset,
-        );
-        return rows.map((r) => rowToLikeSearchHit(r, cleanQuery));
-      } catch { /* fallback to LIKE */ }
-    }
-    return deps.stSearchLike
-      .all(plan.likePattern, plan.likePattern, plan.likePattern, capped, safeOffset)
-      .map((r) => rowToLikeSearchHit(r, cleanQuery));
-  }
-
-  const opts = options ?? {};
-  if (plan.mode === 'fts') {
-    try {
-      return runFilteredFtsSearch(deps.db, plan.ftsQuery, cleanQuery, capped, safeOffset, opts, hitsPerSession);
-    } catch { /* fallback to LIKE */ }
-  } else if (plan.mode === 'fts-like') {
-    try {
-      return runFilteredLikeOrFtsLikeSearch(
-        deps.db, 'fts-like', plan.ftsQuery, plan.likePattern, cleanQuery, deps.lowerFn, capped, safeOffset, opts, hitsPerSession,
-      );
-    } catch { /* fallback to LIKE */ }
-  }
-
-  return runFilteredLikeOrFtsLikeSearch(
-    deps.db, 'like', '', plan.likePattern, cleanQuery, deps.lowerFn, capped, safeOffset, opts, hitsPerSession,
-  );
 }
