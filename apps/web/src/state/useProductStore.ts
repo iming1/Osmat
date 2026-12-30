@@ -213,7 +213,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     commandHistoryRing, execTerminalCommand, cancelTerminalCommand, clearTerminalHistory, sendTerminalToChat,
     androidStatus, setAndroidStatus, applyShizukuSnapshot, refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction,
   } = useProductStoreAux({
-    connectionMode, bootstrapSeq, selectedWorkspacePath, setSelectedWorkspacePathState, workspaceExplicitlyClearedRef,
+    connectionMode, bootstrapSeq, hostPlatform: hostCapabilities.platform, selectedWorkspacePath, setSelectedWorkspacePathState, workspaceExplicitlyClearedRef,
     setSessions, sessionsRef, hydrateBranch: loadHistory, activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef, setCompiledPrompt: setCompiledPromptProxy, refreshCompiledPromptRef, setHostCapabilities, addQuote, pushToast,
   });
   const agents = rawAgents.length > 0 ? rawAgents : DEFAULT_BUILTIN_AGENTS;
