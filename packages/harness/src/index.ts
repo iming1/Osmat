@@ -236,6 +236,18 @@ export {
   substituteSlashCommandTemplate,
 } from './prompt-variables.js';
 
+export {
+  computeActiveBranchContextSummary,
+  estimateSessionEntryTokens,
+  resolveActiveBranchContextBuckets,
+  resolveContextBucketsFromSummary,
+} from './session-context-summary.js';
+export type {
+  ActiveBranchContextSummaryOptions,
+  ContextPromptBaseline,
+  ResolvedContextBuckets,
+} from './session-context-summary.js';
+
 export { extractShellIgnoreTargets } from './shell-ignore-guard.js';
 export type {
   ShellIgnoreExtractionResult,
