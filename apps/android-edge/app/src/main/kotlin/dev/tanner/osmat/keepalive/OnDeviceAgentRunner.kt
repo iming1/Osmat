@@ -68,8 +68,8 @@ class OnDeviceAgentRunner(
         val maxTurns: Int = DEFAULT_MAX_TURNS,
         val images: List<PhoneDirectWireClient.WireImageAttachment> = emptyList(),
         val documents: List<WireDocumentAttachment> = emptyList(),
-        val harnessMode: String = "auto",
-        val permissionPolicy: String = "auto",
+        val harnessMode: String? = null,
+        val permissionPolicy: String? = null,
         val effort: String? = null,
         val generationParams: WireGenerationParams? = null,
         val hasExplicitGenerationParams: Boolean = false,
@@ -141,8 +141,9 @@ class OnDeviceAgentRunner(
         val resolvedApiKey = params.apiKey?.trim()?.takeIf {
             it.isNotEmpty() && !LoopbackHttpSupport.isMaskedSecretPlaceholder(it)
         } ?: if (canReuseStoredKey) storedCfg.apiKey else ""
+        val preRunSession = configStore.getSession(params.sessionId)
         val resolvedModel = params.modelId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: configStore.getSession(params.sessionId)?.modelId?.takeIf { it.isNotBlank() }
+            ?: preRunSession?.modelId?.takeIf { it.isNotBlank() }
             ?: storedCfg.defaultModel
         val resolvedProtocol = PhoneDirectWireClient.WireProtocol.resolveEffectiveProtocol(
             params.wireProtocol?.takeIf { it.isNotBlank() } ?: if (canReuseStoredKey) storedCfg.wireProtocol else null,
@@ -150,7 +151,9 @@ class OnDeviceAgentRunner(
             resolvedModel,
         )
         val boundedTurns = params.maxTurns.coerceIn(1, MAX_ALLOWED_TURNS)
-        val resolvedMode = OnDeviceToolCatalog.resolveHarnessMode(params.harnessMode)
+        val resolvedMode = OnDeviceToolCatalog.resolveHarnessMode(params.harnessMode, preRunSession?.harnessMode)
+        val resolvedPermissionPolicy = OnDeviceToolCatalog.resolvePermissionPolicy(params.permissionPolicy, resolvedMode)
+        val resolvedEffort = OnDeviceToolCatalog.resolveEffort(params.effort, preRunSession?.effort)
 
         val emit: (String, JsonObject) -> Unit = { event, payloadObj ->
             val serialized = payloadObj.toString()
@@ -229,6 +232,7 @@ class OnDeviceAgentRunner(
                     allowedTools = grantedAllowedToolsInRun.takeIf { it.isNotEmpty() }?.toList(),
                     generationParams = effectiveGenerationParams,
                     updateGenerationParams = params.persistModel && params.hasExplicitGenerationParams,
+                    harnessMode = resolvedMode,
                 )
             }
             if (result.isSuccess) {
@@ -250,7 +254,7 @@ class OnDeviceAgentRunner(
             return err
         }
 
-        fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, params.permissionPolicy)
+        fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, resolvedPermissionPolicy)
         var systemPrompt = buildPrompt()
         var checkpointNumber = 0
         fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false, overflowRecovery: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
@@ -332,6 +336,7 @@ class OnDeviceAgentRunner(
             dovetClient = dovetClient,
             crossDeviceBridge = crossDeviceBridge,
             enabledMagpieMcpServersOverride = enabledMcpServers,
+            permissionPolicy = params.permissionPolicy,
         )
         val contextTools = OnDeviceToolCatalog.buildContextTools(
             registeredTools = registeredTools,
@@ -339,12 +344,13 @@ class OnDeviceAgentRunner(
             keepRecentTurns = params.keepRecentTurns,
             sessionMessages = existingSession?.messages.orEmpty(),
             activeAccount = activeAgentHubAccount(),
+            permissionPolicy = params.permissionPolicy,
         )
         fun estimateTokens() = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, conversation, resolvedProtocol) +
             contextTools.active.sumOf { it.description.length + it.inputSchema.toString().length } / 4
         var lastCheckSize = 0
         val contextWindow = OnDeviceAgentHelpers.estimateContextWindow(resolvedModel)
-        val thinkingBudget = OnDeviceAgentHelpers.resolveThinkingBudget(params.effort, resolvedProtocol, resolvedModel)
+        val thinkingBudget = OnDeviceAgentHelpers.resolveThinkingBudget(resolvedEffort, resolvedProtocol, resolvedModel)
 
         val fullAssistantReply = StringBuilder()
         var lastTurnText = ""
@@ -417,7 +423,7 @@ class OnDeviceAgentRunner(
                         protocol = resolvedProtocol, sessionId = params.sessionId, extraHeaders = mpExtraHeaders,
                         maxOutputTokens = effectiveGenerationParams?.maxOutputTokens, modelMaxOutputTokens = params.modelMaxOutputTokens,
                         temperature = effectiveGenerationParams?.temperature, topP = effectiveGenerationParams?.topP,
-                        reasoningEffort = params.effort, thinkingBudgetTokens = thinkingBudget,
+                        reasoningEffort = resolvedEffort, thinkingBudgetTokens = thinkingBudget,
                         supportsImageInput = params.supportsImageInput, supportsPdfInput = params.supportsPdfInput,
                         isCancelled = isWireCancelled, onAbortableConnection = runControl?.onAbortableConnection,
                     ),
@@ -485,7 +491,7 @@ class OnDeviceAgentRunner(
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(
                     role = "assistant", content = turnOutcome.text, timestampMs = System.currentTimeMillis(),
                     entryId = assistantEntryId, modelId = resolvedModel, thinking = turnOutcome.thinking,
-                    thinkingBlocks = turnOutcome.thinkingBlocks.map { SecureConfigStore.StoredThinkingBlock(it.thinking, it.signature, it.redactedData) },
+                    thinkingBlocks = turnOutcome.thinkingBlocks.map(OnDeviceAgentHelpers::toStoredThinkingBlock),
                     reasoningContent = turnOutcome.reasoningContent,
                     toolCalls = normalizedCalls.map {
                         val persistedArgs = if (isMemoryManageToolName(it.name)) {
@@ -562,7 +568,7 @@ class OnDeviceAgentRunner(
                                 configStore.getSession(params.sessionId)?.messages.orEmpty() + pendingPersist
                             }
                         else -> runGuardedToolCall(
-                            params, runControl, sessionAllowedTools, grantedAllowedToolsInRun, sessionEpoch, turn, call,
+                            params, resolvedPermissionPolicy, runControl, sessionAllowedTools, grantedAllowedToolsInRun, sessionEpoch, turn, call,
                             onTodoUpdated = { todos ->
                                 currentTodos = todos
                                 emit("todo_update", buildJsonObject { put("type", "todo_update"); put("runId", params.runId); put("sessionId", params.sessionId); put("todos", todos) })
@@ -694,8 +700,9 @@ class OnDeviceAgentRunner(
             })
             AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, usage = usageObj)
         } catch (e: CancellationException) {
-            flushPersistedMessages(abortOnFenced = false)
             val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
+            OnDeviceToolPersistenceSupport.appendAbortedToolResults(pendingPersist, msg)
+            flushPersistedMessages(abortOnFenced = false)
             emitLoopRunError(completedTurns, "RUN_ABORTED", msg, aborted = true)
             throw e
         } finally {
@@ -705,6 +712,7 @@ class OnDeviceAgentRunner(
 
     private suspend fun runGuardedToolCall(
         params: AgentRunParams,
+        resolvedPermissionPolicy: String,
         runControl: AgentRunControl?,
         sessionAllowedTools: MutableSet<String>,
         grantedAllowedToolsInRun: MutableSet<String>,
@@ -715,8 +723,11 @@ class OnDeviceAgentRunner(
         onShellDelta: (String, String) -> Unit,
         checkCancelled: suspend () -> Unit,
     ): Triple<String, Boolean, String> {
+        if (OnDeviceToolCatalog.isPlanMode(params.permissionPolicy) && !OnDeviceToolCatalog.isPlanModeReadonlyToolCall(call.name, call.arguments)) {
+            return OnDeviceToolCatalog.buildPlanModeBlockedResult(call.name)
+        }
         val approvalReq = if (params.enableApprovals && runControl?.awaitApproval != null) {
-            OnDeviceAgentHelpers.evaluateToolApproval(call.name, call.arguments, params.permissionPolicy, sessionAllowedTools)
+            OnDeviceAgentHelpers.evaluateToolApproval(call.name, call.arguments, resolvedPermissionPolicy, sessionAllowedTools)
         } else null
         if (approvalReq != null) {
             val dec = runControl!!.awaitApproval!!.invoke(turn, call.id, call.name, call.arguments, approvalReq.code, approvalReq.reason, approvalReq.risk)
@@ -761,21 +772,9 @@ class OnDeviceAgentRunner(
         resolvedBaseUrl: String,
         targetHeaders: MutableMap<String, String>,
         sessionId: String? = null,
-    ): List<String> {
-        val mpCfg = configStore.getMagpiePluginConfig()
-        val client = magpieClient ?: return emptyList()
-        if (!mpCfg.enabled) return emptyList()
-        val effMp = client.resolveEffectiveConnection()
-        if (effMp.baseUrl.isNotBlank() && HttpOriginGuard.isSameOrigin(resolvedBaseUrl, effMp.baseUrl)) {
-            if (!sessionId.isNullOrBlank()) targetHeaders["X-Magpie-Session"] = sessionId.trim()
-            if (effMp.pinnedAccount.isNotBlank()) targetHeaders["X-Magpie-Account"] = effMp.pinnedAccount
-            if (resolvedBaseUrl.startsWith("https://", ignoreCase = true) && effMp.cfClientId.isNotBlank() && effMp.cfClientSecret.isNotBlank()) {
-                targetHeaders["CF-Access-Client-Id"] = effMp.cfClientId
-                targetHeaders["CF-Access-Client-Secret"] = effMp.cfClientSecret
-            }
-        }
-        return mpCfg.enabledMcpServers
-    }
+    ): List<String> = OnDeviceAgentEventSupport.resolveMagpieHeadersAndMcp(
+        configStore, magpieClient, resolvedBaseUrl, targetHeaders, sessionId,
+    )
 
     companion object {
         private const val LOG_TAG = "OsmatAgentRunner"

@@ -119,6 +119,7 @@ open class PhoneDirectWireClient(
         val thinking: String = "",
         val signature: String = "",
         val redactedData: String = "",
+        val thoughtSignature: String = "",
         val reasoningDetail: JsonObject? = null,
         val reasoningDetailOrigin: String = "",
     )
@@ -452,11 +453,7 @@ open class PhoneDirectWireClient(
                 WireProtocol.MESSAGES -> when (evType) {
                     "message_start" -> {
                         st.sawAnthropicStart = true
-                        val u = payload["message"].objOrNull()?.get("usage").objOrNull()
-                        u?.get("input_tokens").intOrNull()?.let { st.inTokens = it }
-                        u?.get("output_tokens").intOrNull()?.let { st.outTokens = it }
-                        u?.get("cache_read_input_tokens").intOrNull()?.let { st.cacheReadTokens = it }
-                        u?.get("cache_creation_input_tokens").intOrNull()?.let { st.cacheWriteTokens = it }
+                        PhoneWireSseProcessors.recordAnthropicUsage(st, payload["message"].objOrNull()?.get("usage").objOrNull())
                     }
                     "content_block_start" -> {
                         val blockIdx = payload["index"].intOrNull() ?: 0
@@ -537,11 +534,7 @@ open class PhoneDirectWireClient(
                                 }
                             }
                         }
-                        val u = payload["usage"].objOrNull()
-                        u?.get("input_tokens").intOrNull()?.let { st.inTokens = it }
-                        u?.get("output_tokens").intOrNull()?.let { st.outTokens = it }
-                        u?.get("cache_read_input_tokens").intOrNull()?.let { st.cacheReadTokens = it }
-                        u?.get("cache_creation_input_tokens").intOrNull()?.let { st.cacheWriteTokens = it }
+                        PhoneWireSseProcessors.recordAnthropicUsage(st, payload["usage"].objOrNull(), preservePositive = true)
                     }
                     "message_stop" -> st.sawAnthropicTerminal = true
                     "error" -> st.streamError = payload["error"].objOrNull()?.get("message").strOrNull()
@@ -622,6 +615,12 @@ open class PhoneDirectWireClient(
             }
         }
 
+        fun handleDoneSentinel() {
+            if (protocol == WireProtocol.CHAT_COMPLETIONS) st.sawAnyFrame = true
+            if (protocol == WireProtocol.RESPONSES && !st.sawResponsesStart) st.sawResponsesTerminal = true
+            st.sawChatFinishOrDone = true
+        }
+
         fun dispatchFrame() {
             if (dataLines.isEmpty()) {
                 currentEvent = null
@@ -635,8 +634,7 @@ open class PhoneDirectWireClient(
             val rawData = (if (snapshot.size == 1) snapshot[0] else snapshot.joinToString("\n")).trim()
             if (rawData.isEmpty()) return
             if (rawData == "[DONE]") {
-                if (protocol == WireProtocol.CHAT_COMPLETIONS) st.sawAnyFrame = true
-                st.sawChatFinishOrDone = true
+                handleDoneSentinel()
                 return
             }
             val joined = json.parseObjectOrNull(rawData)
@@ -649,8 +647,7 @@ open class PhoneDirectWireClient(
                     val item = entry.trim()
                     if (item.isEmpty()) continue
                     if (item == "[DONE]") {
-                        if (protocol == WireProtocol.CHAT_COMPLETIONS) st.sawAnyFrame = true
-                        st.sawChatFinishOrDone = true
+                        handleDoneSentinel()
                         continue
                     }
                     json.parseObjectOrNull(item)?.let {
@@ -741,7 +738,7 @@ open class PhoneDirectWireClient(
                 }
                 WireProtocol.RESPONSES -> when {
                     !st.sawAnyFrame -> "Unexpected EOF: OpenAI Responses SSE stream closed with no events"
-                    remainingResponses.isNotEmpty() || (st.sawResponsesStart && !st.sawResponsesTerminal) ->
+                    remainingResponses.isNotEmpty() || !st.sawResponsesTerminal ->
                         "Unexpected EOF: OpenAI Responses SSE stream closed before terminal event"
                     else -> null
                 }
@@ -763,7 +760,6 @@ open class PhoneDirectWireClient(
             st.toolAccumulators.entries
                 .sortedWith(compareBy<Map.Entry<String, PhoneWireSseProcessors.ToolAccumulator>> { it.key.toIntOrNull() ?: Int.MAX_VALUE }.thenBy { it.key })
                 .forEach { (_, acc) -> finalizeCall(acc.id, acc.name, acc.args.toString(), acc.fallbackObj) }
-            remainingResponses.forEach { finalizeCall(it.id, it.name, it.doneArgs.ifEmpty { it.args.toString().ifEmpty { it.initialArgs } }, it.fallbackObj) }
         }
 
         val totalInput = when {

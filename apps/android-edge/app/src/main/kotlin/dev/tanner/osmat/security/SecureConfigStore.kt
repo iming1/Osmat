@@ -165,7 +165,14 @@ class SecureConfigStore private constructor(
     )
 
     @Serializable
-    data class StoredThinkingBlock(val thinking: String = "", val signature: String = "", val redactedData: String = "")
+    data class StoredThinkingBlock(
+        val thinking: String = "",
+        val signature: String = "",
+        val redactedData: String = "",
+        val thoughtSignature: String = "",
+        val reasoningDetail: JsonObject? = null,
+        val reasoningDetailOrigin: String = "",
+    )
 
     @Serializable
     data class StoredTodoItem(val id: String, val title: String, val status: String = "pending")
@@ -211,6 +218,7 @@ class SecureConfigStore private constructor(
         val messages: List<StoredSessionMessage> = emptyList(),
         val pinned: Boolean = false,
         val archived: Boolean = false,
+        val groupId: String = "",
         val harnessMode: String = "auto",
         val executionPlane: String = "phone-direct-api",
         val strengthProfile: String = "",
@@ -529,6 +537,7 @@ class SecureConfigStore private constructor(
         allowedTools: List<String>? = null,
         generationParams: WireGenerationParams? = null,
         updateGenerationParams: Boolean = false,
+        harnessMode: String? = null,
     ): SessionAppendResult = synchronized(sessionIoLock) {
         if (expectedEpoch != null && !sessionEpochs.matches(sessionId, expectedEpoch)) {
             return@synchronized SessionAppendResult.Fenced(expectedEpoch, sessionEpochs.current(sessionId))
@@ -536,7 +545,7 @@ class SecureConfigStore private constructor(
         val previous = ensureSessionsLoaded()
         val (updated, all) = SessionStoreSupport.appendStructuredMessagesToList(
             previous, sessionId, modelId, newMessages, todos, titleHint, activeAccount, allowedTools,
-            generationParams, updateGenerationParams,
+            generationParams, updateGenerationParams, harnessMode,
         )
         commitSessionUpdate(updated, previous, all)
         SessionAppendResult.Appended(updated)
@@ -566,6 +575,7 @@ class SecureConfigStore private constructor(
         title: String? = null,
         pinned: Boolean? = null,
         archived: Boolean? = null,
+        groupId: String? = null,
         modelId: String? = null,
         harnessMode: String? = null,
         executionPlane: String? = null,
@@ -579,7 +589,7 @@ class SecureConfigStore private constructor(
         val previous = ensureSessionsLoaded()
         val (updated, all) = SessionStoreSupport.patchMetadataInList(
             previous, sessionId,
-            title = title, pinned = pinned, archived = archived, modelId = modelId,
+            title = title, pinned = pinned, archived = archived, groupId = groupId, modelId = modelId,
             harnessMode = harnessMode, executionPlane = executionPlane,
             strengthProfile = strengthProfile, todos = todos, effort = effort,
             allowedTools = allowedTools, generationParams = generationParams,
