@@ -16,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -214,19 +213,18 @@ class AndroidRunRegistry(
 
             publishEvent(
                 "approval_needed",
-                buildJsonObject {
-                    put("type", "approval_needed")
-                    put("runId", entry.runId)
-                    put("sessionId", entry.sessionId)
-                    put("turn", turn)
-                    put("approvalId", approvalId)
-                    put("toolCallId", toolCallId)
-                    put("toolName", toolName)
-                    put("input", input)
-                    put("code", code)
-                    put("reason", reason)
-                    put("risk", risk)
-                }.toString(),
+                AndroidRunRegistryPayloads.buildApprovalNeededJson(
+                    runId = entry.runId,
+                    sessionId = entry.sessionId,
+                    turn = turn,
+                    approvalId = approvalId,
+                    toolCallId = toolCallId,
+                    toolName = toolName,
+                    input = input,
+                    code = code,
+                    reason = reason,
+                    risk = risk,
+                ),
             )
             val shouldNotify = synchronized(lock) {
                 !entry.cancelled.get() && !entry.finished && entry.pendingApproval === pending && !deferred.isCompleted
@@ -276,17 +274,18 @@ class AndroidRunRegistry(
                 throw CancellationException("Run aborted while waiting for approval.")
             }
 
-            val resolvedEventJson = buildJsonObject {
-                put("type", "approval_resolved")
-                put("runId", entry.runId)
-                put("sessionId", entry.sessionId)
-                put("turn", turn)
-                put("approvalId", approvalId)
-                put("toolCallId", toolCallId)
-                put("toolName", toolName)
-                put("approved", decision.approved)
-            }.toString()
-            publishEvent("approval_resolved", resolvedEventJson)
+            publishEvent(
+                "approval_resolved",
+                AndroidRunRegistryPayloads.buildApprovalResolvedJson(
+                    runId = entry.runId,
+                    sessionId = entry.sessionId,
+                    turn = turn,
+                    approvalId = approvalId,
+                    toolCallId = toolCallId,
+                    toolName = toolName,
+                    approved = decision.approved,
+                ),
+            )
             return decision
         }
     }
@@ -435,18 +434,7 @@ class AndroidRunRegistry(
             return buildJsonArray {
                 for (entry in activeRuns.values) {
                     if (cleanSid != null && entry.sessionId != cleanSid) continue
-                    val pending = entry.pendingApproval
-                    add(
-                        buildJsonObject {
-                            put("runId", entry.runId)
-                            put("sessionId", entry.sessionId)
-                            put("status", entry.status)
-                            put("startedAt", entry.startedAtIso)
-                            put("finished", entry.finished)
-                            put("lastSeq", entry.lastSeq)
-                            if (pending != null) put("pendingApproval", pending.toPublicJson()) else put("pendingApproval", JsonNull)
-                        },
-                    )
+                    add(AndroidRunRegistryPayloads.buildActiveRunJson(entry))
                 }
             }
         }
@@ -470,6 +458,16 @@ class AndroidRunRegistry(
         val target = synchronized(lock) { findActiveEntryLocked(runIdOrSessionId) } ?: return false to null
         cancelEntryExecution(target, "Run aborted by user.")
         return true to target.sessionId
+    }
+
+    fun abortAllActiveRuns(reason: String = "Emergency stop activated."): List<String> {
+        val snapshot = synchronized(lock) { activeRuns.values.toList() }
+        val abortedIds = ArrayList<String>(snapshot.size)
+        for (entry in snapshot) {
+            cancelEntryExecution(entry, reason)
+            abortedIds.add(entry.runId)
+        }
+        return abortedIds
     }
 
     fun abortSessionRun(sessionId: String): Boolean {
@@ -610,17 +608,7 @@ class AndroidRunRegistry(
         publishEventInternal(
             entry,
             "run_error",
-            buildJsonObject {
-                put("type", "run_error")
-                put("ok", false)
-                put("runId", entry.runId)
-                put("sessionId", entry.sessionId)
-                put("turn", 0)
-                put("code", code)
-                if (aborted) put("aborted", true)
-                put("message", msg)
-                put("error", msg)
-            }.toString(),
+            AndroidRunRegistryPayloads.buildTerminalRunErrorJson(entry.runId, entry.sessionId, code, msg, aborted),
         )
     }
 
