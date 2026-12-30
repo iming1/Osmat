@@ -468,7 +468,13 @@ export class ProductStoreAsyncWriter {
     this.clearDebounceTimer();
     this.clearRetryTimer();
     while (this.drainPromise !== null || this.hasPending()) {
-      await this.startDrain();
+      const ownsDrain = this.drainPromise === null;
+      try {
+        await this.startDrain();
+      } catch (err) {
+        if (ownsDrain) this.handleDrainFailure(err);
+        throw err;
+      }
     }
   }
 
