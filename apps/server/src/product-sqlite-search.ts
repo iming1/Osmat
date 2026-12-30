@@ -20,14 +20,17 @@ export interface SessionSearchPlan {
   likePattern: string;
 }
 
-export const SQL_SEARCH_SESSIONS_FTS = `
+const SAFE_ENTRY_CONTENT_SQL = `CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json, '$.content') END`;
+
+function searchFtsSql(phraseFilter: string): string {
+  return `
   WITH matched AS (
     SELECT
       fm.session_id,
       MAX(f.rowid) AS best_rowid
     FROM session_fts f
     JOIN session_fts_map fm ON fm.fts_rowid = f.rowid
-    WHERE session_fts MATCH ?
+    WHERE session_fts MATCH ?${phraseFilter}
     GROUP BY fm.session_id
   ),
   paged AS (
@@ -52,8 +55,17 @@ export const SQL_SEARCH_SESSIONS_FTS = `
   LEFT JOIN session_entries e ON p.best_rowid > 0 AND e.row_id = p.best_rowid
   ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC
 `;
+}
 
-const SAFE_ENTRY_CONTENT_SQL = `CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json, '$.content') END`;
+export const SQL_SEARCH_SESSIONS_FTS = searchFtsSql('');
+export const SQL_SEARCH_SESSIONS_FTS_PHRASES = searchFtsSql(`
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(?) AS phrase
+        WHERE instr(CASE WHEN f.rowid > 0
+          THEN (SELECT ${SAFE_ENTRY_CONTENT_SQL} FROM session_entries e WHERE e.row_id = f.rowid)
+          ELSE (SELECT s.title FROM sessions s WHERE s.session_id = fm.session_id)
+        END, phrase.value) = 0
+      )`);
 
 export function buildSearchSessionsFtsLikeSql(
   lowerFn: 'unicode_lower' | 'lower' = 'unicode_lower',
@@ -132,6 +144,10 @@ export function buildSearchSessionsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 
 
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const CJK_RUN_RE = /[\u3400-\u9fff\uf900-\ufaff]+/g;
+
+export function getFtsPhrases(raw: string): string[] {
+  return (raw.match(CJK_RUN_RE) ?? []).filter(run => run.length > 2);
+}
 const FTS_QUERY_TOKEN_RE = /([\u3400-\u9fff\uf900-\ufaff]+)|((?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])+)/gu;
 const CONTIGUOUS_MIXED_CJK_RE =
   /[\u3400-\u9fff\uf900-\ufaff](?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])|(?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{M}])[\u3400-\u9fff\uf900-\ufaff]/u;

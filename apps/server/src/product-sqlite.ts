@@ -45,11 +45,13 @@ import {
   buildSearchSessionsLikeSql,
   buildSessionSearchPlan,
   createSessionFtsIndexWriter,
+  getFtsPhrases,
   hasJsonEscapedChars,
   requiresUnicodeLower,
   rowToFtsSearchHit,
   rowToLikeSearchHit,
   SQL_SEARCH_SESSIONS_FTS,
+  SQL_SEARCH_SESSIONS_FTS_PHRASES,
   type SessionFtsIndexWriter,
   type SessionSearchHit,
 } from './product-sqlite-search.js';
@@ -102,6 +104,7 @@ export class ProductSqliteEngine {
   private stUpdateSessionAllowedTools!: SqliteStatementLike;
   private ftsWriter: SessionFtsIndexWriter | null = null;
   private stSearchFts!: SqliteStatementLike;
+  private stSearchFtsPhrases!: SqliteStatementLike;
   private stSearchFtsLike!: SqliteStatementLike;
   private stSearchFtsLikeExact!: SqliteStatementLike;
   private stSearchFtsLikeUnicode!: SqliteStatementLike;
@@ -222,6 +225,7 @@ export class ProductSqliteEngine {
     if (this.ftsMode !== 'none') {
       this.ftsWriter = createSessionFtsIndexWriter(this.db);
       this.stSearchFts = this.db.prepare(SQL_SEARCH_SESSIONS_FTS);
+      this.stSearchFtsPhrases = this.db.prepare(SQL_SEARCH_SESSIONS_FTS_PHRASES);
       this.stSearchFtsLike = this.db.prepare(buildSearchSessionsFtsLikeSql('lower', { rawJsonPrefilter: true }));
       this.stSearchFtsLikeExact = this.db.prepare(buildSearchSessionsFtsLikeSql('lower', { rawJsonPrefilter: false }));
       this.stSearchFtsLikeUnicode = this.hasUnicodeLower
@@ -663,7 +667,11 @@ export class ProductSqliteEngine {
 
     if (plan.mode === 'fts') {
       try {
-        return this.stSearchFts.all(plan.ftsQuery, capped, safeOffset).map((r) => rowToFtsSearchHit(r, clean));
+        const phrases = getFtsPhrases(clean);
+        const rows = phrases.length
+          ? this.stSearchFtsPhrases.all(plan.ftsQuery, JSON.stringify(phrases), capped, safeOffset)
+          : this.stSearchFts.all(plan.ftsQuery, capped, safeOffset);
+        return rows.map(row => rowToFtsSearchHit(row, clean));
       } catch { /* fallback to LIKE */ }
     } else if (plan.mode === 'fts-like') {
       try {

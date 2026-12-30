@@ -94,7 +94,7 @@ describe('SQLite v14 contentless bigram FTS5 & fast LIKE filtering', () => {
     expect(hasJsonEscapedChars('a\\b')).toBe(true);
   });
 
-  it('migrates a real v13 legacy FTS5 database to v14 contentless FTS5 + session_fts_map transactionally', async () => {
+  it.each([13, 14])('migrates a v%i legacy FTS5 database to contentless FTS5 + session_fts_map transactionally', async (legacyVersion) => {
     const sqliteMod = tryLoadNodeSqlite();
     if (!sqliteMod) return;
     const dataDir = await mkdtemp(join(tmpdir(), 'osmat-v13-to-v14-'));
@@ -118,7 +118,7 @@ describe('SQLite v14 contentless bigram FTS5 & fast LIKE filtering', () => {
         DROP TABLE session_fts;
         DROP TABLE session_fts_map;
         CREATE VIRTUAL TABLE session_fts USING fts5(session_id UNINDEXED, entry_id UNINDEXED, body, tokenize='unicode61');
-        PRAGMA user_version = 13;
+        PRAGMA user_version = ${legacyVersion};
       `);
     } finally {
       raw.close();
@@ -265,6 +265,24 @@ describe('SQLite v14 contentless bigram FTS5 & fast LIKE filtering', () => {
       snippet: '孤立回退标题',
     });
     expect(orphanHits[0]!.entryId).toBeUndefined();
+  });
+
+  it('requires contiguous Chinese phrases before grouping and paging, preserving independent terms', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-fts-phrase-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const engine = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    cleanups.push(async () => { engine.close(); });
+    engine.scheduleCreateSession(makeSession('good', '笔记', '2026-12-28T00:00:01Z', [
+      { id: 'exact', content: '数据库检索 release 哈哈哈' },
+      { id: 'wrong', content: '据库与数据 release 哈哈' },
+    ]));
+    engine.scheduleCreateSession(makeSession('split', '据库与数据 release 哈哈', '2026-12-28T00:00:02Z'));
+    engine.scheduleCreateSession(makeSession('title', 'release 新版数据库检索', '2026-12-28T00:00:03Z'));
+    engine.flushSync();
+    expect(engine.searchSessions('数据库', 1, 1)).toMatchObject([{ sessionId: 'good', entryId: 'exact' }]);
+    expect(engine.searchSessions('release 数据库').map(hit => hit.sessionId)).toEqual(['title', 'good']);
+    expect(engine.searchSessions('哈哈哈')).toMatchObject([{ sessionId: 'good', entryId: 'exact' }]);
   });
 
   it('routes contiguous mixed-script queries through fts-like exact verification and rejects reversed or separated false positives', async () => {

@@ -329,16 +329,16 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
       `Incompatible Osmat SQLite schema version ${userVer} (supported <= ${PRODUCT_SQLITE_SCHEMA_VERSION}); upgrade Osmat before opening this database.`,
     );
   }
-  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION) {
+  if (userVer === PRODUCT_SQLITE_SCHEMA_VERSION &&
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_fts_map'").get()) {
     db.exec(BRANCH_INDEX_SQL);
     return probeFtsTableAvailable(db) ? 'unicode61' : 'none';
   }
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    const needsFtsSchemaUpgrade = userVer > 0 && userVer < 14;
-    const needsFtsRebuild = needsFtsSchemaUpgrade || (userVer > 0 && !probeFtsTableAvailable(db));
-    if (needsFtsSchemaUpgrade) {
+    const needsFtsRebuild = userVer > 0;
+    if (needsFtsRebuild) {
       db.exec('DROP TABLE IF EXISTS session_fts;');
     }
 
