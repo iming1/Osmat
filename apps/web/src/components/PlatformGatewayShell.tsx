@@ -30,7 +30,10 @@ import {
 } from '../lib/gatewayBootPreload';
 import { isBrowserOnline, OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 import { attachPreAppWebPushDeepLinkSync, syncRemoteDeepLinkTargetToWindow } from '../lib/remoteDeepLink';
-import { attachPlatformWebPushSubscriptionSync } from '../lib/platformPush';
+import {
+  attachPlatformWebPushSubscriptionSync,
+  teardownForeignPlatformWebPush,
+} from '../lib/platformPush';
 import {
   applyFetchedPlatformAccount,
   performPlatformSignOut,
@@ -684,6 +687,7 @@ export function PlatformGatewayShell({ children, onBootPreload }: { children: Re
           authGenRef.current += 1;
           clearPlatformTenantCaches();
           markGatewayAuthHint();
+          void teardownForeignPlatformWebPush(signedIn.user.user_id).catch(() => {});
           applyAccountScope(signedIn);
           const scope = onBootPreload ? resolvePlatformTenantScope(signedIn) : '';
           if (scope) void startGatewaySessionsPreload(scope);
