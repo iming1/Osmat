@@ -11,7 +11,7 @@ import {
   type SessionContextSummary,
   type SessionTreeEntry,
 } from '@osmat/protocol';
-import { estimateEntryPayloadTokens } from './pi-sovereign.js';
+import { estimateEntryPayloadTokens } from './entry-tokens.js';
 
 export interface ActiveBranchContextSummaryOptions {
   /** True when older active-branch entries precede `entries[0]` (tail-paged slice). */

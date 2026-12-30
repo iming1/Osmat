@@ -5,7 +5,8 @@
  * - Click opens a portaled stacked-bar breakdown chart with real session, prompt, memory & attachment token metrics.
  * Author: Tanner
  */
-import { estimateDocumentsTokens, resolveActiveBranchContextBuckets } from '@osmat/harness';
+import { estimateDocumentsTokens } from '@osmat/harness/entry-tokens';
+import { resolveActiveBranchContextBuckets } from '@osmat/harness/session-context-summary';
 import type { WireTokenUsage } from '@osmat/protocol';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
