@@ -537,7 +537,10 @@ describe('MultiModelTargetPicker pinned ordering, capability chips, and roving t
     const onChangeSelected = vi.fn();
     const onTogglePinModel = vi.fn();
     const cardRef = {
-      current: { getBoundingClientRect: () => ({ left: 20, top: 600, width: 500, right: 520, bottom: 680 }) },
+      current: {
+        getBoundingClientRect: () => ({ left: 20, top: 600, width: 500, right: 520, bottom: 680 }),
+        closest: () => null,
+      },
     } as unknown as React.RefObject<HTMLFormElement | null>;
 
     const renderPicker = () =>
@@ -598,7 +601,10 @@ describe('MultiModelTargetPicker pinned ordering, capability chips, and roving t
     const h = createHookHarness();
     harnesses.push(h);
     const cardRef = {
-      current: { getBoundingClientRect: () => ({ left: 20, top: 600, width: 500, right: 520, bottom: 680 }) },
+      current: {
+        getBoundingClientRect: () => ({ left: 20, top: 600, width: 500, right: 520, bottom: 680 }),
+        closest: () => null,
+      },
     } as unknown as React.RefObject<HTMLFormElement | null>;
 
     const renderWithModels = (models: ModelDescriptor[], open = false) =>
