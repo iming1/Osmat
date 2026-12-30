@@ -65,19 +65,47 @@ export interface ResolvePromptMentionsParams {
   maxTotalChars?: number;
 }
 
-function stripCodeBlocksAndSpans(input: string): string {
-  let fence = '';
-  return input.replace(/[^\r\n]+/g, (line) => {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = '';
-    } else if (marker && (marker[1]![0] === '~' || !marker[2]!.includes('`'))) {
-      fence = marker[1]!;
-    } else {
-      return line.replace(/`[^`]*`/g, (m) => ' '.repeat(m.length));
+function stripCodeSpans(text: string): string {
+  if (!text.includes('`')) return text;
+  const parts = text.split(/(`+)/);
+  const last = new Map<number, number>();
+  for (let index = 1; index < parts.length; index += 2) last.set(parts[index]!.length, index);
+  let width = 0;
+  return parts.map((part, index) => {
+    if (index % 2 === 1) {
+      if (width === part.length) {
+        width = 0;
+        return ' '.repeat(part.length);
+      }
+      if (!width && last.get(part.length)! > index) width = part.length;
     }
-    return ' '.repeat(line.length);
-  });
+    return width ? ' '.repeat(part.length) : part;
+  }).join('');
+}
+
+function stripCodeBlocksAndSpans(input: string): string {
+  let fence: { marker: string; depth: number } | undefined;
+  let depth = 0;
+  const prose = input.split(/\r\n?|\n/).map(line => {
+    const prefix = /^(?: {0,3}>[ \t]?)*/.exec(line)![0];
+    const nextDepth = prefix.split('>').length - 1;
+    const boundary = nextDepth !== depth;
+    depth = nextDepth;
+    const body = line.slice(prefix.length);
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(body);
+    if (fence && depth < fence.depth) fence = undefined;
+    if (fence) {
+      if (depth === fence.depth && marker?.[1]?.startsWith(fence.marker) && /^[ \t]*$/.test(marker[2]!)) fence = undefined;
+      return '';
+    }
+    if (marker && (marker[1]![0] === '~' || !marker[2]!.includes('`'))) {
+      fence = { marker: marker[1]!, depth };
+      return '';
+    }
+    return boundary ? '\n' + body : body;
+  }).join('\n');
+  return prose.split(/\n(?=[ \t]*\n| {0,3}(?:#{1,6}(?:[ \t]|\n|$)|(?:[-+*]|0{0,8}1[.)])[ \t]+[^ \t\n]))/)
+    .map(stripCodeSpans).join('\n');
 }
 
 function trimTrailingPunctuation(token: string): string {
