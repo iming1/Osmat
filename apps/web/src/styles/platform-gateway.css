@@ -125,7 +125,7 @@
 
 .osmat-auth-head h1 {
   margin: 0;
-  font-size: 1.375rem;
+  font-size: var(--ui-display-size);
   font-weight: 600;
   line-height: 1.28;
   letter-spacing: -0.02em;
