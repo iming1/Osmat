@@ -98,6 +98,7 @@ internal class LoopbackSessionAndRunRoutes(
                             id = id,
                             title = title,
                             modelId = modelId,
+                            groupId = body["groupId"].strOrNull()?.trim().orEmpty(),
                             harnessMode = body["harnessMode"].strOrNull()?.trim()?.ifEmpty { "auto" } ?: "auto",
                             executionPlane = body["executionPlane"].strOrNull()?.trim()?.ifEmpty { "phone-direct-api" } ?: "phone-direct-api",
                             strengthProfile = body["strengthProfile"].strOrNull()?.trim().orEmpty(),
@@ -266,12 +267,18 @@ internal class LoopbackSessionAndRunRoutes(
                     val allowedToolsList = body["allowedTools"].arrOrNull()
                         ?.mapNotNull { it.strOrNull()?.trim()?.takeIf(String::isNotEmpty) }
                         ?.distinct()
+                    val groupIdPatch = when {
+                        !body.containsKey("groupId") -> null
+                        body["groupId"] is JsonNull -> ""
+                        else -> body["groupId"].strOrNull()?.trim() ?: ""
+                    }
                     val updated = try {
                         configStore.patchSessionMetadata(
                             sessionId = sessionId,
                             title = body["title"].strOrNull(),
                             pinned = body["pinned"].boolOrNull(),
                             archived = body["archived"].boolOrNull(),
+                            groupId = groupIdPatch,
                             modelId = body["modelId"].strOrNull(),
                             harnessMode = body["harnessMode"].strOrNull(),
                             executionPlane = body["executionPlane"].strOrNull(),
@@ -550,9 +557,9 @@ internal class LoopbackSessionAndRunRoutes(
         val sessionId = body["sessionId"].strOrNull()?.trim()?.ifEmpty { "default" } ?: "default"
         val maxTurns = body["maxTurns"].intOrNull() ?: OnDeviceAgentRunner.DEFAULT_MAX_TURNS
         val truncateBeforeEntryId = body["truncateBeforeEntryId"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-        val harnessMode = body["harnessMode"].strOrNull()?.trim()?.ifEmpty { "auto" } ?: "auto"
-        val permissionPolicy = body["permissionPolicy"].strOrNull()?.trim()?.ifEmpty { "auto" } ?: "auto"
-        val effort = body["effort"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val harnessMode = body["harnessMode"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val permissionPolicy = body["permissionPolicy"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val effort = body["effort"].strOrNull()?.trim()
         val enableApprovals = body["disableApprovals"].boolOrNull() != true
         val apiBaseUrl = body["apiBaseUrl"].strOrNull()
             ?: body["upstreamBaseUrl"].strOrNull()
@@ -563,6 +570,7 @@ internal class LoopbackSessionAndRunRoutes(
         val modelId = body["modelId"].strOrNull() ?: body["model"].strOrNull()
         val wireProtocol = body["wireProtocol"].strOrNull()
         val policy = body["contextPolicy"].objOrNull()
+        val contextWindow = body["contextWindow"].intOrNull()?.takeIf { it > 0 }
 
         val params = OnDeviceAgentRunner.AgentRunParams(
             runId = requestedRunId,
@@ -577,6 +585,7 @@ internal class LoopbackSessionAndRunRoutes(
             maxTurns = maxTurns,
             images = images,
             harnessMode = harnessMode,
+            contextWindow = contextWindow,
             thresholdPct = policy?.get("thresholdPct").intOrNull()?.takeIf { it == 0 || it in 10..100 } ?: 78,
             keepRecentTurns = policy?.get("keepRecentTurns").intOrNull()?.takeIf { it in 1..20 } ?: 2,
             permissionPolicy = permissionPolicy,
@@ -764,6 +773,7 @@ internal class LoopbackSessionAndRunRoutes(
         put("afterSeq", afterSeq)
         sub.oldestRetainedSeq?.let { put("oldestRetainedSeq", it) }
         put("latestSeq", sub.latestSeq)
+        put("finished", sub.finished)
         put(
             "message",
             "Requested cursor $afterSeq was evicted from run replay buffer; resync session state.",

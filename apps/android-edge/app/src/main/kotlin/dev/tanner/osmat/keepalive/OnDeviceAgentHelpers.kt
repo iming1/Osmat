@@ -31,6 +31,13 @@ import java.util.Locale
  * Author: Tanner
  */
 internal object OnDeviceAgentHelpers {
+    fun toStoredThinkingBlock(block: PhoneDirectWireClient.AgentThinkingBlock) =
+        SecureConfigStore.StoredThinkingBlock(
+            thinking = block.thinking, signature = block.signature, redactedData = block.redactedData,
+            thoughtSignature = block.thoughtSignature, reasoningDetail = block.reasoningDetail,
+            reasoningDetailOrigin = block.reasoningDetailOrigin,
+        )
+
 
     private val json = Json { ignoreUnknownKeys = true }
     private val VALID_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
@@ -282,7 +289,16 @@ internal object OnDeviceAgentHelpers {
                             thoughtSignature = tc.thoughtSignature,
                         )
                     }
-                    val thinkingBlocks = m.thinkingBlocks.map { PhoneDirectWireClient.AgentThinkingBlock(it.thinking, it.signature, it.redactedData) }
+                    val thinkingBlocks = m.thinkingBlocks.map {
+                        PhoneDirectWireClient.AgentThinkingBlock(
+                            thinking = it.thinking,
+                            signature = it.signature,
+                            redactedData = it.redactedData,
+                            thoughtSignature = it.thoughtSignature,
+                            reasoningDetail = it.reasoningDetail,
+                            reasoningDetailOrigin = it.reasoningDetailOrigin,
+                        )
+                    }
                     if (m.content.isNotEmpty() || calls.isNotEmpty() || thinkingBlocks.isNotEmpty() || m.reasoningContent.isNotEmpty()) {
                         out.add(PhoneDirectWireClient.AgentMessage.Assistant(m.content, calls, thinkingBlocks, m.reasoningContent))
                         for (tc in calls) pendingCalls[tc.id] = tc.name
@@ -434,11 +450,14 @@ internal object OnDeviceAgentHelpers {
                         chars += m.reasoningContent.length
                     }
                     if (protocol == null || protocol == PhoneDirectWireClient.WireProtocol.MESSAGES) {
-                        for (tb in m.thinkingBlocks) chars += tb.thinking.length + tb.signature.length + tb.redactedData.length
+                        for (tb in m.thinkingBlocks) {
+                            chars += tb.thinking.length + tb.signature.length + tb.redactedData.length
+                            if (protocol == null) chars += tb.thoughtSignature.length
+                        }
                     } else if (protocol == PhoneDirectWireClient.WireProtocol.GEMINI) {
                         for (tb in m.thinkingBlocks) {
-                            if (tb.redactedData.isEmpty() && tb.signature.isNotBlank()) {
-                                chars += tb.thinking.length + tb.signature.length
+                            if (tb.reasoningDetail == null && tb.reasoningDetailOrigin.isBlank() && tb.redactedData.isEmpty() && tb.thoughtSignature.isNotBlank()) {
+                                chars += tb.thinking.length + tb.thoughtSignature.length
                             }
                         }
                     }
@@ -489,7 +508,7 @@ internal object OnDeviceAgentHelpers {
         sessionAllowedTools: Set<String>,
     ): ToolApprovalRequirement? {
         val policy = permissionPolicy.trim().lowercase(Locale.US).ifEmpty { "auto" }
-        if (policy == "full" || policy == "bypass") return null
+        if (policy == "full" || policy == "bypass" || policy == "plan") return null
         val cmd = if (toolName == "exec_shell" || toolName == "termux_exec") args["command"].strOrNull().orEmpty() else ""
         val isShizukuShell = toolName == "exec_shell" &&
             args["engine"].strOrNull()?.trim()?.lowercase(Locale.US) == EmbeddedPosixShell.ENGINE_SHIZUKU_SHELL
@@ -549,17 +568,14 @@ internal object OnDeviceAgentHelpers {
     }
 
     fun buildSystemPrompt(
-        configStore: SecureConfigStore,
-        startInstruction: String,
-        harnessMode: String,
-        permissionPolicy: String,
-        assistantInstruction: String = "",
-    ): String =
-        buildString(1536) {
+        configStore: SecureConfigStore, startInstruction: String, harnessMode: String,
+        permissionPolicy: String, assistantInstruction: String = "",
+    ): String = buildString(1536) {
             appendLine("You are Osmat on the user's Android phone. Workspace files and a shell are available.")
             appendLine("phone_screen_observe returns screen evidence. phone_screen_act supports gestures and a fresh screenshot. Payment and credential screens require the owner.")
             appendLine("tool_search exposes installed tools including Termux, skills and PC delegation. context_checkpoint can inspect usage, recall messages or save your summary.")
             appendLine("Mode=$harnessMode, permissions=$permissionPolicy.")
+            OnDeviceToolCatalog.buildPlanModeInstructionBlock(permissionPolicy)?.let { appendLine("\n$it") }
             val effectiveInstruction = listOf(assistantInstruction.trim(), startInstruction.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
             if (effectiveInstruction.isNotEmpty()) appendLine("\n[Owner Instruction]\n$effectiveInstruction")
             configStore.readUserMd().trim().takeIf { it.isNotEmpty() }?.let { appendLine("\n[USER.md]\n$it") }
@@ -599,10 +615,9 @@ internal object OnDeviceAgentHelpers {
         }
         "termux_exec" -> {
             val cmd = args["command"].strOrNull().orEmpty()
-            val workdir = args["workdir"].strOrNull()?.trim().orEmpty()
+            val workdir = args["workdir"].strOrNull()
             val timeoutMs = args["timeout_ms"].longOrNull() ?: EmbeddedPosixShell.DEFAULT_TIMEOUT_MS
-            val effectiveCmd = if (workdir.isNotEmpty() && !workdir.contains('\n') && !workdir.contains('\r')) "cd '${workdir.replace("'", "'\"'\"'")}' && $cmd" else cmd
-            val res = deps.posixShell.execute(effectiveCmd, sessionId, EmbeddedPosixShell.ENGINE_EMBEDDED_TERMUX, timeoutMs, onShellDelta, onActiveProcess)
+            val res = deps.posixShell.execute(cmd, sessionId, EmbeddedPosixShell.ENGINE_EMBEDDED_TERMUX, timeoutMs, onShellDelta, onActiveProcess, workdir = workdir)
             res.ok to res.toJson().toString()
         }
         "phone_screen_launch" -> {

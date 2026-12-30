@@ -21,6 +21,7 @@ import { sameGenerationParams } from './generation-params-helpers.js';
 import type { ProductSqliteEngine, SessionSearchHit, SessionSummaryRow } from './product-sqlite.js';
 import { beginCorruptSqliteQuarantine, extractRawSnippet, isCorruptSqliteError } from './product-sqlite-schema.js';
 import { hasSessionBranches } from './session-page-helpers.js';
+import type { SteerRunConfig } from './steer-config.js';
 import {
   VALID_MODES,
   VALID_PLANES,
@@ -77,6 +78,7 @@ export interface ActiveRunController {
   steerQueue: WireUserMessage[];
   steerClosed?: boolean;
   acceptsSteerImages?: boolean;
+  lockedConfig?: SteerRunConfig;
   events: Array<{ seq: number; event: RunStreamSseEvent }>;
   lastSeq: number;
   maxEvictedSeq: number;
@@ -125,22 +127,20 @@ export function cloneEntry(entry: SessionTreeEntry): SessionTreeEntry {
     ...entry,
     ...(entry.toolInput ? { toolInput: { ...entry.toolInput } } : {}),
     ...(entry.diffStat ? { diffStat: { ...entry.diffStat } } : {}),
-    ...(entry.compaction
-      ? {
-          compaction: {
-            ...entry.compaction,
-            constraints: [...entry.compaction.constraints],
-            ...(entry.compaction.userRules ? { userRules: [...entry.compaction.userRules] } : {}),
-            ...(entry.compaction.identifiers ? { identifiers: [...entry.compaction.identifiers] } : {}),
-            done: [...entry.compaction.done],
-            inProgress: [...entry.compaction.inProgress],
-            keyDecisions: [...entry.compaction.keyDecisions],
-            nextSteps: [...entry.compaction.nextSteps],
-            readFiles: [...entry.compaction.readFiles],
-            modifiedFiles: [...entry.compaction.modifiedFiles],
-          },
-        }
-      : {}),
+    ...(entry.compaction ? {
+      compaction: {
+        ...entry.compaction,
+        constraints: [...entry.compaction.constraints],
+        ...(entry.compaction.userRules ? { userRules: [...entry.compaction.userRules] } : {}),
+        ...(entry.compaction.identifiers ? { identifiers: [...entry.compaction.identifiers] } : {}),
+        done: [...entry.compaction.done],
+        inProgress: [...entry.compaction.inProgress],
+        keyDecisions: [...entry.compaction.keyDecisions],
+        nextSteps: [...entry.compaction.nextSteps],
+        readFiles: [...entry.compaction.readFiles],
+        modifiedFiles: [...entry.compaction.modifiedFiles],
+      },
+    } : {}),
   };
 }
 
@@ -260,7 +260,7 @@ export function buildBranchedSessionInput(
   source: PersistentChatSession,
   entryId?: string,
   newTitle?: string,
-  opts?: { beforeEntryId?: string },
+  opts?: { beforeEntryId?: string; groupId?: string | null },
 ): CreateSessionInput | undefined {
   const beforeEntryId = opts?.beforeEntryId?.trim() || undefined;
   const explicitEntryId = beforeEntryId ? undefined : (entryId?.trim() || undefined);
@@ -292,8 +292,11 @@ export function buildBranchedSessionInput(
   const copyFallbackTodos = !beforeEntryId && source.activeLeafId !== null
     && (effectiveLeafId !== null ? resolvedEntryId === effectiveLeafId : source.entries.length === 0);
   const branchTodos = resolveBranchTodos(source.entries, resolvedEntryId ?? null, copyFallbackTodos ? source.todos : []);
+  const rawGroupId = opts?.groupId !== undefined ? opts.groupId : source.groupId;
+  const branchedGroupId = typeof rawGroupId === 'string' && rawGroupId.trim() ? rawGroupId.trim() : undefined;
   return {
     title: newTitle?.trim() || `${source.title} (分支)`,
+    ...(branchedGroupId ? { groupId: branchedGroupId } : {}),
     workspaceLabel: source.workspaceLabel,
     workspacePath: source.workspacePath,
     agentId: source.agentId,
