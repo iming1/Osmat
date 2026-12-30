@@ -196,6 +196,15 @@ export function sessionToSummaryRow(s: PersistentChatSession): SessionSummaryRow
   };
 }
 
+export function sortedSessionMeta(rows: Iterable<SessionSummaryRow>, includeArchived: boolean): SessionSummaryRow[] {
+  const visible: SessionSummaryRow[] = [];
+  for (const row of rows) {
+    if (includeArchived || !row.archived) visible.push(row);
+  }
+  return visible.sort((left, right) => left.pinned !== right.pinned ? (left.pinned ? -1 : 1)
+    : right.updatedAt > left.updatedAt ? 1 : right.updatedAt < left.updatedAt ? -1 : 0);
+}
+
 export function summaryRowToSession(
   meta: SessionSummaryRow,
   entries: SessionTreeEntry[],

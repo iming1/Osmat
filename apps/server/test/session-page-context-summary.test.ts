@@ -6,12 +6,12 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompactionPayload, PersistentChatSession, SessionContextSummary, SessionTreeEntry } from '@osmat/protocol';
 import { computeActiveBranchContextSummary } from '@osmat/harness';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ProductStore } from '../src/product-store.js';
-import { tryLoadNodeSqlite } from '../src/product-sqlite.js';
+import { ProductSqliteEngine, tryLoadNodeSqlite } from '../src/product-sqlite.js';
 
 interface PagedSessionResponse {
   ok: boolean;
@@ -210,6 +210,41 @@ describe('GET /v1/sessions/:id paged contextSummary', () => {
       expect(hotIds).toEqual([]);
     } finally {
       reopened.close();
+    }
+  });
+
+  it('loads only the requested page after restart and invalidates a same-ID edit even at a fixed timestamp', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-ctx-cache-'));
+    tempDirs.push(dataDir);
+    const entries = buildCaseAEntries();
+    const opts = { activeBranchOnly: true, tail: true, limit: 10 };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-30T10:00:00Z'));
+    const reads = vi.spyOn(ProductSqliteEngine.prototype, 'getSessionEntries');
+    let store = new ProductStore({ dataDir });
+    try {
+      store.createSession({ sessionId: 'cached', entries });
+      const page = store.getSessionPage('cached', opts)!;
+      page.contextSummary!.toolsTokens = 0;
+      expect(store.getSessionPage('cached', opts)?.contextSummary).toEqual(computeActiveBranchContextSummary(entries));
+      store.close();
+      store = new ProductStore({ dataDir });
+      reads.mockClear();
+      expect(store.getSessionPage('cached', opts)?.contextSummary).toEqual(computeActiveBranchContextSummary(entries));
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(reads).toHaveBeenCalledWith('cached', { tail: true, offset: 0, limit: 10 });
+      entries[1] = { ...entries[1]!, tokenEstimate: 10 };
+      store.appendSessionEntriesFast('cached', [entries[1]!], undefined, undefined, true);
+      store.close();
+      store = new ProductStore({ dataDir });
+      expect(store.getSessionPage('cached', opts)?.contextSummary).toEqual(computeActiveBranchContextSummary(entries));
+      store.updateSession('cached', { activeLeafId: 'e-3' });
+      expect(store.getSessionPage('cached', opts)?.contextSummary).toEqual(computeActiveBranchContextSummary(entries.slice(0, 3)));
+    } finally {
+      reads.mockRestore();
+      vi.useRealTimers();
+      store.close();
     }
   });
 
