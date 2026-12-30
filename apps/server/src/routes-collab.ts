@@ -383,6 +383,14 @@ export async function handleCollabRoute(
       sendJson(res, 403, { ok: false, error: 'workspace_not_registered', message: 'Workspace path is not registered.' });
       return true;
     }
+    if (body.baseBranch !== undefined && body.baseBranch !== null && typeof body.baseBranch !== 'string') {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'INVALID_BASE_BRANCH',
+        message: 'baseBranch must be a string (local branch name or 40-character commit SHA).',
+      });
+      return true;
+    }
     const taskTitle = typeof body.taskTitle === 'string' && body.taskTitle.trim() ? body.taskTitle.trim() : '并行任务';
     const created = await runtime.slots.createSlot({
       repoPath: authWs,

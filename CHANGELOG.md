@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 为 Worktree 槽位创建补充 `baseBranch` 与 `osmat/slot/` 引用命名空间前置校验：在建目录与调用 `git worktree add` 前拒绝以 `-` 开头、含空白/非法 Git 引用字符、非本地引用（如 `refs/heads/...`、`origin/...`、标签、`HEAD~1`）或缺失的 `baseBranch`，检测 `refs/heads/osmat`、`refs/heads/osmat/slot` 及目标槽位分支碰撞并返回结构化 400 错误码（`INVALID_BASE_BRANCH`、`BASE_BRANCH_NOT_FOUND`、`SLOT_BRANCH_NAMESPACE_CONFLICT`），同时在 `git worktree add` 中补齐 `--` 参数分隔并在无法解析基线提交时快速失败。
 - Hub 打开旧版 v13 数据库时会补建分支分页索引，避免升级后第一次读取已有分支报 `no such index`。不改库版本，不重写会话。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
