@@ -15,6 +15,22 @@ const MAX_PENDING_RETRIES_PER_SCOPE = 8;
 
 const remoteQuotesByScope = new Map<string, QuotedSnippet[]>();
 
+export type RemoteDispatchOutcome =
+  | boolean
+  | 'failed_optimistic'
+  | { status: 'failed_optimistic'; optimisticId?: string };
+
+export function isFailedOptimisticOutcome(outcome: RemoteDispatchOutcome): boolean {
+  return outcome === 'failed_optimistic'
+    || (typeof outcome === 'object' && outcome !== null && outcome.status === 'failed_optimistic');
+}
+
+export function getFailedOptimisticId(outcome: RemoteDispatchOutcome): string | undefined {
+  return typeof outcome === 'object' && outcome !== null && outcome.status === 'failed_optimistic'
+    ? outcome.optimisticId
+    : undefined;
+}
+
 export interface PendingRetryDraftSignature {
   attemptId?: string;
   submittedPrompt: string;

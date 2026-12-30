@@ -85,6 +85,7 @@ export interface SidebarAgentHubSlice {
   warmRemoteSession: (runnerId: string, hubSessionId: string) => void;
   selectRemoteSession: (runnerId: string, hubSessionId: string) => void;
   resumeCandidate: AgentHubGlobalStore['resumeCandidate'];
+  refreshSnapshot?: AgentHubGlobalStore['refreshSnapshot'];
   clearRemoteTarget: () => void;
 }
 
@@ -133,7 +134,7 @@ export function extractSidebarAgentHubSlice(agentHub: AgentHubGlobalStore): Side
     verifiedLocalRunnerId: agentHub.verifiedLocalRunnerId ?? null,
     sessions: agentHub.sessions ?? EMPTY_REMOTE_SESSIONS,
     activeTarget: agentHub.activeTarget ?? null,
-    activeActivity: runningActivity(agentHub.activeItems),
+    activeActivity: runningActivity(agentHub.activeItems, agentHub.activeSession?.currentTurnId),
     activeSessionProviderId: agentHub.activeSession?.providerSessionId,
     activeSessionAgent: agentHub.activeSession?.agent,
     streamConnected: agentHub.streamState === 'connected',
@@ -149,6 +150,7 @@ export function extractSidebarAgentHubSlice(agentHub: AgentHubGlobalStore): Side
     warmRemoteSession: agentHub.warmRemoteSession ?? NOOP,
     selectRemoteSession: agentHub.selectRemoteSession ?? NOOP,
     resumeCandidate: agentHub.resumeCandidate ?? ASYNC_NULL,
+    refreshSnapshot: agentHub.refreshSnapshot ?? ASYNC_NOOP,
     clearRemoteTarget: agentHub.clearRemoteTarget ?? NOOP,
   };
 }
@@ -210,6 +212,10 @@ export function useSidebarStoreSlice(
         agentHubRef.current.resumeCandidate
           ? agentHubRef.current.resumeCandidate(...args)
           : Promise.resolve(null)) as AgentHubGlobalStore['resumeCandidate'],
+      refreshSnapshot: ((...args: Parameters<AgentHubGlobalStore['refreshSnapshot']>) =>
+        agentHubRef.current.refreshSnapshot
+          ? agentHubRef.current.refreshSnapshot(...args)
+          : Promise.resolve()) as AgentHubGlobalStore['refreshSnapshot'],
       clearRemoteTarget: () => agentHubRef.current.clearRemoteTarget?.(),
       getActiveRemoteExportContext: () => ({
         activeTarget: agentHubRef.current.activeTarget ?? null,
@@ -281,7 +287,7 @@ export function useSidebarStoreSlice(
   const verifiedLocalRunnerId = agentHub.verifiedLocalRunnerId ?? null;
   const remoteSessions = agentHub.sessions ?? EMPTY_REMOTE_SESSIONS;
   const activeTarget = agentHub.activeTarget ?? null;
-  const activeActivity = runningActivity(agentHub.activeItems);
+  const activeActivity = runningActivity(agentHub.activeItems, agentHub.activeSession?.currentTurnId);
   const activeSessionProviderId = agentHub.activeSession?.providerSessionId;
   const activeSessionAgent = agentHub.activeSession?.agent;
   const streamConnected = agentHub.streamState === 'connected';
