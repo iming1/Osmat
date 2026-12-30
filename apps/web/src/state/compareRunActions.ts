@@ -10,7 +10,9 @@ import type {
   ExecutionPlane,
   HarnessMode,
   ModelDescriptor,
+  ModelGenerationParams,
   ModelStrengthProfile,
+  PermissionPolicy,
   PersistentChatSession,
   RunErrorCode,
   WireImageAttachment,
@@ -51,8 +53,11 @@ export interface CompareRunActionsDeps {
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   harnessMode: HarnessMode;
+  permissionPolicy?: PermissionPolicy | null;
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
+  generationParams?: ModelGenerationParams;
+  setDraftGenerationParams?: Dispatch<SetStateAction<ModelGenerationParams | undefined>>;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
   imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
   clearQuotes: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
@@ -328,8 +333,11 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     strengthProfile,
     selectedModelId,
     harnessMode,
+    permissionPolicy,
     executionPlane,
     effortLevel,
+    generationParams,
+    setDraftGenerationParams,
     quotesByScopeRef,
     imagesByScopeRef,
     clearQuotes,
@@ -449,7 +457,9 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
           strengthProfile,
           modelId: selectedModelId || modelIds[0],
           effort: effortLevel,
+          ...(generationParams ? { generationParams } : {}),
           harnessMode,
+          ...(permissionPolicy ? { permissionPolicy } : {}),
           executionPlane,
         });
         if (runEpochRef.current !== entryEpoch) return false;
@@ -459,12 +469,14 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
         }
         sid = created.sessionId;
         deletedSessionIdsRef.current.delete(sid);
+        setDraftGenerationParams?.(undefined);
         setSessions((prev) => sortSessionsList([created, ...prev.filter((s) => s.sessionId !== sid)]));
         if (activeSessionIdRef.current === initialSid) setActiveSessionId(sid);
       }
       if (deletedSessionIdsRef.current.has(sid)) return false;
 
       const targetSession = sessionsRef.current.find((s) => s.sessionId === sid);
+      const effectiveGenerationParams = targetSession?.generationParams ?? generationParams;
       const url = resolveHubApiUrl('/v1/runs/compare');
       const reqInit = withAndroidLoopbackAuth(url, {
         method: 'POST',
@@ -482,6 +494,7 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
           harnessMode: targetSession?.harnessMode ?? harnessMode,
           executionPlane: targetSession?.executionPlane ?? executionPlane,
           effort: effortLevel,
+          ...(effectiveGenerationParams ? { generationParams: effectiveGenerationParams } : {}),
         }),
         signal: streamAbortCtrl.signal,
       });
@@ -630,7 +643,10 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     deletedSessionIdsRef,
     effortLevel,
     executionPlane,
+    generationParams,
     harnessMode,
+    permissionPolicy,
+    setDraftGenerationParams,
     imagesByScopeRef,
     pushToast,
     quotesByScopeRef,

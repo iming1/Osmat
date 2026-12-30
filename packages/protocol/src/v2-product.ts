@@ -1,5 +1,5 @@
 import type { CompactionPayload, ContextEditPayload, DagNodeState, GuardrailId, HarnessMode, ResolvedHarnessMode, SessionTreeEntry } from './harness.js';
-import type { WireTokenUsage, WireUserMessage } from './m1.js';
+import type { PermissionPolicy, WireTokenUsage, WireUserMessage } from './m1.js';
 import type { ExecutionPlane, ReasoningEffort } from './model.js';
 import type { RunErrorSseEvent } from './run-error.js';
 
@@ -174,6 +174,7 @@ export interface PersistentChatSession {
   effort?: ReasoningEffort | '';
   generationParams?: import('./m1.js').ModelGenerationParams;
   harnessMode: HarnessMode;
+  permissionPolicy?: PermissionPolicy;
   executionPlane: ExecutionPlane;
   createdAt: string;
   updatedAt: string;

@@ -13,6 +13,7 @@ import {
   type BranchSiblingInfo,
   type BranchSiblingTarget,
   type ModelGenerationParams,
+  type PermissionPolicy,
   type PersistentChatSession,
   type SessionTreeEntry,
   type TodoChecklistItem,
@@ -450,7 +451,7 @@ export type LocalSessionPatch = Partial<
     | 'activeLeafId'
     | 'allowedTools'
   >
-> & { generationParams?: ModelGenerationParams | null };
+> & { generationParams?: ModelGenerationParams | null; permissionPolicy?: PermissionPolicy | null };
 
 /**
  * Mirrors server-hub `assertValidPatchActiveLeafId` + `applySessionMetaPatch` + branch todo projection
@@ -461,7 +462,7 @@ export function applyLocalSessionPatch(
   patch: LocalSessionPatch,
   updatedAt = new Date().toISOString(),
 ): PersistentChatSession | null {
-  const { activeLeafId: patchActiveLeafId, generationParams: patchGenParams, ...restPatch } = patch;
+  const { activeLeafId: patchActiveLeafId, generationParams: patchGenParams, permissionPolicy: patchPermPolicy, ...restPatch } = patch;
   let nextActiveLeafId = session.activeLeafId;
   if (patchActiveLeafId !== undefined) {
     if (patchActiveLeafId === null) {
@@ -484,6 +485,10 @@ export function applyLocalSessionPatch(
     const cleanGen = normalizeGenerationParams(patchGenParams);
     if (cleanGen) next.generationParams = cleanGen;
     else delete next.generationParams;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'permissionPolicy')) {
+    if (patchPermPolicy) next.permissionPolicy = patchPermPolicy;
+    else delete next.permissionPolicy;
   }
   if (patchActiveLeafId !== undefined) {
     if (nextActiveLeafId !== undefined) next.activeLeafId = nextActiveLeafId;

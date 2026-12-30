@@ -6,6 +6,7 @@ import { ProductSqliteEngine, tryLoadNodeSqlite } from '../src/product-sqlite.js
 import {
   buildFtsMatchQuery,
   buildSessionSearchPlan,
+  initProductSqliteSchema,
   rowToLikeSearchHit,
 } from '../src/product-sqlite-schema.js';
 import {

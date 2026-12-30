@@ -504,7 +504,7 @@ export async function fetchProductSession(sessionId: string, signal?: AbortSigna
 export async function createProductSession(opts?: {
   sessionId?: string; title?: string; workspacePath?: string; workspaceLabel?: string; agentId?: string;
   effort?: PersistentChatSession['effort']; generationParams?: PersistentChatSession['generationParams'];
-  strengthProfile?: ModelStrengthProfile; modelId?: string; harnessMode?: HarnessMode; executionPlane?: ExecutionPlane;
+  strengthProfile?: ModelStrengthProfile; modelId?: string; harnessMode?: HarnessMode; permissionPolicy?: PersistentChatSession['permissionPolicy'] | null; executionPlane?: ExecutionPlane;
   allowedTools?: string[]; activeLeafId?: string | null; parentSessionId?: string; branchedFromEntryId?: string;
 }): Promise<PersistentChatSession | null> {
   const canPersist = captureApiScopeCheck();
@@ -519,12 +519,13 @@ export async function createProductSession(opts?: {
   const strengthProfile = opts?.strengthProfile ?? 'auto';
   const effort = opts?.effort ?? '';
   const generationParams = opts?.generationParams;
+  const permissionPolicy = opts?.permissionPolicy ?? undefined;
 
   const mode = getActiveConnectionInfo().mode;
   if (mode === 'server-hub') {
     const res = await fetchJson(resolveHubApiUrl('/v1/sessions'), jsonPost('POST', {
       sessionId, title, workspacePath, agentId, strengthProfile, modelId, effort,
-      ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane,
+      ...(generationParams ? { generationParams } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane,
     }));
     return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
   }
@@ -535,7 +536,7 @@ export async function createProductSession(opts?: {
     if (!res.ok || !res.data?.session) return null;
     if (!canPersist()) return mapAndroidRecordToSession(res.data.session as Record<string, unknown>, {});
     const overlay = patchAndroidSessionOverlay(sessionId, {
-      title, workspacePath, agentId, ...(modelId ? { modelId } : {}), harnessMode, executionPlane, strengthProfile,
+      title, workspacePath, agentId, ...(modelId ? { modelId } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane, strengthProfile,
     });
     const mapped = mapAndroidRecordToSession(res.data.session as Record<string, unknown>, overlay);
     syncAndroidSessionOverlay(mapped);
@@ -549,7 +550,7 @@ export async function createProductSession(opts?: {
   const created: PersistentChatSession = {
     sessionId, title, pinned: false, archived: false, workspaceLabel: wsLabel,
     ...(workspacePath ? { workspacePath } : {}), agentId, strengthProfile,
-    modelId, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
+    modelId, effort, ...(generationParams ? { generationParams } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
     ...(opts?.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
     ...(opts?.branchedFromEntryId ? { branchedFromEntryId: opts.branchedFromEntryId } : {}),
     ...(opts?.activeLeafId !== undefined ? { activeLeafId: opts.activeLeafId } : {}),
@@ -636,7 +637,7 @@ export async function branchProductSession(
     title: target.newTitle || `${src.title} (分支)`,
     modelId: src.modelId,
     effort: src.effort, ...(src.generationParams ? { generationParams: src.generationParams } : {}),
-    harnessMode: src.harnessMode,
+    harnessMode: src.harnessMode, ...(src.permissionPolicy ? { permissionPolicy: src.permissionPolicy } : {}),
     executionPlane: src.executionPlane,
     ...(src.workspacePath ? { workspacePath: src.workspacePath } : {}),
     ...(src.workspaceLabel ? { workspaceLabel: src.workspaceLabel } : {}),
