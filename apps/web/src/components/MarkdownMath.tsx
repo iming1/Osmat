@@ -89,8 +89,13 @@ export function extractInlineMathBody(raw: string): string | null {
   return body;
 }
 
+const LATIN_LETTER = 'a-zA-Z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u024f\\u1e00-\\u1eff';
+const LATIN_CHAR = `[${LATIN_LETTER}][\\u0300-\\u036f]*`;
+const INLINE_MATH_PROSE_WORD =
+  `(?:(?:${LATIN_CHAR}){2}|${LATIN_CHAR}(?:[-–—](?:${LATIN_CHAR}){2}|&${LATIN_CHAR}|['’](?:${LATIN_CHAR}){2}|\\.${LATIN_CHAR}\\.))`;
+
 const INLINE_MATH_CURRENCY_GUARD =
-  '(?!\\d[\\d,.]*(?:(?:\\s*[-–—~～/]\\s*\\$)|(?:[-–~～]\\d[\\d,.]*)?(?:\\/[\\u3400-\\u9fff]|(?:[kKmMbB]|USD|usd|\\/[a-zA-Z]{2,})?[,.;:!?)}\\]]?(?:\\s*[\\u3000-\\u303f\\u3400-\\u9fff\\uff00-\\uffef\\u2013\\u2014\\u2018\\u2019\\u201c\\u201d\\u2026]|\\s+(?:[a-zA-Z]{2,}|[aAiI]\\s+[a-zA-Z]{2,}|[iI][\'’](?:[mMdD]|[lL]{2}|[vV][eE])\\b)|\\s*$))))';
+  `(?!\\d[\\d,.]*(?:(?:\\s*[-–—~～/]\\s*\\$)|(?:[-–~～]\\d[\\d,.]*)?(?:\\/[\\u3400-\\u9fff]|(?:[kKmMbB]|USD|usd|\\/[a-zA-Z]{2,})?[,.;:!?)}\\]]?(?:\\s*[\\u3000-\\u303f\\u3400-\\u9fff\\uff00-\\uffef\\u2013\\u2014\\u2018\\u2019\\u201c\\u201d\\u2026]|\\s+(?:${INLINE_MATH_PROSE_WORD}|[aAiI]\\s+${INLINE_MATH_PROSE_WORD}|[iI]['’][mMdD]\\b)|\\s*$))))`;
 
 /**
  * Builds a capturing-group-free inline math span matcher (`$$...$$` or `$...$`) reused by both

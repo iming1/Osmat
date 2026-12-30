@@ -457,8 +457,8 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
 
   it('handles even-backslash escapes and digit-space-variable formulas while keeping currency safe', () => {
     const mathCases: Array<{ input: string; expectedMath: string[] }> = [
-      { input: '公式 $2 x + 1$ 与 $2 x+1$ 与 $3 a = 6$。', expectedMath: ['2 x + 1', '2 x+1', '3 a = 6'] },
-      { input: '虚数与矩阵 $2 i + 1$、$2 I + J$、$3 I_0$、$2 I\'(t)$。', expectedMath: ['2 i + 1', '2 I + J', '3 I_0', "2 I'(t)"] },
+      { input: '公式 $2 x + 1$ 与 $2 x+1$ 与 $2 x-1$ 与 $2 x-y$ 与 $3 a = 6$。', expectedMath: ['2 x + 1', '2 x+1', '2 x-1', '2 x-y', '3 a = 6'] },
+      { input: '虚数与矩阵 $2 i + 1$、$2 I + J$、$3 I_0$、$2 I\'(t)$、$2 × x$。', expectedMath: ['2 i + 1', '2 I + J', '3 I_0', "2 I'(t)", '2 × x'] },
       { input: '反斜杠 \\\\$x + 1$ 与 $a \\\\$ 以及 $$a \\\\$$。', expectedMath: ['x + 1', 'a \\\\', 'a \\\\'] },
       { input: '转义美元 $$a + \\$10$$ 仍可渲染。', expectedMath: ['a + \\$10'] },
     ];
@@ -511,6 +511,26 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
       ['math', 'x'],
       ['plain', ').'],
     ]);
+
+    // Hyphenated, ampersand, abbreviated, and Unicode product names after prices must not swallow later formulas
+    for (const item of ['T-shirt', 'e-bike', 'X-ray', 'U-lock', 'açaí', 'açaí'.normalize('NFD'), 'B&B', 'U.S. stamp', "O'Reilly"]) {
+      const sample = `A $5 ${item}; formula ($x$).`;
+      const segs = splitInlineMathSegments(sample);
+      expect(segs).toEqual([
+        { type: 'text', value: `A $5 ${item}; formula (` },
+        { type: 'math', value: 'x' },
+        { type: 'text', value: ').' },
+      ]);
+      const tokens: Array<[InlineMarkdownTokenKind, string]> = [];
+      scanInlineMarkdown(sample, 0, (kind, value) => {
+        tokens.push([kind, value]);
+      });
+      expect(tokens).toEqual([
+        ['plain', `A $5 ${item}; formula (`],
+        ['math', 'x'],
+        ['plain', ').'],
+      ]);
+    }
 
     const spanProbe = new RegExp(`(?:${INLINE_MATH_SPAN_SOURCE})|()`);
     expect(spanProbe.exec('')?.length).toBe(2);
