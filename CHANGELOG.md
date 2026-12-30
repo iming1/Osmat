@@ -93,6 +93,7 @@
 - 修复 Web 端 Magpie 看板归一化（`fetchMagpieDashboard`）在 `/v1/magpie/trace` 返回空数组或降级时将 `recentRequests` 静默回填为实时路由追踪的问题：移除 `recentRequests` 回退映射并仅返回归一化后的 `trace`/`traceRaw`，使 `MagpieStage` 与 `MagpieTelemetrySheet` 诚实展示空态或降级提示，并补充回归测试。
 - 修复冷启动直达插件设置或用量深链（如 `magpie`、`dovet`、`magpie-telemetry` 及 `usage/magpie`）在可选插件运行时尚未加载完成时被过早重置回根视图的问题：在 `pluginAvailability.ts` 新增按目标插件子视图归属判定的 `isOptionalPluginRuntimePending`（将明确未安装 `installed: false` 终态与加载中区分开，且无关插件持续待加载/失败或无效非插件路由不阻塞目标回退），在 `SettingsPluginsPanel` 与 `OsmatSettingsPage` 中于受支持宿主加载期间暂缓子视图回退并在就绪后重新评估（未安装/已停用仍正常回退，不支持宿主立即回退）。
 - 修复 Magpie 插件停用、未配置有效地址或处于受阻连接模式（`browser-local` / `platform-gateway`）时仍发出 MCP 与会话路由请求的问题：在 `useMagpiePluginStore` 导出 `isMagpieModeBlocked` 并通过统一守卫门控 `refreshDashboard`、`refreshQuotas`、`listMcpTools`、`invokeMcpTool` 与 `fetchSessionRoute`（受阻时零网络请求并返回安全本地回退值），同时在 `OsmatRemoteTimeline` 按启用态、非空 `effectiveBaseUrl` 与连接模式门控路由拉取并在不可用时立即清空陈旧 `sessionRoute`，补充专项单元测试。
+- 修复冷加载设置页骨架（`SettingsLoadingShell`）在懒加载 `OsmatSettingsPage` 分包完成前发生布局跳动的问题：将 `.settings-md-body`、`.settings-md-nav`、`.settings-nav-group`、`.settings-md-detail`、`.settings-md-detail-inner` 及其移动端内边距规则从懒加载的 `settings-page.css` 迁移至工作台首屏加载的 `remote-modals.css`，保留面板专属样式在懒加载分包中，并补充布局回归测试。
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
