@@ -208,6 +208,7 @@ type SessionList = Pick<RemoteSessionsSnapshot, 'cursor' | 'runners' | 'sessions
 type RemoteSessionsSnapshotResult = RemoteSessionsSnapshot & {
   gateway?: RemoteGatewayStatus;
   retainedSessionKeys?: ReadonlySet<string>;
+  localDirectSessionKeys?: ReadonlySet<string>;
 };
 
 export async function fetchRemoteSessionsSnapshot(
