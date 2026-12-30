@@ -189,7 +189,7 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
     expect(getHotSessionIds(reopened)).toEqual([]);
   });
 
-  it('opens a pre-index v13 database and cold-pages the existing fork without rewriting it', async () => {
+  it.each([13, 14])('opens a pre-index v%d database and cold-pages the existing fork without rewriting it', async (version) => {
     const sqlite = tryLoadNodeSqlite();
     if (!sqlite) return;
     const dataDir = await makeTempDir('osmat-v13-branch-index-');
@@ -203,7 +203,11 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
     }
     const database = new sqlite.DatabaseSync(join(dataDir, 'osmat-product.db'));
     try {
-      expect(database.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
+      expect(database.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
+      if (version === 13) {
+        database.exec('ALTER TABLE sessions DROP COLUMN permission_policy;');
+        database.exec('ALTER TABLE sessions DROP COLUMN assistant_id; ALTER TABLE sessions DROP COLUMN assistant_instruction; PRAGMA user_version = 13;');
+      }
       database.exec('DROP INDEX idx_entries_branch_nodes');
     } finally {
       database.close();
@@ -402,7 +406,7 @@ describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
     const internal = upgraded as unknown as {
       db: { prepare: (sql: string) => { get: () => Record<string, unknown> | undefined } };
     };
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(13);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(14);
     expect(upgraded.getSessionMeta('s_mig_linear')?.hasBranches).toBe(false);
     expect(upgraded.getSessionMeta('s_mig_flat')?.hasBranches).toBe(false);
     expect(upgraded.getSessionMeta('s_mig_branched')?.hasBranches).toBe(true);

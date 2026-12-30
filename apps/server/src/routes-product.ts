@@ -11,7 +11,8 @@ import type {
   EmbeddedAgentDescriptor, ExecutionPlane, HarnessMode, MemoryTargetFile, ModelStrengthProfile,
   WireStreamFn, WorkspaceDirectoryEntry,
 } from '@osmat/protocol';
-import { estimateTextTokens, isReasoningEffort, projectActiveBranchEntries } from '@osmat/protocol';
+import { estimateTextTokens, isPermissionPolicy, isReasoningEffort, projectActiveBranchEntries, validateAssistantPersonasPatch } from '@osmat/protocol';
+import { resolveSessionCreationPersonaDefaults } from './assistant-persona-runtime.js';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
 import type { AgentHubRunnerSidecarManager } from './agenthub-runner-sidecar.js';
 import type { CollabRuntime } from './routes-collab.js';
@@ -31,7 +32,9 @@ import {
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
+import { parseWebSearchSettingsPatch } from './product-settings-helpers.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
+import { parseSessionSearchRequest } from './product-search-params.js';
 import { clampSessionPageLimit, clampSessionPageOffset, computeSiblingBranchDescriptors } from './session-page-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
 import { MAX_PROFILES, parseModelProfilesPatchFromBody } from './model-provider-profiles.js';
@@ -39,6 +42,7 @@ import { parseGenerationParamsFromBody, validateProfilePatchesGenerationParams }
 import { handleModelProbeRoute } from './routes-product-models.js';
 import { handleWorkspaceDreams } from './routes-workspace-dreams.js';
 import { handleSidechat } from './isolated-model-turn.js';
+import { handleTranslateRoute } from './routes-translate.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
 import { handleProductCommandsRoute } from './routes-commands.js';
 import { handleProductRulesRoute } from './routes-rules.js';
@@ -306,7 +310,7 @@ export async function handleOsmatProductRoute(
     return true;
   }
 
-  if ((method === 'POST' || method === 'PATCH') && pathname === '/v1/product/settings') {
+  if ((method === 'POST' || method === 'PATCH' || method === 'PUT') && pathname === '/v1/product/settings') {
     const body = await readJsonBody(req);
     const current = productStore.getSettings();
     const clearKey = body.clearUpstreamApiKey === true || body.clearApiKey === true;
@@ -357,6 +361,14 @@ export async function handleOsmatProductRoute(
         }
       });
     }
+    const webSearchParsed = parseWebSearchSettingsPatch({
+      body,
+      current: current.webSearch,
+      isMaskedPlaceholder: isMaskedApiKeyPlaceholder,
+    });
+    if (webSearchParsed.searxngUrlToValidate !== undefined) {
+      validateConfigBaseUrl('webSearch.searxngUrl', webSearchParsed.searxngUrlToValidate, urlDiagnostics);
+    }
     if (urlDiagnostics.length > 0) {
       const first = urlDiagnostics[0]!;
       const field = first.field ?? 'baseUrl';
@@ -374,8 +386,9 @@ export async function handleOsmatProductRoute(
       return true;
     }
     const profileGenCheck = validateProfilePatchesGenerationParams(body.modelProfiles);
-    if (!profileGenCheck.ok) {
-      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: profileGenCheck.field, message: profileGenCheck.message });
+    const generationCheck = profileGenCheck.ok ? validateAssistantPersonasPatch(body.assistantPersonas) : profileGenCheck;
+    if (!generationCheck.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: generationCheck.field, message: generationCheck.message });
       return true;
     }
     const profilesPatch = parseModelProfilesPatchFromBody(body);
@@ -414,6 +427,8 @@ export async function handleOsmatProductRoute(
         : {}),
       ...(Array.isArray(body.sessionGroups) ? { sessionGroups: body.sessionGroups as ProductSettings['sessionGroups'] } : {}),
       ...(Array.isArray(body.promptSnippets) ? { promptSnippets: body.promptSnippets as ProductSettings['promptSnippets'] } : {}),
+      ...(webSearchParsed.patch ? { webSearch: webSearchParsed.patch } : {}),
+      ...(Array.isArray(body.assistantPersonas) ? { assistantPersonas: body.assistantPersonas as ProductSettings['assistantPersonas'] } : {}),
     };
     productStore.updateSettings(patch);
     const updated = productStore.getSettings();
@@ -431,13 +446,13 @@ export async function handleOsmatProductRoute(
   }
 
   if (method === 'GET' && pathname === '/v1/sessions/search') {
-    const q = (reqUrl.searchParams.get('q') ?? '').trim();
-    const limitRaw = Number.parseInt(reqUrl.searchParams.get('limit') ?? '20', 10);
-    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, limitRaw)) : 20;
-    const offsetRaw = Number.parseInt(reqUrl.searchParams.get('offset') ?? '0', 10);
-    const offset = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
-    const hits = productStore.searchSessions(q, limit, offset);
-    sendJson(res, 200, { ok: true, query: q, hits, count: hits.length, offset, limit });
+    const parsed = parseSessionSearchRequest(reqUrl.searchParams);
+    if (!parsed.ok) {
+      sendJson(res, 400, parsed);
+      return true;
+    }
+    const hits = productStore.searchSessions(parsed.query, parsed.limit, parsed.offset, parsed.options);
+    sendJson(res, 200, { ok: true, query: parsed.query, hits, count: hits.length, offset: parsed.offset, limit: parsed.limit });
     return true;
   }
 
@@ -485,17 +500,20 @@ export async function handleOsmatProductRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGen.field, message: parsedGen.message });
       return true;
     }
+    const personaDefaults = resolveSessionCreationPersonaDefaults({
+      body, settings: productStore.getSettings(),
+      parsedGenParams: parsedGen.value, hasExplicitGenParams: parsedGen.hasField,
+    });
     const session = productStore.createSession({
       sessionId,
       title: typeof body.title === 'string' ? body.title : undefined,
       workspaceLabel: typeof body.workspaceLabel === 'string' ? body.workspaceLabel : undefined,
       workspacePath: validatedWorkspacePath,
       agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
+      ...personaDefaults,
       strengthProfile: typeof body.strengthProfile === 'string' ? (body.strengthProfile as ModelStrengthProfile) : undefined,
-      effort: isReasoningEffort(body.effort) ? body.effort : '',
-      ...(parsedGen.hasField && parsedGen.value ? { generationParams: parsedGen.value } : {}),
-      modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
       harnessMode: typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : undefined,
+      ...(isPermissionPolicy(body.permissionPolicy) ? { permissionPolicy: body.permissionPolicy } : {}),
       executionPlane: typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : undefined,
       pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
       archived: typeof body.archived === 'boolean' ? body.archived : undefined,
@@ -628,11 +646,14 @@ export async function handleOsmatProductRoute(
           ...(typeof body.workspaceLabel === 'string' ? { workspaceLabel: body.workspaceLabel } : {}),
           ...(clearWorkspace ? { workspacePath: '', workspaceLabel: '' } : validatedWorkspacePath ? { workspacePath: validatedWorkspacePath } : {}),
           ...(typeof body.agentId === 'string' ? { agentId: body.agentId } : {}),
+          ...(body.assistantId === null ? { assistantId: null } : typeof body.assistantId === 'string' ? { assistantId: body.assistantId } : {}),
+          ...(body.assistantInstruction === null ? { assistantInstruction: null } : typeof body.assistantInstruction === 'string' ? { assistantInstruction: body.assistantInstruction } : {}),
           ...(typeof body.strengthProfile === 'string' ? { strengthProfile: body.strengthProfile as ModelStrengthProfile } : {}),
           ...(body.effort === '' || isReasoningEffort(body.effort) ? { effort: body.effort } : {}),
           ...(parsedGen.hasField ? { generationParams: parsedGen.value ?? null } : {}),
           ...(typeof body.modelId === 'string' ? { modelId: body.modelId } : {}),
           ...(typeof body.harnessMode === 'string' ? { harnessMode: body.harnessMode as HarnessMode } : {}),
+          ...(body.permissionPolicy === null ? { permissionPolicy: null } : isPermissionPolicy(body.permissionPolicy) ? { permissionPolicy: body.permissionPolicy } : {}),
           ...(typeof body.executionPlane === 'string' ? { executionPlane: body.executionPlane as ExecutionPlane } : {}),
           ...(body.activeLeafId === null ? { activeLeafId: null } : typeof body.activeLeafId === 'string' ? { activeLeafId: body.activeLeafId } : {}),
           ...(Array.isArray(body.allowedTools) ? { allowedTools: body.allowedTools.filter((t): t is string => typeof t === 'string') } : {}),
@@ -762,6 +783,7 @@ export async function handleOsmatProductRoute(
     return true;
   }
 
+  if (await handleTranslateRoute(req, res, pathname, method, store, options)) return true;
   if (await handleAutomationRoute(req, res, pathname, method, options)) return true;
   if (await handleConfigBackupRoute(req, res, reqUrl, store, options)) return true;
   if (await handleDiagnosticsRoute(req, res, reqUrl, store, options)) return true;

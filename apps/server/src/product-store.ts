@@ -28,9 +28,10 @@ import {
 } from './osmat-home.js';
 import { WorkspaceDreams } from './workspace-dreams.js';
 import { ProductRunRegistry } from './product-run-registry.js';
+import type { SteerRunConfig } from './steer-config.js';
 import {
   ProductSqliteEngine, tryLoadNodeSqlite,
-  type SessionSearchHit, type SessionSummaryRow,
+  type SessionSearchHit, type SessionSearchOptions, type SessionSummaryRow,
 } from './product-sqlite.js';
 import {
   applyOriginSafeSettingsPatch, applySessionMetaPatch, assertValidPatchActiveLeafId, buildBranchedSessionInput, buildDefaultProductSettings, buildNewSessionRecord,
@@ -46,7 +47,7 @@ import {
   readJsonFileSafe, writeAtomicUtf8Sync,
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
-import { DiskSkillSynchronizer } from './skill-sync.js';
+import { DiskSkillSynchronizer, computeEnabledSkillsDigest, type SkillPromptCacheOptions } from './skill-sync.js';
 import { applySessionAppendMutation } from './session-append-helpers.js';
 import {
   buildSessionPageFromFull, hasSessionBranches, tryBuildColdSessionPage,
@@ -87,6 +88,7 @@ export class ProductStore {
   private settings: ProductSettings;
   private readonly runRegistry = new ProductRunRegistry();
   private readonly skillSync: DiskSkillSynchronizer;
+  private enabledSkillsDigest: string;
   private readonly writer: ProductStoreAsyncWriter | null = null;
   private revision = 1;
 
@@ -187,25 +189,31 @@ export class ProductStore {
       }
     }
     this.skillSync = new DiskSkillSynchronizer(homeLayout?.skillsDir ?? null);
+    this.enabledSkillsDigest = computeEnabledSkillsDigest(this.skillsRegistry.list().filter((s) => s.source !== 'project'));
   }
 
-  private commitSkillList(list: SkillDocument[]): void {
-    this.promptCache.invalidateAll();
+  private commitSkillList(list: SkillDocument[], options?: SkillPromptCacheOptions): void {
+    const nextDigest = computeEnabledSkillsDigest(list);
+    const enabledMetadataChanged = nextDigest !== this.enabledSkillsDigest;
+    this.enabledSkillsDigest = nextDigest;
+    if (enabledMetadataChanged && options?.invalidatePromptCache !== false) {
+      this.promptCache.invalidateAll();
+    }
     this.bumpRevision();
     if (this.sqlite) this.sqlite.setKvJson('skills', list);
     else this.writer?.markSkillsDirty();
   }
 
-  private commitGlobalSkills = (): void => {
-    this.commitSkillList(this.skillsRegistry.list().filter((s) => s.source !== 'project'));
+  private commitGlobalSkills = (options?: SkillPromptCacheOptions): void => {
+    this.commitSkillList(this.skillsRegistry.list().filter((s) => s.source !== 'project'), options);
   };
 
-  private syncDiskSkillsIfStale(force = false): void {
-    this.skillSync.reconcileIfStale(this.skillsRegistry, this.commitGlobalSkills, force);
+  private syncDiskSkillsIfStale(force = false, options?: SkillPromptCacheOptions): void {
+    this.skillSync.reconcileIfStale(this.skillsRegistry, () => this.commitGlobalSkills(options), force);
   }
 
-  async syncDiskSkillsIfStaleAsync(force = false): Promise<boolean> {
-    return this.skillSync.reconcileIfStaleAsync(this.skillsRegistry, this.commitGlobalSkills, force);
+  async syncDiskSkillsIfStaleAsync(force = false, options?: SkillPromptCacheOptions): Promise<boolean> {
+    return this.skillSync.reconcileIfStaleAsync(this.skillsRegistry, () => this.commitGlobalSkills(options), force);
   }
 
   get skillsDir(): string | null { return this.osmatHome?.skillsDir ?? null; }
@@ -315,8 +323,8 @@ export class ProductStore {
     }
   }
 
-  persistSkills(): void {
-    this.skillSync.persist(this.skillsRegistry, (list) => this.commitSkillList(list));
+  persistSkills(options?: SkillPromptCacheOptions): void {
+    this.skillSync.persist(this.skillsRegistry, (list) => this.commitSkillList(list, options));
   }
 
   /** Fast O(S log S) zero-entry projection for sidebar & bootstrap (zero entry deep-clones or disk reads). */
@@ -361,11 +369,11 @@ export class ProductStore {
   }
 
   /** Sub-millisecond cross-session full-text search via SQLite FTS5 unicode61 index (with safe LIKE and in-memory fallback). */
-  searchSessions(query: string, limit = 20, offset = 0): SessionSearchHit[] {
+  searchSessions(query: string, limit = 20, offset = 0, options?: SessionSearchOptions): SessionSearchHit[] {
     const clean = query.trim();
     if (!clean) return [];
-    if (this.sqlite) return this.sqlite.searchSessions(clean, limit, offset);
-    return searchHotSessionsInMemory(this.hotSessions.values(), clean, limit, offset);
+    if (this.sqlite) return this.sqlite.searchSessions(clean, limit, offset, options);
+    return searchHotSessionsInMemory(this.hotSessions.values(), clean, limit, offset, options);
   }
 
   /** Zero-copy scalar accessor for hot paths that only inspect session workspace/metadata. */
@@ -377,8 +385,8 @@ export class ProductStore {
   getSessionRunSettings(id: string): SessionRunSettings | null {
     const meta = this.sessionMeta.get(id.trim());
     if (!meta) return null;
-    const { modelId, workspacePath, agentId, strengthProfile, effort, generationParams, harnessMode, executionPlane } = meta;
-    return { modelId, workspacePath, agentId, strengthProfile, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane };
+    const { modelId, workspacePath, agentId, strengthProfile, effort, generationParams, harnessMode, permissionPolicy, executionPlane } = meta;
+    return { modelId, workspacePath, agentId, strengthProfile, effort, ...(generationParams ? { generationParams } : {}), harnessMode, ...(permissionPolicy ? { permissionPolicy } : {}), executionPlane };
   }
 
   /** Undefined for an unknown conversation; never loads its entries. */
@@ -668,17 +676,17 @@ export class ProductStore {
     if (!options?.skipSync) this.syncDiskSkillsIfStale();
     return this.skillsRegistry.view(id);
   }
-  createSkill(input: { id?: string; name: string; category?: SkillCategory; summary: string; content: string; autoLoad?: boolean; enabled?: boolean; requiresTools?: string[] }) {
-    return this.skillSync.mutate(this.skillsRegistry, this.commitGlobalSkills, (list) => this.commitSkillList(list), { kind: 'create', input });
+  createSkill(input: { id?: string; name: string; category?: SkillCategory; summary: string; content: string; autoLoad?: boolean; enabled?: boolean; requiresTools?: string[] }, options?: SkillPromptCacheOptions) {
+    return this.skillSync.mutate(this.skillsRegistry, () => this.commitGlobalSkills(options), (list) => this.commitSkillList(list, options), { kind: 'create', input });
   }
-  patchSkill(id: string, patch: Partial<Pick<SkillDocument, 'name' | 'summary' | 'content' | 'category' | 'autoLoad' | 'enabled' | 'requiresTools'>>) {
-    return this.skillSync.mutate(this.skillsRegistry, this.commitGlobalSkills, (list) => this.commitSkillList(list), { kind: 'patch', id, patch });
+  patchSkill(id: string, patch: Partial<Pick<SkillDocument, 'name' | 'summary' | 'content' | 'category' | 'autoLoad' | 'enabled' | 'requiresTools'>>, options?: SkillPromptCacheOptions) {
+    return this.skillSync.mutate(this.skillsRegistry, () => this.commitGlobalSkills(options), (list) => this.commitSkillList(list, options), { kind: 'patch', id, patch });
   }
-  toggleSkill(id: string, enabled: boolean) {
-    return this.skillSync.mutate(this.skillsRegistry, this.commitGlobalSkills, (list) => this.commitSkillList(list), { kind: 'toggle', id, enabled });
+  toggleSkill(id: string, enabled: boolean, options?: SkillPromptCacheOptions) {
+    return this.skillSync.mutate(this.skillsRegistry, () => this.commitGlobalSkills(options), (list) => this.commitSkillList(list, options), { kind: 'toggle', id, enabled });
   }
-  deleteSkill(id: string) {
-    return this.skillSync.mutate(this.skillsRegistry, this.commitGlobalSkills, (list) => this.commitSkillList(list), { kind: 'delete', id });
+  deleteSkill(id: string, options?: SkillPromptCacheOptions) {
+    return this.skillSync.mutate(this.skillsRegistry, () => this.commitGlobalSkills(options), (list) => this.commitSkillList(list, options), { kind: 'delete', id });
   }
 
   getSettings(): ProductSettings {
@@ -688,6 +696,10 @@ export class ProductStore {
       ...(this.settings.sessionGroups ? { sessionGroups: this.settings.sessionGroups.map((group) => ({ ...group })) } : {}),
       ...(this.settings.modelProfiles ? { modelProfiles: this.settings.modelProfiles.map((p) => ({ ...p })) } : {}),
       ...(this.settings.promptSnippets ? { promptSnippets: this.settings.promptSnippets.map((s) => ({ ...s, agentIds: [...s.agentIds] })) } : {}),
+      ...(this.settings.webSearch ? { webSearch: { ...this.settings.webSearch } } : {}),
+      ...(this.settings.assistantPersonas ? { assistantPersonas: this.settings.assistantPersonas.map((persona) => ({
+        ...persona, ...(persona.generationParams ? { generationParams: { ...persona.generationParams } } : {}),
+      })) } : {}),
     };
   }
 
@@ -743,8 +755,8 @@ export class ProductStore {
     return this.runRegistry.resolvePendingApproval(approvalIdOrToolCallId, decision, scope);
   }
 
-  enqueueSteer(runId: string, message: WireUserMessage) {
-    return this.runRegistry.enqueueSteer(runId, message);
+  enqueueSteer(runId: string, message: WireUserMessage, expectedConfig?: SteerRunConfig) {
+    return this.runRegistry.enqueueSteer(runId, message, expectedConfig);
   }
 
   drainSteer(runId: string, expectedCtrl?: ActiveRunController) {

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react';
-import { dispatchRemoteCommand, makeClientCmdId, splitThinkingContent, type RemoteTranscriptItem } from '../lib/agenthubRemoteClient';
+import { dispatchRemoteCommand, makeClientCmdId, splitThinkingContent, type RemoteSessionInfo, type RemoteTranscriptItem } from '../lib/agenthubRemoteClient';
 import {
   buildAgentHubSidebarModel,
   isRemoteSessionRunning,
@@ -55,7 +55,15 @@ type PanelProps = {
   onOpenSession?: (runnerId: string, hubSessionId: string) => void;
 };
 
-export async function readSubagentPreview(hub: AgentHubGlobalStore, child: AgentHubSidebarSubItem, signal: AbortSignal) {
+function subagentBindingKey(runnerId: string, providerSessionId: string) {
+  return `${runnerId}::${providerSessionId.trim().toLowerCase()}`;
+}
+
+export async function readSubagentPreviewWithSession(
+  hub: AgentHubGlobalStore,
+  child: AgentHubSidebarSubItem,
+  signal: AbortSignal,
+): Promise<{ items: RemoteTranscriptItem[]; session: RemoteSessionInfo } | undefined> {
   const runner = hub.runners.find(item => item.id === child.runnerId);
   if (!runner?.online || !runner.hostGeneration || hub.fromCache || !hub.browserOnline || signal.aborted) return;
   let session = child.boundSession;
@@ -78,7 +86,13 @@ export async function readSubagentPreview(hub: AgentHubGlobalStore, child: Agent
   }
   if (!session || session.runnerId !== runner.id || runner.hostGeneration !== session.hostGeneration ||
       !sameProviderSessionId(session.providerSessionId, child.providerSessionId)) return;
-  return readSyncedTranscript(hub, session, signal);
+  const items = await readSyncedTranscript(hub, session, signal);
+  if (!items || signal.aborted) return;
+  return { items, session };
+}
+
+export async function readSubagentPreview(hub: AgentHubGlobalStore, child: AgentHubSidebarSubItem, signal: AbortSignal) {
+  return (await readSubagentPreviewWithSession(hub, child, signal))?.items;
 }
 
 function statusText(child: AgentHubSidebarSubItem, isEn: boolean) {
@@ -106,7 +120,17 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
     ? children.findIndex(child => sameProviderSessionId(child.providerSessionId, selected.id)) : -1;
   const child = children[index];
   const [preview, setPreview] = useState<{ items?: readonly RemoteTranscriptItem[]; loading: boolean; stale?: boolean }>({ loading: false });
+  const [rememberedSessions, setRememberedSessions] = useState<Record<string, RemoteSessionInfo>>({});
   const request = useRef<AbortController | null>(null);
+  const listRef = useRef<HTMLElement | null>(null);
+  const previewRef = useRef<HTMLElement | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const returnFocusId = useRef<string | null>(null);
+  const rememberedFor = (target: AgentHubSidebarSubItem) => {
+    if (!generation) return undefined;
+    const saved = rememberedSessions[subagentBindingKey(target.runnerId, target.providerSessionId)];
+    return saved && saved.runnerId === target.runnerId && saved.hostGeneration === generation ? saved : undefined;
+  };
   const selectedKey = child ? `${child.runnerId}:${child.providerSessionId}` : '';
   const [windowState, setWindowState] = useState<{ key: string; count: number }>({ key: '', count: DEFAULT_VISIBLE_COUNT });
   const [stickToBottom, setStickToBottom] = useState(true);
@@ -115,7 +139,9 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   const prevMetaRef = useRef<{ key: string; len: number }>({ key: '', len: 0 });
   const pendingAnchorRef = useRef<AnchorSnapshot | null>(null);
 
-  const isActive = Boolean(child && active && active.runnerId === child.runnerId && active.hubSessionId === child.hubSessionId);
+  const rememberedSession = child ? rememberedFor(child) : undefined;
+  const effectiveHubSessionId = child ? (child.hubSessionId ?? rememberedSession?.hubSessionId) : undefined;
+  const isActive = Boolean(child && active && effectiveHubSessionId && active.runnerId === child.runnerId && active.hubSessionId === effectiveHubSessionId);
   const isLiveStreaming = Boolean(isActive && isRemoteSessionRunning(active));
   const transcript = child ? (isActive ? hub.activeItems : preview.items) : undefined;
   const allEntries = useMemo(() => (
@@ -138,12 +164,19 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   const hiddenCount = Math.max(0, allEntries.length - effectiveVisibleCount);
   const visibleEntries = hiddenCount > 0 ? allEntries.slice(-effectiveVisibleCount) : allEntries;
   const lastEntry = visibleEntries[visibleEntries.length - 1];
-
   useEffect(() => {
     if (!child) {
       setSelected(undefined);
+      const restoreId = returnFocusId.current;
+      if (restoreId) {
+        returnFocusId.current = null;
+        const row = children.find(item => sameProviderSessionId(item.providerSessionId, restoreId));
+        ((row ? rowRefs.current.get(conversationSelectionKey(row)) : null) ?? listRef.current)?.focus?.({ preventScroll: true });
+      }
       return;
     }
+    returnFocusId.current = child.providerSessionId;
+    previewRef.current?.focus?.({ preventScroll: true });
     const unregister = registerOverlayBackHandler(() => setSelected(undefined));
     return () => {
       unregister();
@@ -191,13 +224,28 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
     const controller = new AbortController();
     request.current = controller;
     setSelected({ id: target.providerSessionId, generation });
-    const session = target.boundSession;
+    const remembered = rememberedFor(target);
+    const session = target.boundSession ?? remembered;
     const cached = child === target ? preview.items : session && session.hostGeneration === generation
       ? currentHistory(session)?.prepared?.transcript.items : undefined;
     setPreview({ items: cached, loading: true });
-    const items = await readSubagentPreview(hub, target, controller.signal).catch(() => undefined);
+    const readTarget = !target.boundSession && remembered ? { ...target, boundSession: remembered } : target;
+    const result = await readSubagentPreviewWithSession(hub, readTarget, controller.signal).catch(() => undefined);
     if (controller.signal.aborted) return;
-    setPreview({ items: items ?? cached, loading: false, stale: !items && !!cached });
+    if (!target.boundSession) {
+      const key = subagentBindingKey(target.runnerId, target.providerSessionId);
+      if (result) {
+        setRememberedSessions(prev => prev[key] === result.session ? prev : { ...prev, [key]: result.session });
+      } else if (remembered) {
+        setRememberedSessions(prev => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    }
+    setPreview({ items: result?.items ?? cached, loading: false, stale: !result && !!cached });
   };
 
   const expandWindow = (nextCount: number) => {
@@ -230,13 +278,15 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
   };
 
   if (!child) return (
-    <section className="ctx-subagents">
+    <section ref={listRef} tabIndex={-1} className="ctx-subagents">
       {parent && <strong className="ctx-subagent-parent">{parent.title}</strong>}
       {children.length === 0 && <div className="ctx-subagent-empty">
         <IconSwarm size={24} />{isEn ? 'No subagents in this session' : '此会话暂无子代理'}
       </div>}
-      {children.map((item, position) => (
-        <button type="button" key={conversationSelectionKey(item)} className="ah-tree-subrow" onClick={() => void read(item)}>
+      {children.map((item, position) => {
+        const rowKey = conversationSelectionKey(item);
+        return (
+        <button type="button" key={rowKey} ref={el => { if (el) rowRefs.current.set(rowKey, el); else rowRefs.current.delete(rowKey); }} className="ah-tree-subrow" onClick={() => void read(item)}>
           <span className={`ah-tree-subdot is-${item.status.dotClass}`} aria-hidden="true" />
           <span className="ah-tree-subcopy">
             <span className="ah-tree-subtitle">{labels[position]}</span>
@@ -246,13 +296,13 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
           {item.hubSessionId && <SessionUnreadDot sessionKey={`ah:${item.runnerId}::${item.hubSessionId}`} isEn={isEn} />}
           <IconChevronRight size={16} />
         </button>
-      ))}
+        );
+      })}
     </section>
   );
-
   const loadStep = Math.min(DEFAULT_VISIBLE_COUNT, hiddenCount);
   return (
-    <section className="ctx-subagents is-preview">
+    <section ref={previewRef} tabIndex={-1} className="ctx-subagents is-preview">
       <div className="ah-preview-footer">
         <span>{statusText(child, isEn)} · {isEn ? 'Read only' : '只读'}</span>
         <button type="button" className="remote-icon-btn" disabled={preview.loading} onClick={() => void read(child)}
@@ -295,8 +345,8 @@ export function ContextSubagentsPanel({ hub, parentKey, isEn, onOpenSession }: P
           <JumpToLatest isEn={isEn} running={isLiveStreaming} onClick={jumpToLatest} />
         )}
       </div>
-      {onOpenSession && child.hubSessionId && child.canOpen && <button type="button" className="btn btn-subtle ctx-subagent-open-btn"
-        onClick={() => onOpenSession(child.runnerId, child.hubSessionId!)}>{isEn ? 'Open full session' : '打开完整会话'}</button>}
+      {onOpenSession && effectiveHubSessionId && child.canOpen && <button type="button" className="btn btn-subtle ctx-subagent-open-btn"
+        onClick={() => onOpenSession(child.runnerId, effectiveHubSessionId)}>{isEn ? 'Open full session' : '打开完整会话'}</button>}
     </section>
   );
 }
