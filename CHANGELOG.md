@@ -6,6 +6,8 @@
 
 - 对齐 Android 模型探测的 URL 归一化、Gemini 分页与过滤：`MagpieModelProbeSupport` 剥离粘贴的 Gemini `:streamGenerateContent` / `:generateContent` 及 `/chat/completions`、`/responses`、`/messages`、`/models` 后缀并识别 `/v2`、`/v4` 等非 `/v1` 版本路径；原生 Gemini 模型拉取改为 `/v1beta/models?pageSize=100` 并按 `nextPageToken` 有界分页（最多 10 页、令牌防环、ID 去重与共享 8 秒超时预算），同时按 `supportedGenerationMethods` 过滤非对话模型。
 - 修复 `@osmat/plugins` 端点归一化与路由拼接忽略非 `/v1` 版本前缀（如火山引擎 Ark `/api/v3`、智谱 BigModel `/api/paas/v4`、百度千帆 `/v2`）的问题：在 `wire-protocol-helpers.ts` 抽离 `hasVersionedEndpointBase` 并泛化 `normalizeWireEndpointBase`、`resolveModelListUrl` 与 `wire-client.ts` 中的 `resolveWireEndpointUrl`，保留路径级 `/v<N>` 前缀并剥离其后完整端点后缀，同时保持主机名（如 `https://v2`）、`/v1`、原生 Gemini `/v1beta` 与 `/openai` 行为不变，补充回归单元测试。
+- 创建工作树时，显式或默认的本地基线分支如与标签同名，预检直接提示改用完整提交号，不再等到创建工作树才报错。分离 HEAD 仍使用当前提交。
+- 为 Worktree 槽位创建补充 `baseBranch` 与 `osmat/slot/` 引用命名空间前置校验：在建目录与调用 `git worktree add` 前拒绝以 `-` 开头、含空白/非法 Git 引用字符、非本地引用（如 `refs/heads/...`、`origin/...`、标签、`HEAD~1`）或缺失的 `baseBranch`，检测 `refs/heads/osmat`、`refs/heads/osmat/slot` 及目标槽位分支碰撞并返回结构化 400 错误码（`INVALID_BASE_BRANCH`、`BASE_BRANCH_NOT_FOUND`、`SLOT_BRANCH_NAMESPACE_CONFLICT`），同时在 `git worktree add` 中补齐 `--` 参数分隔并在无法解析基线提交时快速失败。
 - 手机悬浮窗与主对话使用相同的正文字号，保留居中的阅读区。统一欢迎页、连接页和工作站标题字号，工具输出、代码及多行草稿按整行限高，顶栏 Magpie 和更多按钮使用相同的图标和触控尺寸。
 - 附件、模型、强度、权限、提示词、工作区等菜单避开各自按钮，点原按钮即可收起。移除附件图标圆底；提示词支持从输入栏管理、填变量并插入，追加到长草稿时显示新增内容。
 - 本机及工作站的进度圈按当前回合的实际操作显示检索、读取、修改、Git、构建、测试、回复等状态。工具输出不再替换原命令，后台任务不抢占前台图标。
