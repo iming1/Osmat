@@ -21,7 +21,7 @@ type SubmenuKey = 'remote' | 'formats';
 export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExport, onTheme, onSidechat,
   store, agentHub, isMobile, onOpenDesktop, onManageRemote }: {
   hasActiveChat: boolean; dark: boolean; onNew: () => void; onTheme: () => void;
-  onFind: () => void; onExport: (format: SessionExportAction) => void; onSidechat: () => void;
+  onFind: () => void; onExport: (format: SessionExportAction) => void; onSidechat?: () => void;
   store: OsmatProductStore; agentHub?: AgentHubGlobalStore; isMobile: boolean;
   onOpenDesktop?: RemoteDesktopStore['openRemoteDesktop']; onManageRemote: () => void;
 }) {
@@ -144,7 +144,7 @@ export function SessionActionsMenu({ hasActiveChat, dark, onNew, onFind, onExpor
         <hr />
         {isMobile && item(IconEdit, t.newChat, onNew)}
         {isMobile && hasActiveChat && <>
-          {item(IconChat, isEn ? 'Sidechat' : '侧聊', onSidechat)}
+          {onSidechat && item(IconChat, isEn ? 'Sidechat' : '侧聊', onSidechat)}
           {item(IconSearch, isEn ? 'Find in chat' : '在会话中查找', onFind)}
           {item(IconDownload, t.exportShort, () => setPage('formats'), { submenuKey: 'formats' })}
         </>}
