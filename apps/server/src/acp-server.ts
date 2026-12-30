@@ -698,7 +698,7 @@ export class OsmatAcpServer {
         resolvedMode: decision.resolvedMode,
         fallbackModelId: loopRes.resolvedModel || model.id,
         wasCancelled,
-        partial: wasCancelled ? streamGuard.partial() : undefined,
+        partial: wasCancelled || !loopRes.ok ? streamGuard.partial() : undefined,
         settledAt: nowIso(),
       });
       if (!wasCancelled && !loopRes.ok) {

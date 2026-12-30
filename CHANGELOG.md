@@ -17,6 +17,8 @@
 - 修复默认 `pi-sovereign`（`full` 策略）及无交互审批回调路径下灾难性 Shell 命令（`CATASTROPHIC_SHELL_COMMAND`）绕过审批直接放行的问题：`enforcePreToolApprovalGate` 改为先执行 `evaluateToolApprovalRequirement`（仅 `plan` 模式提前返回），缺少 `awaitToolApproval` 时对 `CATASTROPHIC_SHELL_COMMAND` 执行 fail-closed 拦截并记录 `blocked` 状态 `approval_gate`（保留非灾难命令既有行为）；`resolveRuntimePermissionConfig` 在未显式 `disableApprovals` 时为 `pi-sovereign` 挂载实时审批等待器，普通命令保持免弹窗自动执行，灾难性命令触发实时人工确认并在拒绝/中止时清理待审卡片。
 - 远端队列首次入队和失败重试共用结果判断。明确拒绝时恢复草稿并清理重试记录；队列版本冲突单独处理。请求超时、限流、客户端中止（HTTP 408、429、499）等无法确认是否已投递的情况先查询队列，仍未知时保留原 `clientCmdId` 和当前草稿，避免重复入队。
 - 修复远端目录弹窗（`AgentHubRemoteFolderModal`）未本地化 `REQUEST_TIMEOUT`/`NETWORK_ERROR` 错误码且输入法组合态按 `Escape` 误关底部抽屉的问题，并在输入栏工作站选择器（`ComposerRemoteTargetPicker`、`ComposerWorkspaceMenu`）中按 `uniqueRunnerDevices` 去重在线工作站计数、单机直连移交与列表键。
+- ACP 桥接的 `agenthub/history` 与 `session/load` 读取活动分支，显式返回 JSON-RPC 错误；加载时保留会话元数据和脱敏记录。转发工具输出与用量，跨块保护记忆内容。SSE 提前结束时中止本次运行；复用实时历史中的条目和未完成回复，保留失败前的正文、思考及已完成的工具记录。
+
 - 侧聊和子代理右栏用返回或 Escape 关闭后，键盘焦点回到入口；已选中其他控件时不抢焦点。工作站先排队、稍后通过事件流或历史明确拒收的消息，也能按原命令恢复一次，无需手动重开会话。
 - 侧聊放进右栏，手机从右侧滑出。关闭再打开保留侧聊记录和草稿，切会话、账号或网关时隔离。左栏父会话只显示子代理数量和状态，点击后在右栏看列表和只读预览，不切主任务。普通分支仍独立显示。
 - 本机与工作站的队列改成紧贴输入框的单行条，支持逐条查看、立即引导、删除和更多菜单。编辑时把文本与附件追加到现有草稿；发送中、送达待确认和队首暂停分别处理。
