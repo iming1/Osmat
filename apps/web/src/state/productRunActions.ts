@@ -143,6 +143,15 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     if (next) void sendPromptRef.current(next.text, next.sessionId, { images: next.images, documents: next.documents, queuedId: next.id });
   }, [queuedBySessionRef, runEpochRef, sendPromptRef, setQueuedBySession, streamingRunRef]);
 
+  const resolveRun = useCallback((session?: PersistentChatSession, overrideId?: string) => resolveRunModelAndEffort({
+    models, sessionModelId: overrideId?.trim() || session?.modelId, sessionEffort: session?.effort,
+    selectedModelId, effortLevel, fallbackModelId: settings.defaultModelId,
+  }), [models, selectedModelId, effortLevel, settings.defaultModelId]);
+  const resolveDocumentModel = useCallback((session: PersistentChatSession, overrideId?: string) => {
+    const { modelId } = resolveRun(session, overrideId);
+    return models.find((model) => model.id === modelId);
+  }, [models, resolveRun]);
+
   const sendPrompt = useCallback(async (
     overrideText?: string,
     targetSessionId?: string,
@@ -359,10 +368,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     }
 
     const targetSession = retryBranch ?? sessionsRef.current.find((s) => s.sessionId === sid);
-    const { modelId: runModelId, effort: runEffort } = resolveRunModelAndEffort({
-      models, sessionModelId: opts?.modelId?.trim() || targetSession?.modelId, sessionEffort: targetSession?.effort,
-      selectedModelId, effortLevel, fallbackModelId: settings.defaultModelId,
-    });
+    const { modelId: runModelId, effort: runEffort } = resolveRun(targetSession, opts?.modelId);
     const runAgentId = targetSession?.agentId || selectedAgentId || 'osmat';
     const runWsPath = targetSession?.workspacePath || selectedWorkspacePath || undefined;
     const runProfile = targetSession?.strengthProfile ?? strengthProfile;
@@ -462,7 +468,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     return true;
   }, [
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
-    dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath, selectedAgentId, selectedAssistantId, strengthProfile, webSearchMode,
+    resolveRun, dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath, selectedAgentId, selectedAssistantId, strengthProfile, webSearchMode,
     selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams, setDraftGenerationParams, connectionMode, settings, hostCapabilities, models,
     setActiveSessionId, setActivePageState, setSessions, markSessionHistoryComplete, setStreamingRun, setLastRunAborted, setLastRunOutcome,
     clearRunApproval, upsertApproval, refreshAgentHub, refreshBootstrap, createStreamEventProcessor,
@@ -769,13 +775,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   }, [approvalSnapshotRef, deletedSessionIdsRef, gatewayScopeSeqRef, pendingApproval, pendingApprovals, setPendingApprovals, submittingApprovalIdsRef]);
 
   const { regenerateFromEntry, editUserEntryAndRerun, retryLastTurn } = useProductRunBranchActions({
-    connectionMode,
-    activeSessionIdRef,
-    sessionsRef,
-    streamingRunRef,
-    startingRunRef,
-    sendPromptRef,
-    pushToast,
+    connectionMode, activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef,
+    sendPromptRef, pushToast, runEpochRef, resolveDocumentModel,
   });
 
   return {
