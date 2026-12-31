@@ -99,6 +99,7 @@
 - 为 Worktree 槽位创建补充 `baseBranch` 与 `osmat/slot/` 引用命名空间前置校验：在建目录与调用 `git worktree add` 前拒绝以 `-` 开头、含空白/非法 Git 引用字符、非本地引用（如 `refs/heads/...`、`origin/...`、标签、`HEAD~1`）或缺失的 `baseBranch`，检测 `refs/heads/osmat`、`refs/heads/osmat/slot` 及目标槽位分支碰撞并返回结构化 400 错误码（`INVALID_BASE_BRANCH`、`BASE_BRANCH_NOT_FOUND`、`SLOT_BRANCH_NAMESPACE_CONFLICT`），同时在 `git worktree add` 中补齐 `--` 参数分隔并在无法解析基线提交时快速失败。
 - 修复技能 Markdown 前置元数据序列化与解析可被换行或孤立 `\r` 注入覆写 `id`、`autoLoad`、`enabled` 的问题：`formatSkillMarkdown` 统一清理 `name`、`summary`、校验后的 `category` 与 `requiresTools`（同步去除逗号与空项）中的 `\r`/`\n` 并对字面 YAML 块标量前缀加引号；`parseSkillFrontmatter` 改为去引号前判定块标量并采用首写生效（first-write-wins）防止重复键提权，同时补充往返回归测试。
 - 修复共享同一 `OSMAT_HOME` 的并发作用域/ACP 会话在创建或持久化全局自定义技能时误删同级会话新建技能文件的问题：`bootstrapScopedAgentContext` 改为将 `skillsRegistry` 的 `create`/`patch`/`toggle`/`delete` 路由至 `DiskSkillSynchronizer.mutate`（先对账磁盘变更再按单技能增量写入/删除，保留项目级只读守卫），并将 `persistSkills()` 改为非破坏性磁盘对账，同时补充双会话回归测试。
+- 多个 ACP 实例续写同一会话时，先读取其他实例已提交的轮次。若生成期间历史已变化，拒绝覆盖并提示重试。
 - 全新安装 Magpie 直接从默认值生成配置，不再先删除旧文件。默认配置写入失败时不挂接新存储，仍可显式迁移原配置。
 - 修复 `MagpiePluginLifecycleHost.install()` 从 `not_installed` 全新安装时静默吸收未迁移 `<dataDir>/magpie-plugin.json` 的问题：首次安装前清理未迁移的旧版配置文件并以干净默认配置落盘，省略 `enabled` 时默认进入 `installed_disabled` 且保持 `migratedFromLegacy: false`；已安装时的幂等 `install` 与显式 `migrateLegacy()` 迁移路径保持不变。
 - 加固 Web 平台网关认证刷新、启动重试、断线重连与请求清理：`PlatformGatewayShell` 为 `refreshAccount` 与 `notifyAuthExpired` 增加 `mountedRef` / `signingOutRef` / `authGenRef` 代次围栏，防止过期 `/v1/auth/me` 响应在登出或会话失效后复活旧账号；为 `loadBootAccount` 增加 `bootSeqRef` / `bootInFlightRef` 去重与重试禁用态，在重试成功前保留网关错误视图并保护预加载不被陈旧失败误清空；`AccountGateView` 在 `/v1/auth/status` 失败时监听 `online` 与在线态 `OSMAT_POWER_RESUMED_EVENT` 自动重试并清理监听；`platformFetch` 改用 `try / finally` 释放 12 秒回退定时器与 `callerSignal` 中止监听。
@@ -236,7 +237,6 @@
 - 远端队列首次入队和失败重试共用结果判断。明确拒绝时恢复草稿并清理重试记录；队列版本冲突单独处理。请求超时、限流、客户端中止（HTTP 408、429、499）等无法确认是否已投递的情况先查询队列，仍未知时保留原 `clientCmdId` 和当前草稿，避免重复入队。
 - 修复远端目录弹窗（`AgentHubRemoteFolderModal`）未本地化 `REQUEST_TIMEOUT`/`NETWORK_ERROR` 错误码且输入法组合态按 `Escape` 误关底部抽屉的问题，并在输入栏工作站选择器（`ComposerRemoteTargetPicker`、`ComposerWorkspaceMenu`）中按 `uniqueRunnerDevices` 去重在线工作站计数、单机直连移交与列表键。
 - ACP 桥接的 `agenthub/history` 与 `session/load` 读取活动分支，显式返回 JSON-RPC 错误；加载时保留会话元数据和脱敏记录。转发工具输出与用量，跨块保护记忆内容。SSE 提前结束时中止本次运行；复用实时历史中的条目和未完成回复，保留失败前的正文、思考及已完成的工具记录。
-- 多个 ACP 实例续写同一会话时，先读取其他实例已提交的轮次。若生成期间历史已变化，拒绝覆盖并提示重试。
 
 - 为 Hub 优雅关闭补充有界运行排空与子进程清理预算（`ProductRunRegistry.abortAndDrainActiveRuns`、`createServerShutdown`、`runShutdownWithHardExit`）：`POST /v1/internal/shutdown` 在刷新存储前等待在途运行处理完收尾写入（默认 500ms 预算，保持 HTTP 200 契约不变）；子进程清理（`runnerSidecar.shutdown`、`stopBackgroundProcesses`、`disposeMcpPool`）受独立超时预算（默认 1500ms）约束并保留错误上报，确保终态 `store.flush()`、`productStore.flush()`、`productStore.close()` 与 `collab.close()` 始终执行；独立模式 `SIGINT`/`SIGTERM` 增加硬退出兜底定时器（默认 5000ms），并将 Windows 宿主 `stop_managed_hub_child()` 的 HTTP 200 后退出等待窗口对齐至 2500ms。
 - 修复 Android 端 Dovet 插件未启用时探测接口（`POST /v1/plugins/dovet/probe` 与 `DovetGatewayClient.probe()`）在省略或纯空白 `serverUrl` 时仍回退探测已存地址并携带凭据的问题：对齐 Node 端行为，返回 `403 DOVET_PLUGIN_DISABLED`（`ok: false`、`enabled: false`）且零外发请求，同时保留显式草稿 `serverUrl` 的同源带凭据探测与跨源不泄密探测。
