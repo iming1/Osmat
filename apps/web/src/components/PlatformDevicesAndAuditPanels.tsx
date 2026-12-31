@@ -79,6 +79,7 @@ export function PlatformDevicesPanel({
   const [binding, setBinding] = useState<ActiveDeviceBinding | null>(null);
   const [nowMonoMs, setNowMonoMs] = useState(() => performance.now());
   const [copied, setCopied] = useState(false);
+  const bindingRevision = useRef(0);
   const { isBusy, runWithBusyKey } = useBusyKeys();
   const [pendingRevoke, setPendingRevoke] = useState<PlatformDeviceRecord | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -152,6 +153,7 @@ export function PlatformDevicesPanel({
   useNativeModalDialog(dialogRef, pendingRevoke !== null, closeRevokeDialog);
 
   const handleGenerateBinding = async () => {
+    bindingRevision.current += 1;
     setCopied(false);
     await runWithBusyKey('bind', async () => {
       try {
@@ -175,7 +177,8 @@ export function PlatformDevicesPanel({
   };
 
   const handleCopyCode = async () => {
-    if (!binding) return;
+    if (!binding || isBusy('bind')) return;
+    const revision = bindingRevision.current;
     const currentMonoMs = performance.now();
     if (evaluateBindingDeadline(binding.deadlineMonoMs, currentMonoMs).expired) {
       setNowMonoMs(currentMonoMs);
@@ -183,9 +186,11 @@ export function PlatformDevicesPanel({
     }
     try {
       await navigator.clipboard.writeText(binding.binding_code);
+      if (!mountedRef.current || revision !== bindingRevision.current) return;
       setCopied(true);
       store.pushToast(isEn ? 'Binding code copied' : '绑定码已复制');
     } catch {
+      if (!mountedRef.current || revision !== bindingRevision.current) return;
       store.pushToast(isEn ? 'Copy failed; select and copy manually' : '复制失败，请手动选中复制');
     }
   };
@@ -264,7 +269,7 @@ export function PlatformDevicesPanel({
               <button
                 type="button"
                 className="btn btn-compact btn-subtle"
-                disabled={bindingExpired}
+                disabled={bindingExpired || isBusy('bind')}
                 onClick={() => void handleCopyCode()}
               >
                 <IconCopy size={14} />
