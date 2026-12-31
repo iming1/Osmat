@@ -79,7 +79,6 @@ export function PlatformDevicesPanel({
   const [binding, setBinding] = useState<ActiveDeviceBinding | null>(null);
   const [nowMonoMs, setNowMonoMs] = useState(() => performance.now());
   const [copied, setCopied] = useState(false);
-  const bindingRevision = useRef(0);
   const { isBusy, runWithBusyKey } = useBusyKeys();
   const [pendingRevoke, setPendingRevoke] = useState<PlatformDeviceRecord | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -90,6 +89,7 @@ export function PlatformDevicesPanel({
   const remoteDesktopRef = useRef(remoteDesktop);
   remoteDesktopRef.current = remoteDesktop;
   const mountedRef = useRef(true);
+  const bindingRevision = useRef(0);
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
