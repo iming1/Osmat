@@ -236,6 +236,7 @@
 - 远端队列首次入队和失败重试共用结果判断。明确拒绝时恢复草稿并清理重试记录；队列版本冲突单独处理。请求超时、限流、客户端中止（HTTP 408、429、499）等无法确认是否已投递的情况先查询队列，仍未知时保留原 `clientCmdId` 和当前草稿，避免重复入队。
 - 修复远端目录弹窗（`AgentHubRemoteFolderModal`）未本地化 `REQUEST_TIMEOUT`/`NETWORK_ERROR` 错误码且输入法组合态按 `Escape` 误关底部抽屉的问题，并在输入栏工作站选择器（`ComposerRemoteTargetPicker`、`ComposerWorkspaceMenu`）中按 `uniqueRunnerDevices` 去重在线工作站计数、单机直连移交与列表键。
 - ACP 桥接的 `agenthub/history` 与 `session/load` 读取活动分支，显式返回 JSON-RPC 错误；加载时保留会话元数据和脱敏记录。转发工具输出与用量，跨块保护记忆内容。SSE 提前结束时中止本次运行；复用实时历史中的条目和未完成回复，保留失败前的正文、思考及已完成的工具记录。
+- 多个 ACP 实例续写同一会话时，先读取其他实例已提交的轮次。若生成期间历史已变化，拒绝覆盖并提示重试。
 
 - 为 Hub 优雅关闭补充有界运行排空与子进程清理预算（`ProductRunRegistry.abortAndDrainActiveRuns`、`createServerShutdown`、`runShutdownWithHardExit`）：`POST /v1/internal/shutdown` 在刷新存储前等待在途运行处理完收尾写入（默认 500ms 预算，保持 HTTP 200 契约不变）；子进程清理（`runnerSidecar.shutdown`、`stopBackgroundProcesses`、`disposeMcpPool`）受独立超时预算（默认 1500ms）约束并保留错误上报，确保终态 `store.flush()`、`productStore.flush()`、`productStore.close()` 与 `collab.close()` 始终执行；独立模式 `SIGINT`/`SIGTERM` 增加硬退出兜底定时器（默认 5000ms），并将 Windows 宿主 `stop_managed_hub_child()` 的 HTTP 200 后退出等待窗口对齐至 2500ms。
 - 修复 Android 端 Dovet 插件未启用时探测接口（`POST /v1/plugins/dovet/probe` 与 `DovetGatewayClient.probe()`）在省略或纯空白 `serverUrl` 时仍回退探测已存地址并携带凭据的问题：对齐 Node 端行为，返回 `403 DOVET_PLUGIN_DISABLED`（`ok: false`、`enabled: false`）且零外发请求，同时保留显式草稿 `serverUrl` 的同源带凭据探测与跨源不泄密探测。
